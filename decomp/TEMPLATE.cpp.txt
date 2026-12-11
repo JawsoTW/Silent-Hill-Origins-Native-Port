@@ -1,0 +1,11 @@
+// 0xADDRESS Name(args): what it does, in a line. (sho_functions.csv size: N bytes)
+#include "ps2x_decomp.h"
+
+PS2X_DECOMP(0xADDRESS, Name, ps2x_decomp::Leaf) // Leaf: calls nothing (checked); Calls: calls other functions
+{
+    using namespace ps2x_decomp;
+    const uint32_t thing = arg(ctx, 0); // a0
+    const uint32_t count = ld32(rdram, thing + 0x10);
+    st32(rdram, thing + 0x14, count + 1);
+    ret(ctx, count); // v0, then back to ra
+}

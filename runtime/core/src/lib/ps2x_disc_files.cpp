@@ -1,0 +1,466 @@
+// sho-decomp-clean port 3101: the game's files read natively (NATIVE_RUNTIME_PLAN.md step 5), not by the IOP.
+//
+// The game reads its files (SH.ARC, IGC.ARC and the rest; not movies, not music) through RenderWare's buffered disc
+// device on the EE (CdDeviceCreate 0x2742F8, CdStreamOpen 0x273A90, CdStreamRead 0x273C90, CdStreamSeek 0x274118,
+// close 0x2747C0). Those call Sony's sceSifCallRpc (0x324BB8) on the "RTF" server, 0x525446, which is RenderWare's
+// rtfssiop.irx running in the emulated IOP: it looks the file up in the disc's table of contents, reads its sectors
+// with the IOP's sceCdRead, DMAs them to the EE and tells the EE with SIF command 4 when a read or seek is done
+// (FileReleaseSlot274A80 0x274A80 then marks the file done and wakes whoever waits).
+//
+// Here those calls are answered by PC code at the point the game makes them (Kernel/Syscalls/RPC.cpp SifCallRpc):
+//     3 open {path}               -> reply {handle, size in bytes, size in sectors}, handle -1 when not found
+//     4 close {handle}
+//     5 read {handle, sectors, ee}-> the sectors go straight into EE memory, then SIF command 4 as the IOP sends it
+//     6 seek {handle, sector, how}-> the sector is set, then SIF command 4 (the IOP tells the EE about seeks too)
+//     8 flags {handle, ...}       -> nothing to do (the IOP's own read-ahead and semaphore)
+// The game's own code (recompiled or hand-written) is not touched: it sees the same replies and the same command 4
+// as before, only sooner. Handles are given out like rtfssiop does (the first free one of the count the game asked
+// for in command 1), so they match the EE's own file records, which command 4 relies on.
+// Still sent to the IOP (a bridge until the sound step): 1 set up (its reply carries rtfssiop's table for RWA's music
+// streams), 7 device type (reads the disc's TOC there), 9-13 (HDD, and freeing at shutdown).
+//
+// Where a file comes from, first found wins:
+//   (port 3700: the old step 1, a disc_files\ mods folder whose loose files replaced the disc's, is gone. 11-25:
+//    no mods load in the game until PS2Recomp is gone completely; the mod loader comes back then. PS2X_DISC_FILES and
+//    disc_files= in sho_pc.ini do nothing now.)
+//   1. the disc image (.iso), through ps2_iso.cpp, SH.ARC with the PSP data ps2_iso.cpp put in (sound/SH_psp_v2.pak
+//      since ports 3302 / 3304: the bug fixes, PSP sounds, characters, rooms, textures) (port 3301). The
+//      hospital loading loop that made 3103 serve the disc's own SH.ARC was the paks' content: the tools stored the
+//      changed members plain with a full size in their table entry, and the game inflates every member that has
+//      one, so it read nothing (ReadHandlerItem looped). sound_port.py / geo_port.py now compress them; a pak still
+//      made the old way (only PS2X_SOUND_ARC can name one since port 3304) is not used here (the disc's SH.ARC).
+//      files_pak=0 in sho_pc.ini, or PS2X_FILES_PAK=0, serves the disc's own SH.ARC, as the IOP read it (3103).
+//      The EE's own CD calls (sceCdSearchFile, streaming) are unchanged.
+//   2. no image: the extracted disc folder the game was started from (folder mode)
+//
+// files=iop in sho_pc.ini, or PS2X_FILES=iop, leaves all of this off: the IOP reads the files as before (the reference).
+// [files] lines in sho_run.log say what happens (each file the first time it's opened, and anything not found).
+
+#include "ps2_runtime.h"
+#include "runtime/ps2_iso.h"
+#include "runtime/ps2_memory.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <string>
+#include <system_error>
+#include <vector>
+
+std::string ps2xUserDir();                                                         // ps2_runtime.cpp (0112)
+std::string ps2xIniGet(const std::filesystem::path &ini, const std::string &key); // ps2x_isopick.cpp (0134)
+extern std::atomic<uint64_t> g_ps2xEeCdSectors;                                   // Kernel/Stubs/CD.cpp: FAST LOADING counts it
+namespace ps2_stubs
+{
+    // Kernel/Stubs/SIF.cpp: runs the EE handler the game registered for a SIF command, as the IOP's would arrive
+    bool dispatchSifCommand(uint8_t *rdram, PS2Runtime *runtime, uint32_t commandId, const void *packet, size_t packetSize) noexcept;
+}
+
+namespace
+{
+    namespace fs = std::filesystem;
+    constexpr uint32_t kSector = 2048u;
+    constexpr uint32_t kMaxHandles = 64u; // rtfssiop's table is as big as the game asks (the game asks for fewer)
+
+    struct File
+    {
+        bool open = false;
+        std::string discPath;   // as the disc names it, for the log
+        // the source: a loose file, or a run of bytes of the disc image
+        std::unique_ptr<std::ifstream> loose;
+        uint64_t isoBase = 0;
+        bool fromIso = false;
+        uint64_t size = 0;      // bytes
+        uint32_t sectors = 0;   // size rounded up
+        uint32_t sector = 0;    // where the next read starts
+    };
+
+    struct State
+    {
+        std::once_flag once;
+        bool on = false;
+        bool pak = false;       // port 3103 / 3301: SH.ARC with the sound / PSP pak (unless files_pak=0), else the disc's own
+        fs::path folder;        // folder mode: the extracted disc
+        uint32_t device = 2;    // the last device type the game set (command 7): 2 = the disc
+        uint32_t handles = 0;   // how many the game asked for (command 1); 0 until then
+        std::mutex mutex;
+        File files[kMaxHandles];
+        std::set<std::string> logged;
+        int notFoundLogged = 0;
+        uint64_t opens = 0, reads = 0, bytes = 0;
+    };
+
+    State &state()
+    {
+        static State s;
+        return s;
+    }
+
+    std::string lower(std::string s)
+    {
+        for (char &c : s)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return s;
+    }
+
+    // the disc path's parts: "\DATA\X.BIN;1", "cdrom0:\data\x.bin" -> {"DATA", "X.BIN"}
+    std::vector<std::string> discParts(std::string path)
+    {
+        if (const size_t colon = path.find(':'); colon != std::string::npos)
+            path = path.substr(colon + 1u);
+        if (const size_t semi = path.find(';'); semi != std::string::npos)
+            path = path.substr(0, semi);
+        std::vector<std::string> parts;
+        std::string cur;
+        for (char c : path)
+        {
+            if (c == '\\' || c == '/')
+            {
+                if (!cur.empty())
+                    parts.push_back(cur);
+                cur.clear();
+            }
+            else
+                cur += c;
+        }
+        if (!cur.empty())
+            parts.push_back(cur);
+        return parts;
+    }
+
+    // a file under root at those parts, case not mattering; empty when there is none
+    fs::path findLoose(const fs::path &root, const std::vector<std::string> &parts)
+    {
+        std::error_code ec;
+        if (root.empty() || parts.empty() || !fs::is_directory(root, ec))
+            return {};
+        fs::path at = root;
+        for (size_t i = 0; i < parts.size(); ++i)
+        {
+            if (parts[i] == "." || parts[i] == "..")
+                return {};
+            fs::path next = at / parts[i];
+            if (!fs::exists(next, ec))
+            {
+                next.clear();
+                const std::string want = lower(parts[i]);
+                for (const auto &e : fs::directory_iterator(at, ec))
+                    if (lower(e.path().filename().string()) == want)
+                    {
+                        next = e.path();
+                        break;
+                    }
+                if (next.empty())
+                    return {};
+            }
+            at = next;
+        }
+        return fs::is_regular_file(at, ec) ? at : fs::path{};
+    }
+
+    void setUp()
+    {
+        State &s = state();
+        std::string how;
+        if (const char *e = std::getenv("PS2X_FILES"); e && *e)
+            how = lower(e);
+        else
+            how = lower(ps2xIniGet(fs::path(ps2xUserDir()) / "sho_pc.ini", "files"));
+        s.on = how != "iop";
+        if (!s.on)
+        {
+            std::fprintf(stderr, "[files] files=iop: the game's files are read by the IOP's rtfssiop, as before (port 3101)\n");
+            return;
+        }
+        if (!ps2IsoEnabled())
+            s.folder = PS2Runtime::getIoPaths().cdRoot;
+        // port 3103 / 3301: the pak's SH.ARC unless files_pak=0 (3103 had it off unless files_pak=1)
+        std::string pak;
+        if (const char *e = std::getenv("PS2X_FILES_PAK"); e && *e)
+            pak = e;
+        else
+            pak = ps2xIniGet(fs::path(ps2xUserDir()) / "sho_pc.ini", "files_pak");
+        s.pak = pak.empty() || pak[0] != '0';
+        Ps2IsoEntry disc;
+        if (ps2IsoEnabled() && ps2IsoDiscArc(disc))
+        {
+            std::string first;
+            const uint32_t plain = s.pak ? ps2IsoPakPlainMembers(first) : 0u;
+            if (plain)
+            {
+                s.pak = false;
+                std::fprintf(stderr, "[files] SH.ARC: the disc's own: the sound / PSP pak was made by the old tools (%u of its files, "
+                                     "first %s, are stored in a way the game can't read: the hospital loading loop) (port 3301)\n", plain, first.c_str());
+            }
+            else if (s.pak)
+                std::fprintf(stderr, "[files] SH.ARC: the sound / PSP pak's (%s; files_pak=0 serves the disc's own) (port 3301)\n",
+                             ps2IsoSoundPak() == 2 ? (ps2IsoPspGeometry() ? "PSP sounds and PSP content" : "PSP sounds")
+                             : ps2IsoSoundPak() == 1 ? (ps2IsoPspGeometry() ? "the sound fixes and PSP content" : "the sound fixes")
+                             : ps2IsoSoundPak() == 3 ? "PS2X_SOUND_ARC" : "PSP content");
+            else
+                std::fprintf(stderr, "[files] SH.ARC: the disc's own, as the IOP read it, files_pak=0; the sound / PSP pak is not used "
+                                     "for it (port 3301)\n");
+        }
+        std::fprintf(stderr, "[files] the game's files are read natively, not by the IOP (port 3101): %s%s; no mods folder (port 3700)\n",
+                     ps2IsoEnabled() ? "from the disc image " : "from the folder ",
+                     ps2IsoEnabled() ? ps2IsoImage().string().c_str() : s.folder.string().c_str());
+    }
+
+    bool on()
+    {
+        State &s = state();
+        std::call_once(s.once, setUp);
+        return s.on;
+    }
+
+    uint32_t ld32(uint8_t *rdram, uint32_t addr)
+    {
+        uint32_t v = 0;
+        if (const uint8_t *p = getConstMemPtr(rdram, addr))
+            std::memcpy(&v, p, 4);
+        return v;
+    }
+
+    void st32(uint8_t *rdram, uint32_t addr, uint32_t v)
+    {
+        if (uint8_t *p = getMemPtr(rdram, addr))
+            std::memcpy(p, &v, 4);
+    }
+
+    std::string guestString(uint8_t *rdram, uint32_t addr, uint32_t max)
+    {
+        std::string out;
+        for (uint32_t i = 0; i < max; ++i)
+        {
+            const uint8_t *p = getConstMemPtr(rdram, addr + i);
+            if (!p || *p == 0)
+                break;
+            out += static_cast<char>(*p);
+        }
+        return out;
+    }
+
+    // SIF command 4 to the EE, as rtfssiop's RwFSEETransferNotifyCompletion sends it: word +0xC = file index (handle - 1)
+    // in the low byte, the sectors left unsent (a read) or the file's sector (a seek) above it
+    void notifyDone(uint8_t *rdram, PS2Runtime *runtime, uint32_t handle, uint32_t high)
+    {
+        uint32_t packet[4] = {0x10u, 0u, 4u, ((handle - 1u) & 0xFFu) | (high << 8)};
+        if (!ps2_stubs::dispatchSifCommand(rdram, runtime, 4u, packet, sizeof packet))
+            std::fprintf(stderr, "[files] the game has no handler for SIF command 4: file %u's reader may wait forever (port 3101)\n",
+                         handle);
+    }
+
+    int32_t openFile(const std::string &rawPath)
+    {
+        State &s = state();
+        if (s.handles == 0u)
+            s.handles = 16u; // command 1 not seen: rtfssiop's table would be there by now; any number works for the EE
+        uint32_t slot = 0;
+        while (slot < s.handles && slot < kMaxHandles && s.files[slot].open)
+            ++slot;
+        if (slot >= s.handles || slot >= kMaxHandles)
+        {
+            std::fprintf(stderr, "[files] no free file for %s (all %u open) (port 3101)\n", rawPath.c_str(), s.handles);
+            return -1;
+        }
+        File &f = s.files[slot];
+        f = File{};
+        f.discPath = rawPath;
+        const std::vector<std::string> parts = discParts(rawPath);
+        const char *from = nullptr;
+        if (ps2IsoEnabled())
+        {
+            Ps2IsoEntry entry;
+            if (ps2IsoFind(rawPath, entry) && !entry.directory)
+            {
+                // port 3103 / 3301: the disc's own SH.ARC when files_pak=0 (or the pak is an old one)
+                Ps2IsoEntry disc;
+                if (!s.pak && !parts.empty() && lower(parts.back()) == "sh.arc" && ps2IsoDiscArc(disc))
+                    entry = disc;
+                f.fromIso = true;
+                f.isoBase = static_cast<uint64_t>(entry.lbn) * kSector;
+                f.size = entry.size;
+                from = "the disc image";
+            }
+        }
+        if (!from && !ps2IsoEnabled())
+            if (const fs::path p = findLoose(s.folder, parts); !p.empty())
+            {
+                f.loose = std::make_unique<std::ifstream>(p, std::ios::binary);
+                std::error_code ec;
+                f.size = fs::file_size(p, ec);
+                if (*f.loose && !ec)
+                    from = "the disc folder";
+                else
+                    f.loose.reset();
+            }
+        if (!from)
+        {
+            if (s.notFoundLogged++ < 50)
+                std::fprintf(stderr, "[files] not found: %s (the game gets -1, as from the disc) (port 3101)\n", rawPath.c_str());
+            return -1;
+        }
+        f.open = true;
+        f.sectors = static_cast<uint32_t>((f.size + kSector - 1u) / kSector);
+        ++s.opens;
+        if (s.logged.insert(lower(rawPath)).second && s.logged.size() <= 200u)
+            std::fprintf(stderr, "[files] open %s: %llu bytes from %s (handle %u) (port 3101)\n", rawPath.c_str(),
+                         static_cast<unsigned long long>(f.size), from, slot + 1u);
+        return static_cast<int32_t>(slot + 1u);
+    }
+
+    File *fileFor(uint32_t handle)
+    {
+        State &s = state();
+        if (handle == 0u || handle > kMaxHandles || !s.files[handle - 1u].open)
+            return nullptr;
+        return &s.files[handle - 1u];
+    }
+
+    // count sectors of the file from its current sector into dest (zeros past its end, as a loose file has no
+    // disc data after it); the image is read in whole sectors like the disc
+    bool readSectors(File &f, uint8_t *dest, uint32_t count)
+    {
+        const uint64_t start = static_cast<uint64_t>(f.sector) * kSector;
+        const uint64_t want = static_cast<uint64_t>(count) * kSector;
+        if (f.fromIso)
+        {
+            size_t got = 0;
+            const bool ok = ps2IsoRead(f.isoBase + start, dest, static_cast<size_t>(want), &got);
+            if (got < want)
+                std::memset(dest + got, 0, static_cast<size_t>(want - got));
+            return ok || got != 0u;
+        }
+        std::memset(dest, 0, static_cast<size_t>(want));
+        if (!f.loose || start >= f.size)
+            return true;
+        const uint64_t have = std::min<uint64_t>(want, f.size - start);
+        f.loose->clear();
+        f.loose->seekg(static_cast<std::streamoff>(start));
+        f.loose->read(reinterpret_cast<char *>(dest), static_cast<std::streamsize>(have));
+        return static_cast<uint64_t>(f.loose->gcount()) == have;
+    }
+}
+
+// sho-decomp-clean port 3101: Kernel/Syscalls/RPC.cpp SifCallRpc asks this first for every call on the RTF server
+// (sid 0x525446). true: answered here (the reply is written), the call is done and the IOP never sees it. false:
+// send it on to the IOP as before.
+bool ps2xDiscFilesRpc(uint8_t *rdram, PS2Runtime *runtime, uint32_t function, uint32_t send, uint32_t sendSize,
+                      uint32_t reply, uint32_t replySize)
+{
+    if (!rdram || !on())
+        return false;
+    State &s = state();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    switch (function)
+    {
+    case 1: // set up {count, ...}: the IOP makes its table of count files; noted, then sent on
+        s.handles = std::min(ld32(rdram, send), kMaxHandles);
+        return false;
+    case 7: // device type: noted, then sent on (rtfssiop reads the TOC for RWA's streams)
+        s.device = ld32(rdram, send);
+        if (s.device != 2u)
+            std::fprintf(stderr, "[files] the game set device %u (not the disc): those files go to the IOP (port 3101)\n", s.device);
+        return false;
+    case 3:
+    {
+        if (s.device != 2u)
+            return false;
+        // the path as rtfssiop gets it: only the bytes sent (the game sends 0x40)
+        const std::string path = guestString(rdram, send, std::max<uint32_t>(1u, std::min<uint32_t>(sendSize, 0x100u)));
+        const int32_t handle = openFile(path);
+        if (reply && replySize >= 12u)
+        {
+            const File *f = handle > 0 ? fileFor(static_cast<uint32_t>(handle)) : nullptr;
+            st32(rdram, reply, static_cast<uint32_t>(handle));
+            st32(rdram, reply + 4u, f ? static_cast<uint32_t>(f->size) : 0u);
+            st32(rdram, reply + 8u, f ? f->sectors : 0u);
+        }
+        return true;
+    }
+    case 4:
+    {
+        const uint32_t handle = ld32(rdram, send);
+        if (File *f = fileFor(handle))
+        {
+            *f = File{};
+            return true;
+        }
+        return s.device != 2u ? false : true;
+    }
+    case 5:
+    {
+        const uint32_t handle = ld32(rdram, send), sectors = ld32(rdram, send + 4u), ee = ld32(rdram, send + 8u);
+        File *f = fileFor(handle);
+        if (!f)
+            return s.device != 2u ? false : true;
+        const uint32_t left = f->sector < f->sectors ? f->sectors - f->sector : 0u;
+        const uint32_t count = std::min(sectors, left);
+        const uint32_t bytes = count * kSector;
+        uint8_t *first = bytes ? getMemPtr(rdram, ee) : nullptr;
+        uint8_t *last = bytes ? getMemPtr(rdram, ee + bytes - 1u) : nullptr;
+        if (bytes && (!first || !last || static_cast<uint32_t>(last - first) != bytes - 1u))
+        {
+            // not one run of EE memory (crosses the end of RAM): through a buffer, byte by byte
+            std::vector<uint8_t> buffer(bytes);
+            readSectors(*f, buffer.data(), count);
+            for (uint32_t i = 0; i < bytes; ++i)
+                if (uint8_t *p = getMemPtr(rdram, ee + i))
+                    *p = buffer[i];
+        }
+        else if (bytes)
+        {
+            if (!readSectors(*f, first, count))
+                std::fprintf(stderr, "[files] read error: %s, sector %u (port 3101)\n", f->discPath.c_str(), f->sector);
+            ps2TraceGuestRangeWrite(rdram, ee, bytes, "native file read (port 3101)", nullptr);
+            ps2NoteHostWrite(ee, bytes, first, "native file read (port 3101)");
+        }
+        f->sector += count;
+        ++s.reads;
+        s.bytes += bytes;
+        g_ps2xEeCdSectors.fetch_add(count, std::memory_order_relaxed);
+        notifyDone(rdram, runtime, handle, sectors - count);
+        return true;
+    }
+    case 6:
+    {
+        const uint32_t handle = ld32(rdram, send), whence = ld32(rdram, send + 8u);
+        const int32_t offset = static_cast<int32_t>(ld32(rdram, send + 4u));
+        File *f = fileFor(handle);
+        if (!f)
+            return s.device != 2u ? false : true;
+        int64_t target = 0; // rtfssiop's RwFSSeekEE: 0 from the start, 1 from here, 2 back from the end, else 0
+        if (whence == 0u)
+            target = offset;
+        else if (whence == 1u)
+            target = static_cast<int64_t>(f->sector) + offset;
+        else if (whence == 2u)
+            target = static_cast<int64_t>(f->sectors) - offset;
+        f->sector = static_cast<uint32_t>(std::clamp<int64_t>(target, 0, f->sectors)); // RwFSSeekFile's clamp
+        if (reply && replySize >= 4u)
+            st32(rdram, reply, 1u);
+        notifyDone(rdram, runtime, handle, f->sector);
+        return true;
+    }
+    case 8: // read-ahead / async flags: the IOP's own business; a native file needs neither
+        return fileFor(ld32(rdram, send)) != nullptr || s.device == 2u;
+    case 13: // shutdown: the native files are closed; the IOP frees its table as before
+        for (File &f : s.files)
+            f = File{};
+        std::fprintf(stderr, "[files] closed: %llu opens, %llu reads, %.1f MB read natively (port 3101)\n",
+                     static_cast<unsigned long long>(s.opens), static_cast<unsigned long long>(s.reads),
+                     static_cast<double>(s.bytes) / 1048576.0);
+        return false;
+    default:
+        return false;
+    }
+}

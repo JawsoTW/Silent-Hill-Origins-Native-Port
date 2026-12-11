@@ -1,0 +1,677 @@
+// sho patch 0302 (in sho-decomp-clean: decomp/runtime/, hooked in by base patch 0002): hand-written (decompiled) game functions in place of the recompiled ones, a checker that runs
+// both on the same state and compares, a per-function profile of where the game code spends its time, and the
+// decomp progress count. How to write one: include/ps2x_decomp.h and src/decomp/README.md.
+#include "ps2x_decomp.h"
+#include "runtime/ps2_memory.h"
+#include "runtime/ee_scheduler.h" // base patch 0003: EeScheduler::waitInPlace
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <memory>
+#include <type_traits>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+// sho-decomp-clean: this file lives in the clean project's decomp/runtime/ and is built into the exe (base patch
+// 0002-decomp-hook adds it); stock PS2Recomp has none of the old project's helpers, so the few it needs are here.
+extern "C" const char *GetApplicationDirectory(void);           // raylib: the exe's folder, ends with a slash
+static std::string ps2xUserDir()
+{
+    const char *d = GetApplicationDirectory();
+    return d ? std::string(d) : std::string();
+}
+extern thread_local int g_ps2xNoYield;                         // EeScheduler.cpp (0002): > 0 = checkpoints never due
+namespace
+{
+    // base patch 0003: held for as long as it should be on, so a guest thread switch that unwinds through here
+    // (EeDispatcherTransfer) can't leave checkpoints switched off for good
+    struct NoYieldScope
+    {
+        NoYieldScope() { ++g_ps2xNoYield; }
+        ~NoYieldScope() { --g_ps2xNoYield; }
+        NoYieldScope(const NoYieldScope &) = delete;
+        NoYieldScope &operator=(const NoYieldScope &) = delete;
+    };
+}
+extern uint64_t g_ps2xDispatchCount;                           // ps2_runtime.cpp (0002): lookupFunction calls
+extern void (*g_ps2xDecompInstallHook)();                      // ps2_runtime.cpp (0002): called by PS2Runtime::run
+extern std::atomic<const uint32_t *> g_ps2xSamplePc;           // ps2_runtime.cpp (0002): &pc of the main EE context
+static std::atomic<int> g_ps2xActivity{0};                     // the old project told VU1/GS time apart (0110); not here
+void ps2xDecompInstall();
+static const bool s_hooked = (g_ps2xDecompInstallHook = &ps2xDecompInstall, true);
+
+namespace
+{
+    std::vector<ps2x_decomp::Entry *> &entries()
+    {
+        static std::vector<ps2x_decomp::Entry *> s;
+        return s;
+    }
+    std::vector<ps2x_decomp::Fn> &gates()
+    {
+        static std::vector<ps2x_decomp::Fn> s;
+        return s;
+    }
+
+    struct Config
+    {
+        bool useAll = true;
+        std::vector<std::string> use, off;
+        int check = 8;
+        bool checkAllRegs = false;
+        bool profile = false;
+    } g_cfg;
+
+    std::string lower(std::string s)
+    {
+        for (char &c : s)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return s;
+    }
+    std::string trim(const std::string &s)
+    {
+        size_t a = 0, b = s.size();
+        while (a < b && std::isspace(static_cast<unsigned char>(s[a])))
+            ++a;
+        while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1])))
+            --b;
+        return s.substr(a, b - a);
+    }
+    std::vector<std::string> words(const std::string &s)
+    {
+        std::vector<std::string> out;
+        std::string cur;
+        for (char c : s)
+        {
+            if (c == ',' || std::isspace(static_cast<unsigned char>(c)))
+            {
+                if (!cur.empty())
+                    out.push_back(lower(cur));
+                cur.clear();
+            }
+            else
+                cur.push_back(c);
+        }
+        if (!cur.empty())
+            out.push_back(lower(cur));
+        return out;
+    }
+    void setKey(const std::string &k, const std::string &v)
+    {
+        if (k == "use")
+        {
+            const std::vector<std::string> w = words(v);
+            g_cfg.useAll = w.empty() || (w.size() == 1 && w[0] == "all");
+            g_cfg.use = w.size() == 1 && (w[0] == "all" || w[0] == "none") ? std::vector<std::string>() : w;
+            if (w.size() == 1 && w[0] == "none")
+                g_cfg.useAll = false;
+        }
+        else if (k == "off")
+            g_cfg.off = words(v);
+        else if (k == "check")
+            g_cfg.check = std::max(0, std::atoi(v.c_str()));
+        else if (k == "check_regs")
+            g_cfg.checkAllRegs = lower(trim(v)) == "all";
+        else if (k == "profile")
+            g_cfg.profile = std::atoi(v.c_str()) != 0;
+    }
+    void loadConfig()
+    {
+        std::ifstream in(ps2xUserDir() + "decomp.ini");
+        for (std::string line; std::getline(in, line);)
+        {
+            const size_t hash = line.find('#');
+            if (hash != std::string::npos)
+                line.erase(hash);
+            const size_t eq = line.find('=');
+            if (eq == std::string::npos)
+                continue;
+            setKey(lower(trim(line.substr(0, eq))), trim(line.substr(eq + 1)));
+        }
+        static const char *kEnv[][2] = {{"PS2X_DECOMP", "use"}, {"PS2X_DECOMP_OFF", "off"}, {"PS2X_DECOMP_CHECK", "check"},
+                                        {"PS2X_DECOMP_CHECK_REGS", "check_regs"}, {"PS2X_DECOMP_PROFILE", "profile"}};
+        for (const auto &e : kEnv)
+            if (const char *v = std::getenv(e[0]))
+                setKey(e[1], v);
+    }
+    bool listed(const std::vector<std::string> &list, const ps2x_decomp::Entry &e)
+    {
+        for (const std::string &w : list)
+        {
+            if (w == lower(e.name))
+                return true;
+            char *end = nullptr;
+            const unsigned long a = std::strtoul(w.c_str(), &end, 16); // "1a2b30" or "0x1a2b30"
+            if (end && *end == '\0' && a == e.addr)
+                return true;
+        }
+        return false;
+    }
+
+    // --- the game's function list (tools/recomp/sho_functions.csv: Name,Start,End,Size) ---
+    struct Func
+    {
+        uint32_t start, end;
+        std::string name;
+    };
+    std::vector<Func> g_funcs; // sorted by start
+    uint64_t g_codeBytes = 0;
+    void loadFunctions()
+    {
+        std::vector<std::string> paths;
+        if (const char *e = std::getenv("PS2X_FUNCTIONS"); e && *e)
+            paths.emplace_back(e);
+        const std::string dir = ps2xUserDir();
+        paths.push_back(dir + "sho_functions.csv");
+        paths.push_back(dir + "../../tools/sho_functions.csv");
+        for (const std::string &path : paths)
+        {
+            std::ifstream in(path);
+            if (!in)
+                continue;
+            std::string line;
+            std::getline(in, line); // header
+            while (std::getline(in, line))
+            {
+                std::stringstream ss(line);
+                std::string name, s, e;
+                if (!std::getline(ss, name, ',') || !std::getline(ss, s, ',') || !std::getline(ss, e, ','))
+                    continue;
+                const uint32_t start = static_cast<uint32_t>(std::strtoul(s.c_str(), nullptr, 0));
+                const uint32_t end = static_cast<uint32_t>(std::strtoul(e.c_str(), nullptr, 0));
+                if (end > start)
+                    g_funcs.push_back({start, end, trim(name)});
+            }
+            if (!g_funcs.empty())
+                break;
+        }
+        std::sort(g_funcs.begin(), g_funcs.end(), [](const Func &a, const Func &b) { return a.start < b.start; });
+        for (const Func &f : g_funcs)
+            g_codeBytes += f.end - f.start;
+    }
+    const Func *funcAt(uint32_t pc)
+    {
+        auto it = std::upper_bound(g_funcs.begin(), g_funcs.end(), pc, [](uint32_t a, const Func &f) { return a < f.start; });
+        if (it == g_funcs.begin())
+            return nullptr;
+        --it;
+        return pc < it->end ? &*it : nullptr;
+    }
+    uint32_t funcSize(uint32_t addr)
+    {
+        const Func *f = funcAt(addr);
+        return f && f->start == addr ? f->end - f->start : 0u;
+    }
+    // the csv's name (the old project also looked in sho_names_us.csv, patch 0128: not ported yet)
+    std::string nameOf(const Func &f) { return f.name; }
+
+    bool tableSlot(uint32_t addr, uint32_t &slot)
+    {
+        if ((addr & 3u) || addr < g_ps2RecompiledFunctionTableBase || addr >= g_ps2RecompiledFunctionTableEnd)
+            return false;
+        slot = (addr - g_ps2RecompiledFunctionTableBase) >> 2;
+        return slot < g_ps2RecompiledFunctionTableSlotCount;
+    }
+
+    // --- the checker ---
+    thread_local bool t_inCheck = false;
+    const char *kRegNames[32] = {"zero", "at", "v0", "v1", "a0", "a1", "a2", "a3", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7",
+                                 "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "t8", "t9", "k0", "k1", "gp", "sp", "fp", "ra"};
+    // what a caller can see after the call (sho patch 0303: v1 and f1 left out: the EE's gcc returns everything,
+    // 64- and 128-bit values included, in v0 / f0, so v1 and f1 are scratch like t0-t9 and a hand-written function
+    // needn't leave the recompiled one's leftovers there)
+    bool abiReg(int n) { return n == 2 || (n >= 16 && n <= 23) || n >= 28; }
+
+    struct Snapshot
+    {
+        std::unique_ptr<uint8_t[]> ram{new uint8_t[PS2_RAM_SIZE]};
+        uint8_t spr[PS2_SCRATCHPAD_SIZE];
+        std::unique_ptr<R5900Context> ctx{new R5900Context()};
+        void take(const uint8_t *rdram, const R5900Context *c)
+        {
+            std::memcpy(ram.get(), rdram, PS2_RAM_SIZE);
+            if (const uint8_t *s = ps2GetScratchpadHostPtr())
+                std::memcpy(spr, s, sizeof spr);
+            *ctx = *c;
+        }
+        void put(uint8_t *rdram, R5900Context *c) const
+        {
+            std::memcpy(rdram, ram.get(), PS2_RAM_SIZE);
+            if (uint8_t *s = ps2GetScratchpadHostPtr())
+                std::memcpy(s, spr, sizeof spr);
+            *c = *ctx;
+        }
+    };
+
+    // differing ranges of two buffers, 16-byte granules merged; `skip` = [lo, hi) not compared
+    void diffRanges(const uint8_t *a, const uint8_t *b, uint32_t size, uint32_t base, uint32_t skipLo, uint32_t skipHi,
+                    std::vector<std::pair<uint32_t, uint32_t>> &out, size_t &total)
+    {
+        for (uint32_t off = 0; off < size; off += 4096u)
+        {
+            const uint32_t n = std::min<uint32_t>(4096u, size - off);
+            if (std::memcmp(a + off, b + off, n) == 0)
+                continue;
+            for (uint32_t g = off; g < off + n; g += 16u)
+            {
+                const uint32_t addr = base + g;
+                if (addr >= skipLo && addr < skipHi)
+                    continue;
+                if (std::memcmp(a + g, b + g, std::min<uint32_t>(16u, size - g)) == 0)
+                    continue;
+                ++total;
+                if (!out.empty() && out.back().second == addr)
+                    out.back().second = addr + 16u;
+                else if (out.size() < 8)
+                    out.emplace_back(addr, addr + 16u);
+            }
+        }
+    }
+
+    void hexLine(const char *label, const uint8_t *p, uint32_t n)
+    {
+        std::fprintf(stderr, "[decomp]     %s", label);
+        for (uint32_t i = 0; i < n; ++i)
+            std::fprintf(stderr, "%s%02x", (i && !(i & 3)) ? " " : "", p[i]);
+        std::fprintf(stderr, "\n");
+    }
+
+    void check(ps2x_decomp::Entry &e, uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+    {
+        static Snapshot *s_in = new Snapshot(), *s_orig = new Snapshot(); // 2 x 32 MB, only once checks run
+        t_inCheck = true;
+        const uint32_t entrySp = ps2x_decomp::reg(ctx, 29), callerRa = ps2x_decomp::reg(ctx, 31);
+        s_in->take(rdram, ctx);
+
+        uint64_t before = g_ps2xDispatchCount;
+        try
+        {
+            NoYieldScope noYield;
+            e.orig(rdram, ctx, rt);
+        }
+        catch (const EeDispatcherTransfer &)
+        {
+            // 0003: the recompiled one waited or switched threads, so it ran for real and goes on as the game does
+            std::fprintf(stderr, "[decomp] %s (0x%x): the recompiled one waited or switched threads, so it can't be"
+                                 " checked (left as it ran; no more checks for it)\n",
+                         e.name, e.addr);
+            e.checksLeft = 0;
+            t_inCheck = false;
+            throw;
+        }
+        if (g_ps2xDispatchCount != before)
+        {
+            std::fprintf(stderr, "[decomp] %s (0x%x): the recompiled one called another function, so it can't be"
+                                 " checked by running it twice (left as it ran; no more checks for it)\n",
+                         e.name, e.addr);
+            e.checksLeft = 0;
+            t_inCheck = false;
+            return;
+        }
+        s_orig->take(rdram, ctx);
+        s_in->put(rdram, ctx);
+
+        before = g_ps2xDispatchCount;
+        {
+            NoYieldScope noYield;
+            e.fn(rdram, ctx, rt);
+        }
+        const bool decompCalled = g_ps2xDispatchCount != before;
+
+        // registers
+        const R5900Context &o = *s_orig->ctx;
+        int regDiffs = 0;
+        char regText[1024] = {};
+        size_t used = 0;
+        auto note = [&](const char *name, uint64_t a, uint64_t b)
+        {
+            ++regDiffs;
+            if (used < sizeof regText - 64)
+                used += static_cast<size_t>(std::snprintf(regText + used, sizeof regText - used, " %s %llx/%llx", name,
+                                                          static_cast<unsigned long long>(a), static_cast<unsigned long long>(b)));
+        };
+        if (o.pc != ctx->pc)
+            note("pc", o.pc, ctx->pc);
+        for (int n = 1; n < 32; ++n)
+        {
+            if (!g_cfg.checkAllRegs && !abiReg(n))
+                continue;
+            if (n == 2 && (e.flags & ps2x_decomp::Void) && !g_cfg.checkAllRegs) // 0304: returns nothing
+                continue;
+            if (std::memcmp(&o.r[n], &ctx->r[n], g_cfg.checkAllRegs ? 16 : 8) != 0)
+                note(kRegNames[n], ps2x_decomp::reg64(&o, n), ps2x_decomp::reg64(ctx, n));
+        }
+        for (int n = 0; n < 32; ++n)
+        {
+            if (!g_cfg.checkAllRegs && n > 0)
+                break;
+            if (std::memcmp(&o.f[n], &ctx->f[n], 4) != 0)
+            {
+                char fn[8];
+                std::snprintf(fn, sizeof fn, "f%d", n);
+                uint32_t a, b;
+                std::memcpy(&a, &o.f[n], 4);
+                std::memcpy(&b, &ctx->f[n], 4);
+                note(fn, a, b);
+            }
+        }
+        if (g_cfg.checkAllRegs && (o.hi != ctx->hi || o.lo != ctx->lo))
+            note("hi/lo", o.hi ^ ctx->hi, o.lo ^ ctx->lo);
+
+        // memory: the stack below sp at entry is the function's own dead frame (the recompiled one leaves its saved
+        // registers and locals there; a hand-written one usually has none), so 64 KB under it isn't compared
+        std::vector<std::pair<uint32_t, uint32_t>> ramDiffs, sprDiffs;
+        size_t ramTotal = 0, sprTotal = 0;
+        const uint32_t sp = entrySp & PS2_RAM_MASK;
+        diffRanges(s_orig->ram.get(), rdram, PS2_RAM_SIZE, 0u, sp > 0x10000u ? sp - 0x10000u : 0u, sp, ramDiffs, ramTotal);
+        if (const uint8_t *spr = ps2GetScratchpadHostPtr())
+            diffRanges(s_orig->spr, spr, PS2_SCRATCHPAD_SIZE, PS2_SCRATCHPAD_BASE, 0u, 0u, sprDiffs, sprTotal);
+
+        ++e.checksDone;
+        --e.checksLeft;
+        const bool same = regDiffs == 0 && ramTotal == 0 && sprTotal == 0;
+        if (!same)
+        {
+            e.failed = true;
+            e.on = false;
+            e.checksLeft = 0;
+            std::fprintf(stderr, "[decomp] MISMATCH %s (0x%x, %s) on check %d, called with a0-a3 %x %x %x %x, ra %x:"
+                                 " back to the recompiled one\n",
+                         e.name, e.addr, e.file, e.checksDone, ps2x_decomp::reg(s_in->ctx.get(), 4), ps2x_decomp::reg(s_in->ctx.get(), 5),
+                         ps2x_decomp::reg(s_in->ctx.get(), 6), ps2x_decomp::reg(s_in->ctx.get(), 7), callerRa);
+            if (regDiffs)
+                std::fprintf(stderr, "[decomp]   registers (recompiled/hand-written):%s\n", regText);
+            for (int k = 0; k < 2; ++k)
+            {
+                const auto &d = k ? sprDiffs : ramDiffs;
+                const size_t total = k ? sprTotal : ramTotal;
+                if (!total)
+                    continue;
+                std::fprintf(stderr, "[decomp]   %s: %zu x 16 bytes differ, first at:", k ? "scratchpad" : "EE RAM", total);
+                for (const auto &r : d)
+                    std::fprintf(stderr, " %x-%x", r.first, r.second);
+                std::fprintf(stderr, "\n");
+                const uint32_t a = d.front().first;
+                const uint8_t *oa = k ? s_orig->spr + (a - PS2_SCRATCHPAD_BASE) : s_orig->ram.get() + a;
+                const uint8_t *da = k ? ps2GetScratchpadHostPtr() + (a - PS2_SCRATCHPAD_BASE) : rdram + a;
+                hexLine("recompiled  : ", oa, 16);
+                hexLine("hand-written: ", da, 16);
+            }
+        }
+        else if (decompCalled)
+        {
+            std::fprintf(stderr, "[decomp] %s (0x%x) is marked Leaf but the hand-written one calls something: not checked"
+                                 " further (mark it ps2x_decomp::Calls)\n",
+                         e.name, e.addr);
+            e.checksLeft = 0;
+        }
+        else if (e.checksLeft == 0)
+            std::fprintf(stderr, "[decomp] %s (0x%x): %d checks matched the recompiled one; it runs on its own now\n", e.name,
+                         e.addr, e.checksDone);
+
+        s_orig->put(rdram, ctx); // the game goes on from the recompiled one's result
+        t_inCheck = false;
+    }
+
+    // --- the profile ---
+    void profileThread()
+    {
+        std::vector<uint32_t> counts(g_funcs.size(), 0u);
+        uint64_t samples = 0, game = 0, unknown = 0;
+        const auto start = std::chrono::steady_clock::now();
+        auto last = start;
+        const std::string path = ps2xUserDir() + "logs/decomp_profile.txt";
+        for (;;)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            ++samples;
+            if (g_ps2xActivity.load(std::memory_order_relaxed) == 0)
+                if (const uint32_t *pc = g_ps2xSamplePc.load(std::memory_order_relaxed))
+                {
+                    ++game;
+                    const Func *f = funcAt(*pc & ~3u);
+                    if (f)
+                        ++counts[static_cast<size_t>(f - g_funcs.data())];
+                    else
+                        ++unknown;
+                }
+            const auto now = std::chrono::steady_clock::now();
+            if (now - last < std::chrono::seconds(30))
+                continue;
+            last = now;
+            std::vector<size_t> order;
+            for (size_t i = 0; i < counts.size(); ++i)
+                if (counts[i])
+                    order.push_back(i);
+            std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return counts[a] > counts[b]; });
+            std::FILE *f = std::fopen(path.c_str(), "w");
+            if (!f)
+                continue;
+            uint64_t doneBytes = 0;
+            size_t done = 0;
+            for (const ps2x_decomp::Entry *e : entries())
+                if (e->orig && e->on)
+                {
+                    ++done;
+                    doneBytes += funcSize(e->addr);
+                }
+            std::fprintf(f, "# Where the game (EE) thread spends its time in game code: sampled every 1 ms (sho patch 0302)\n");
+            std::fprintf(f, "# %llu samples over %.0f s; game code %.1f%% of them (the rest is VU1, GS, IOP, movies, waits, idle)",
+                         static_cast<unsigned long long>(samples), std::chrono::duration<double>(now - start).count(),
+                         samples ? 100.0 * static_cast<double>(game) / static_cast<double>(samples) : 0.0);
+            if (unknown)
+                std::fprintf(f, "; %llu outside any listed function", static_cast<unsigned long long>(unknown));
+            std::fprintf(f, "\n# hand-written and in use: %zu of %zu functions, %llu of %llu bytes (%.2f%%)\n", done, g_funcs.size(),
+                         static_cast<unsigned long long>(doneBytes), static_cast<unsigned long long>(g_codeBytes),
+                         g_codeBytes ? 100.0 * static_cast<double>(doneBytes) / static_cast<double>(g_codeBytes) : 0.0);
+            std::fprintf(f, "# share = of the game-code samples; done = hand-written (on / off / failed)\n");
+            std::fprintf(f, "%5s %7s %7s  %-10s %6s %8s  %-6s %s\n", "rank", "share", "total", "address", "bytes", "samples", "done", "name");
+            double cumul = 0.0;
+            for (size_t k = 0; k < order.size() && k < 300; ++k)
+            {
+                const Func &fn = g_funcs[order[k]];
+                const double share = game ? 100.0 * static_cast<double>(counts[order[k]]) / static_cast<double>(game) : 0.0;
+                cumul += share;
+                const char *done = "-";
+                for (const ps2x_decomp::Entry *e : entries())
+                    if (e->addr == fn.start && e->orig)
+                        done = e->failed ? "failed" : e->on ? "on" : "off";
+                std::fprintf(f, "%5zu %6.2f%% %6.2f%%  0x%08x %6u %8u  %-6s %s\n", k + 1, share, cumul, fn.start,
+                             fn.end - fn.start, counts[order[k]], done, nameOf(fn).c_str());
+            }
+            std::fclose(f);
+        }
+    }
+}
+
+bool ps2x_decomp::add(Entry &e, Fn gate)
+{
+    entries().push_back(&e);
+    gates().push_back(gate);
+    return true;
+}
+
+void ps2x_decomp::run(Entry &e, uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+{
+    ++e.calls;
+    if (!e.on)
+    {
+        e.orig(rdram, ctx, rt);
+        return;
+    }
+    if (e.checksLeft > 0 && !t_inCheck)
+    {
+        check(e, rdram, ctx, rt);
+        return;
+    }
+    e.fn(rdram, ctx, rt);
+}
+
+uint32_t ps2x_decomp::call(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, uint32_t fn, std::initializer_list<uint32_t> args)
+{
+    static const uint32_t kBack = 0x00000008u; // nothing there: only compared with the pc the callee leaves
+    // sho patch 0400 (third decomp thread): the caller's registers are kept whole (all 128 bits), not as 32-bit values written back
+    // sign-extended (that lost the upper half of 64-bit values in s0-s7 across every call)
+    static const int kKept[12] = {16, 17, 18, 19, 20, 21, 22, 23, 28, 29, 30, 31};
+    std::remove_reference_t<decltype(ctx->r[0])> saved[12];
+    for (int i = 0; i < 12; ++i)
+        std::memcpy(&saved[i], &ctx->r[kKept[i]], sizeof saved[i]);
+    int n = 4;
+    for (uint32_t a : args)
+        if (n <= 11)
+            setReg(ctx, n++, a);
+    setReg(ctx, 31, kBack);
+    const uint32_t from = ctx->pc;
+    // base patch 0003: the callee may wait (WaitSema, SleepThread, VSync...), give way to another thread, or run a
+    // callback. PS2Recomp does that by unwinding to the scheduler and later going on from the thread's pc, which
+    // would lose this function's C frame; so here the switch is caught and the scheduler runs on top of this frame
+    // (EeScheduler::waitInPlace) until this thread is back, then the callee goes on from its pc, function by
+    // function, until it returns to kBack. If the thread ends meanwhile, waitInPlace throws and this frame goes too.
+    {
+        EeScheduler *ee = &rt->eeScheduler();
+        const int threadId = ee->currentThreadId();
+        const GuestThread *self = ee->currentThread();
+        const size_t depth = self ? self->invocations.size() : 0u;
+        // port 5504: the callee stops as the game's code does (its loops' safe points, its calls) and each stop waits
+        // in place here: interrupts, SIF commands, vsyncs and other threads get their turn, then the callee goes on
+        // from its pc. Before, nothing stopped inside a call from hand-written code, so a loop polling for one of
+        // them (SifInitRpc 0x324390 waiting for the IOP's answer, the SIF RPC binds and calls, GsRpcInit...)
+        // polled forever: the stall at start with hand-written code on ("EE at pc=0x0, vsync tick=0"). Only when
+        // nothing further out on this thread asked for no stops (the checker, Level Select, the save list, an
+        // older-style call), and not inside an interrupt handler (those run to the end on the PS2): then as before.
+        // PS2X_5504_OFF=1: as before.
+        static const bool s_off5504 = []
+        {
+            const char *e = std::getenv("PS2X_5504_OFF");
+            return e && e[0] == '1';
+        }();
+        const bool stops = !s_off5504 && self && depth == 0u && !t_inCheck && g_ps2xNoYield == 0;
+        std::unique_ptr<NoYieldScope> noYield(stops ? nullptr : new NoYieldScope());
+        auto stop = [&]
+        {
+            if (stops && !rt->isStopRequested() && rt->eeCheckpointDue(EeScheduler::kGuestDispatchCycles))
+                ee->waitInPlace(threadId, depth);
+        };
+        bool first = true;
+        for (;;)
+        {
+            try
+            {
+                if (first)
+                {
+                    first = false;
+                    stop();
+                    if (rt->dispatchGuestBranch(rdram, ctx, fn, from, kBack, PS2Runtime::GuestBranchKind::DirectCall, "decomp"))
+                        break;
+                }
+                while (ctx->pc != kBack && ctx->pc != 0u && rt->hasFunction(ctx->pc))
+                {
+                    stop();
+                    if (ctx->pc == kBack || ctx->pc == 0u || !rt->hasFunction(ctx->pc))
+                        break;
+                    rt->lookupFunction(ctx->pc)(rdram, ctx, rt);
+                }
+                if (ctx->pc != kBack)
+                {
+                    static int s_reports = 0;
+                    if (s_reports++ < 16)
+                        std::fprintf(stderr, "[decomp] call to 0x%x didn't come back (pc %x)\n", fn, ctx->pc);
+                }
+                break;
+            }
+            catch (const EeDispatcherTransfer &)
+            {
+                if (!self)
+                    throw; // no guest thread (not under the scheduler): as before
+                ee->waitInPlace(threadId, depth);
+            }
+        }
+    }
+    const uint32_t v0 = reg(ctx, 2);
+    for (int i = 0; i < 12; ++i)
+        std::memcpy(&ctx->r[kKept[i]], &saved[i], sizeof saved[i]);
+    ctx->pc = from;
+    return v0;
+}
+
+// At start (PS2Runtime::run, before the game thread): each hand-written function goes in the table.
+void ps2xDecompInstall()
+{
+    static bool s_done = false;
+    if (s_done)
+        return;
+    s_done = true;
+    loadConfig();
+    if (!g_cfg.useAll && g_cfg.use.empty())
+    {
+        // use = none: the function table is left exactly as the recompiler made it (no gates in front of the
+        // recompiled functions either), so the game runs as the build without hand-written code would
+        std::fprintf(stderr, "[decomp] use = none: no hand-written function installed (%zu built in)\n", entries().size());
+        return;
+    }
+    loadFunctions();
+    size_t on = 0, checked = 0;
+    uint64_t bytes = 0, bytesOn = 0;
+    auto &es = entries();
+    for (size_t i = 0; i < es.size(); ++i)
+    {
+        ps2x_decomp::Entry &e = *es[i];
+        uint32_t slot = 0;
+        if (!tableSlot(e.addr, slot) || !g_ps2RecompiledFunctionTable[slot])
+        {
+            std::fprintf(stderr, "[decomp] %s (0x%x, %s): no recompiled function there; not used\n", e.name, e.addr, e.file);
+            continue;
+        }
+        bool dup = false;
+        for (size_t j = 0; j < i; ++j)
+            dup = dup || es[j]->addr == e.addr;
+        if (dup)
+        {
+            std::fprintf(stderr, "[decomp] %s (0x%x, %s): a second hand-written one for that address; not used\n", e.name, e.addr, e.file);
+            continue;
+        }
+        const uint32_t size = funcSize(e.addr);
+        if (!g_funcs.empty() && !size)
+            std::fprintf(stderr, "[decomp] %s (0x%x): not the start of a function in sho_functions.csv\n", e.name, e.addr);
+        e.orig = g_ps2RecompiledFunctionTable[slot];
+        g_ps2RecompiledFunctionTable[slot] = gates()[i];
+        e.on = (g_cfg.useAll || listed(g_cfg.use, e)) && !listed(g_cfg.off, e);
+        e.checksLeft = e.on && (e.flags & ps2x_decomp::Leaf) ? g_cfg.check : 0;
+        bytes += size;
+        if (e.on)
+        {
+            ++on;
+            bytesOn += size;
+        }
+        if (e.checksLeft)
+            ++checked;
+    }
+    std::fprintf(stderr, "[decomp] hand-written functions: %zu (%llu bytes), %zu in use (%llu bytes, %.2f%% of %zu functions /"
+                         " %llu bytes of game code), %zu checked for their first %d calls%s\n",
+                 es.size(), static_cast<unsigned long long>(bytes), on, static_cast<unsigned long long>(bytesOn),
+                 g_codeBytes ? 100.0 * static_cast<double>(bytesOn) / static_cast<double>(g_codeBytes) : 0.0, g_funcs.size(),
+                 static_cast<unsigned long long>(g_codeBytes), checked, g_cfg.check,
+                 g_funcs.empty() ? " (sho_functions.csv not found: no sizes)" : "");
+    for (const ps2x_decomp::Entry *e : es)
+        if (e->orig)
+            std::fprintf(stderr, "[decomp]   0x%08x %-32s %s%s\n", e->addr, e->name, e->on ? "on" : "off",
+                         e->checksLeft ? ", checked" : "");
+    if (g_cfg.profile)
+    {
+        if (g_funcs.empty())
+            std::fprintf(stderr, "[decomp] profile: needs sho_functions.csv (tools\\, next to the exe, or PS2X_FUNCTIONS): off\n");
+        else
+        {
+            std::fprintf(stderr, "[decomp] profile on: logs/decomp_profile.txt every 30 s\n");
+            std::thread(profileThread).detach();
+        }
+    }
+}

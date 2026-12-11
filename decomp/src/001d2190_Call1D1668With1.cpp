@@ -1,0 +1,10 @@
+// 0x1D2190 Call1D1668With1(): 0x1D1668(1).
+#include "ps2x_decomp.h"
+
+PS2X_DECOMP(0x1D2190, Call1D1668With1, ps2x_decomp::Calls)
+{
+    const ps2x_decomp::Frame frame5519(ctx, 0x10u); // port 5519: the game's own stack frame, so callees see the same sp
+    using namespace ps2x_decomp;
+    call(rdram, ctx, runtime, 0x1D1668u, {1});
+    retVoid(ctx);
+}

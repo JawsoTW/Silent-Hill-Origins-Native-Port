@@ -1,0 +1,19 @@
+// 0x1FAC18 InitObj_6A2E68(p, a, b): when p is not 0: p {+0 a, +4 vtable 0x6A2E68, +8 b}. v0 is left as 0x6A2E68,
+// or 0x6A0000 when p is 0, as in the game.
+#include "ps2x_decomp.h"
+
+PS2X_DECOMP(0x1FAC18, InitObj_6A2E68, ps2x_decomp::Leaf)
+{
+    using namespace ps2x_decomp;
+    const Guest g{rdram, ctx, runtime};
+    const uint32_t p = arg(ctx, 0);
+    if (reg64(ctx, 4) == 0)
+    {
+        ret(ctx, 0x6A0000u);
+        return;
+    }
+    g.st32(p + 8u, arg(ctx, 2));
+    g.st32(p, arg(ctx, 1));
+    g.st32(p + 4u, 0x6A2E68u);
+    ret(ctx, 0x6A2E68u);
+}

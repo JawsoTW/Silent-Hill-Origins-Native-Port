@@ -1,0 +1,14 @@
+// rwa 0x12A4 int RwsStreamSeekName(RwsStream *st, const char *name): moves the read address to the data entry with
+// that name (RwsStreamFindName). Returns the index (-1 when there is none, as RwsStreamSeekGuid).
+#include "rwa.h"
+using namespace rwa;
+
+static constexpr uint32_t RwsStreamFindName = 0x1374;
+
+IOP_DECOMP(rwa, 0x12A4, RwsStreamSeekName)
+{
+    const uint32_t st = arg(c, 0);
+    frame(c, 0x18);
+    const uint32_t i = call(c, mod(c, RwsStreamFindName), st, arg(c, 1), arg(c, 2), arg(c, 3));
+    st32(c, st + 0x140, ld32(c, ld32(c, st + 0x118) + 0x10) + (i << 5));
+}

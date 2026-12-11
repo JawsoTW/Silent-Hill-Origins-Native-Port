@@ -1,0 +1,15 @@
+# build output and downloaded tools
+/build/
+/.tools/
+# the game and the player's own files: never in the repository
+*.iso
+*.bin
+*.cue
+*.elf
+SLUS_*
+*.sav
+sho_pc.ini
+controls.ini
+decomp.ini
+imgui.ini
+*.log

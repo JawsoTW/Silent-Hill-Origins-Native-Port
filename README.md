@@ -12,15 +12,18 @@ An unofficial, fan-made native PC port of **Silent Hill: Origins** (PS2, SLUS-21
 
 ## Features
 
-- **Renderers:** OpenGL and Vulkan (Windows and Linux), DirectX 9 and DirectX 12 (Windows). Pick your GPU by name in the launcher or in PC Settings.
-  > ⚠️ **Experimental:** Vulkan, DirectX 9 and DirectX 12 are still experimental and may show graphics glitches, crashes or slowdowns. OpenGL is the most tested choice.
-- **Any resolution and aspect ratio:** 16:9 menus with a custom border, plus a dedicated 4:3 mode.
-- **Graphics modes:** PS2, PSP and Enhanced. The flashlight, shadows and room lighting can each be set to PS2, PSP or Enhanced.
-- **PSP extras (optional):** import files from your own PSP copy for PSP rooms, props and effects.
+- **Renderers:** OpenGL and Vulkan (Windows and Linux), DirectX 9 (Windows). Pick your GPU by name in the launcher or in PC Settings.
+  > ⚠️ **Experimental:** Vulkan and DirectX 9 are still experimental and may show graphics glitches, crashes or slowdowns. OpenGL is the most tested choice.
+- **Smooth frame pacing:** the game keeps its original 30 frames a second while the PC draws smooth in-between frames, up to your monitor's refresh rate. A PSP pacing choice runs the game itself at 60.
+- **Any resolution and aspect ratio:** windowed, borderless or exclusive fullscreen; gameplay fills the whole window, menus keep their shape with plain black around them, and a 4:3 mode follows the game's own 4:3 layout.
+- **Image quality:** anti-aliasing (FXAA, SMAA, SSAA 1.5x / 2x), FSR upscaling with a sharpness setting, render scale, and a render distance setting for less pop-in outdoors.
+- **Graphics modes:** PS2, PSP or Recommended. The flashlight can be PS2, PSP or Enhanced, with shadow resolution and distance settings.
+- **PSP extras (optional):** import files from your own PSP copy for PSP rooms, models, props and sounds.
   > ⚠️ **Experimental:** PSP mode and the PSP extras are still a work in progress. Some things may look wrong or not work yet.
 - **Bug Fixes toggle:** fixes for bugs in the original game, which you can turn off for a pure PS2 experience.
-- **Controllers:** Xbox and PlayStation pads with matching button prompts, plus full keyboard and mouse support in menus.
-- **Quality of life:** skip intro logos, fast loading, numbered log backups, and a launcher with settings and controls.
+- **Controls:** Xbox and PlayStation pads, plus full keyboard and mouse in every menu. Button icons switch on their own to match what you're using (PlayStation, Xbox or keyboard keys in your keyboard layout). Every control can be changed on the in-game Controls page or in the launcher.
+- **Languages:** English, French, Italian, German, Spanish and Japanese, all from your own disc. The game's text uses new open-licence look-alike fonts.
+- **Quality of life:** skip intro logos, plain save files with no memory card limit, numbered log backups, and a launcher with every setting.
 
 ## Installation
 
@@ -41,29 +44,40 @@ The ISO can also go in `build/pc/gamedata/`, where the game finds it by itself.
 
 ## How to play
 
-- Start the **launcher**. It has the game settings, controls, renderer and GPU choice. Press **Play** to start the game, or run `sho.exe` directly to skip the launcher.
-- Controllers work right away; button prompts match your pad (Xbox or PlayStation). Keyboard and mouse work in every menu; keys can be changed on the launcher's Controls tab.
-- In game, **PC Settings** in the options menu has most of the same settings as the launcher, so you can change things without restarting.
-- Saves are kept as numbered `.sav` files in `build/pc/gamedata/saves/`. The game log is `build\pc\logs\sho_run.log`, with older ones in `logs\backup\`.
+- Start the **launcher**. It has every setting, the controls, and the renderer and GPU choice. Press **Play** to start the game, or run `sho.exe` directly to skip the launcher.
+- Controllers work right away, and button icons follow whatever you last used: PlayStation pad, Xbox or other pad, or keyboard and mouse. Keyboard and mouse work in every menu.
+- To change controls, use **Options > Controls** in the game (a controller picture with what each button does; changes are saved at once) or the launcher's Controls tab. There is also a Japanese-style confirm/cancel toggle (Circle confirms).
+- In game, **PC Settings** in the options menu has most of the same settings as the launcher, so you can change things without restarting. Insert shows the FPS counter with memory use.
+- Saves are kept as numbered `.sav` files in `build/pc/gamedata/saves/`, with no limit on how many. The game log is `build\pc\logs\sho_run.log`, with older ones in `logs\backup\`.
 
 ## What's new compared to the PS2 game
 
+The full list, grouped by area, is in [CHANGELOG.md](CHANGELOG.md). Highlights:
+
+
 **Launcher**
-- Settings, graphics, sound and controls in one window before the game starts.
-- Renderer choice (OpenGL, Vulkan, DirectX 9, DirectX 12) and GPU choice by name. ⚠️ Vulkan, DirectX 9 and DirectX 12 are experimental.
-- Import PSP Files for the PSP extras.
+- Every setting, the controls and the disc in one window before the game starts, in the game's language.
+- Renderer choice (OpenGL, Vulkan, DirectX 9) and GPU choice by name. ⚠️ Vulkan and DirectX 9 are experimental.
+- Import PSP Files for the PSP extras, and Import Icons to take the exe icons from your own disc.
 - On Linux, an optional "Launcher or Play?" prompt when the AppImage starts.
 
-**Graphics**
-- Any resolution, windowed, borderless or exclusive fullscreen.
-- 16:9 widescreen with 16:9 menus on a red border, or a 4:3 mode that uses the game's original 4:3 menus and main menu.
+**Graphics and smoothness**
+- Smooth in-between frames over the game's 30 frames a second (PS2 pacing), or PSP pacing at 60.
+- Any resolution, windowed, borderless or exclusive fullscreen; gameplay always fills the window.
+- 16:9 widescreen, or a 4:3 mode that uses the game's own 4:3 menu layout; plain black outside the picture.
+- Anti-aliasing (FXAA, SMAA, SSAA), FSR upscaling and sharpness, render distance.
 - Graphics Mode PS2, PSP or Recommended; flashlight PS2, PSP or Enhanced.
-- HD button prompts (Xbox and PlayStation).
+- No hitches from loading, shaders or model conversion: models are prepared once and cached, shaders are built at start-up.
+- Much lower memory and graphics memory use than the first versions.
 
 **Gameplay and menus**
 - Bug Fixes toggle for bugs in the original game.
-- Full keyboard and mouse support in menus, including the inventory, map, elevator and puzzle screens.
-- Controller vibration, matching button prompts, and a quit key hint on the pause screen.
+- Full keyboard and mouse in every menu, including the inventory, map, elevator, puzzles, yes/no boxes and the pause screen.
+- In-game Controls page to change every control, with a hand-drawn controller picture.
+- Automatic button icons (PlayStation, Xbox, keyboard keys in your layout and language).
+- Japanese as a game language, and new open-licence fonts for all text.
+- Save messages written for PC (save data, not memory cards).
+- Controller vibration and a quit key hint on the pause screen.
 - Option to skip the intro logos.
 - Level Select with boss jumps (boss rush).
 
@@ -96,13 +110,13 @@ Drop your game ISO on `play.bat` (Linux: `bash play.sh your.iso`), or pick it on
 | `decomp/iop/` | The decompiled IOP modules (sound, pad, memory card, disc streaming). |
 | `decomp/include/`, `decomp/runtime/` | Helpers the decompiled code uses, and the table that hooks every function in. |
 | `decomp/notes/`, `decomp/*.md` | Notes per batch of functions, the full function list (`FUNCTIONS.md`) and known differences from the PS2 (`RECOMP_QUIRKS.md`). |
-| `runtime/` | The PC side: memory and threads, the GS/VU1 drawing, librw and the renderers (OpenGL, Vulkan, DirectX 9/12), sound, files and disc reading, controllers, the launcher, the PSP file tool and the optional debug tools. |
+| `runtime/` | The PC side: memory and threads, the GS/VU1 drawing, librw and the renderers (OpenGL, Vulkan, DirectX 9), sound, files and disc reading, controllers, the launcher, the PSP file tool and the optional debug tools. |
 | `tools/` | Build helpers called by the build scripts (`prepare.py`, `run_step.py`), the VU1 block lists, the DLL check and the signing scripts. |
-| `hd_fonts/buttons/` | The HD button prompt pictures, drawn for this project (no game art). |
+| `hd_fonts/` | Pictures and fonts made for this project (no game art): button prompts and keyboard keys (`buttons/`), the new letters drawn from the Spectral and M PLUS 1p fonts with their licences (`font_*_new.*`, `new_letters/`), and the Controls page drawing (`controls/`). |
 | `docs/` | PC Settings reference, how the game's systems work, PS2-vs-PSP differences, the disc's code files, and the full history of every change (`PATCH_HISTORY.md`). |
 | `licenses/` | Licences of the code this builds on (the project's own licence is `LICENSE`, GPL-3.0). |
 
-Optional HD fonts and HD main-menu words are made from the game's own letters, so they are not part of this repository; they will come later as an optional mod.
+The old HD fonts and HD main-menu words were made from the game's own letters, so they are not part of this repository; the new open-licence fonts replace them.
 
 ## FAQ
 
@@ -112,16 +126,19 @@ Optional HD fonts and HD main-menu words are made from the game's own letters, s
 
 ## Status
 
-The game is playable start to finish. Remaining bugs are being fixed from playthroughs. Planned next: a performance pass, then a plain-C cleanup of the hand-written code, mod support, and possible handheld ports.
+The game is playable start to finish. Remaining bugs are being fixed from playthroughs. Work in progress: a fully native Vulkan renderer, more of the drawing moved to the graphics card, and lower memory use. Planned after that: a plain-C cleanup of the hand-written code, mod support, and possible handheld ports.
 
 ## Credits and thanks
 This project stands on the work of these open-source projects:
 - **[PS2Recomp](https://github.com/ran-j/PS2Recomp)** (ran-j): the static recompiler the port started from. It got the game running on PC first, and its runtime was the base the native code grew from before the project moved off it.
 - **[librw](https://github.com/aap/librw)** (aap): the open RenderWare reimplementation that does all the game's 3D and 2D drawing.
-- **[SDL3](https://github.com/libsdl-org/SDL)**: window, input, controllers, audio, and SDL_GPU for the Vulkan and DirectX 12 renderers (DirectX 9 uses the project's own layer).
-- **[glslang](https://github.com/KhronosGroup/glslang)** and **[SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross)** (Khronos): shader compiling for Vulkan and DirectX 12.
+- **[SDL3](https://github.com/libsdl-org/SDL)**: window, input, controllers, audio, and SDL_GPU for the Vulkan renderer (DirectX 9 uses the project's own layer).
+- **[glslang](https://github.com/KhronosGroup/glslang)** and **[SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross)** (Khronos): shader compiling for Vulkan.
 - **[FFmpeg](https://ffmpeg.org/)**: playback of the game's MPEG-2 movies.
 - **[Dear ImGui](https://github.com/ocornut/imgui)** (Omar Cornut): the launcher and debug panels.
+- **[SMAA](https://github.com/iryoku/smaa)** (Jorge Jimenez and others): the SMAA anti-aliasing shader.
+- **AMD FidelityFX Super Resolution 1** (AMD): the FSR upscaling and sharpening method.
+- **[Spectral](https://github.com/productiontype/Spectral)** (Production Type) and **[M PLUS 1p](https://github.com/coz-m/MPLUS_FONTS)** (M+ FONTS Project): the fonts the new letters are drawn from (SIL Open Font License).
 - **[Tracy](https://github.com/wolfpld/tracy)** (Bartosz Taudul): the optional profiler build.
 - **[llvm-mingw](https://github.com/mstorsjo/llvm-mingw)** (Martin Storsjö): the Clang toolchain for Windows builds.
 - **[Zig](https://ziglang.org/)**, **[CMake](https://cmake.org/)**, **[Ninja](https://ninja-build.org/)** and **[Python](https://www.python.org/)**: build tools.

@@ -1,0 +1,4 @@
+stock runtime e563698, copied 2026-12-03 by tools/vendor_runtime_5556.py (port 5556)
+baked 2026-12-03 20:48 by tools/bake_runtime_5558.py: + 3 base patches (base\baked) + 546 ports (ports\baked)
+renamed 2026-12-03 by tools/rename_runtime_5559.py: ps2xRuntime -> core, ps2xIOP -> iop, ps2EntryRunner -> sho_game
+baked for the GitHub copy: + the 291 later ports (all fixes up to the newest are in the source; their notes are docs/PATCH_HISTORY.md)

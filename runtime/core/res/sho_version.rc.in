@@ -1,0 +1,35 @@
+// port 3051: version information and the Windows manifest for @SHO_EXE_NAME@ (Explorer > Properties > Details shows
+// these). Made by CMake from res/sho_version.rc.in; the version is the day CMake configured.
+#include <winver.h>
+
+1 24 "@SHO_MANIFEST_PATH@"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION @SHO_VERSION_COMMAS@
+PRODUCTVERSION @SHO_VERSION_COMMAS@
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "sho-origins-native (fan project)"
+            VALUE "FileDescription", "@SHO_FILE_DESCRIPTION@"
+            VALUE "FileVersion", "@SHO_VERSION_DOTS@"
+            VALUE "InternalName", "@SHO_EXE_ID@"
+            VALUE "LegalCopyright", "Fan-made PC port; needs your own copy of the game"
+            VALUE "OriginalFilename", "@SHO_EXE_NAME@"
+            VALUE "ProductName", "sho-origins-native"
+            VALUE "ProductVersion", "@SHO_VERSION_DOTS@"
+            VALUE "Comments", "Built from source; plays from the user's own disc image"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

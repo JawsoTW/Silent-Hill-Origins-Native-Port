@@ -1,0 +1,2 @@
+# keep every file byte for byte as it is in the project (Windows files stay CRLF, .sh files stay LF)
+* -text

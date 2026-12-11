@@ -8,7 +8,12 @@ Everything it builds on uses a licence that can be combined with GPL-3.0; each k
 | Code | Licence | With GPL-3.0 |
 | --- | --- | --- |
 | `runtime/`: started as a copy of [PS2Recomp](https://github.com/ran-j/PS2Recomp)'s runtime | MIT (`PS2Recomp-LICENSE.txt` here, and `runtime/THIRD_PARTY_LICENSE.txt`) | Compatible. The MIT notice must stay with the code, and it does. |
-| `hd_fonts/buttons/`: HD button prompts, drawn for this project by script | this project's (GPL-3.0) | — |
+| `hd_fonts/buttons/`: HD button prompts and keyboard keys, drawn for this project by script | this project's (GPL-3.0) | — |
+| `hd_fonts/font_*_new.*`: HD letters drawn from Spectral and M PLUS 1p | SIL Open Font License 1.1 (`hd_fonts/new_letters/OFL-*.txt`) | Compatible (the fonts' own licence travels with them) |
+| `hd_fonts/controls/`: controller picture, drawn for this project | this project's (GPL-3.0) | — |
+| SMAA shader (`runtime/core/src/lib/gfx/third_party/smaa/`), from [iryoku/smaa](https://github.com/iryoku/smaa) | MIT | Compatible (notice kept with the file) |
+| FXAA pass in `runtime/core/src/lib/ps2_runtime.cpp`, written out for GLSL after NVIDIA's FXAA 3.11 (Timothy Lottes; console version) | Copyright (C) 2010, 2011 NVIDIA Corporation, provided as is with NVIDIA's disclaimer (full notice in `NVIDIA-FXAA-3.11-NOTICE.txt` here) | Notice kept; NVIDIA gives no separate licence terms |
+| FSR 1 upscaling and sharpening (EASU / RCAS) in `runtime/core/src/lib/ps2_runtime.cpp`, written out for GLSL from AMD's [FidelityFX FSR 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR) (`ffx_fsr1.h`) | MIT, Copyright (c) 2021 Advanced Micro Devices, Inc. (full notice in `AMD-FidelityFX-FSR1-LICENSE.txt` here) | Compatible (notice kept) |
 
 ## Downloaded by the build (not stored here)
 

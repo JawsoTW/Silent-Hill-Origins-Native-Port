@@ -1,0 +1,13 @@
+# Who decompiles which IOP module (one owner each). Edit only by agreement.
+rtfssiop  IOP lead (1600s)  done
+rwa       IOP lead (1600s): offsets below 0x14000
+rwa       worker 2 (1800s): offsets 0x14000 and up (split 11-20, lead asked worker 2 to take them)
+libsd     worker 2 (1800s)   DONE 2026-11-20 (1801)
+sdrdrv    worker 2 (1800s)   DONE 2026-11-19 (1800)
+cdvdstm   worker 2 (1800s)   DONE 2026-11-20 (1802)
+mc2_d     worker 3 (1900s)  done (taken over from worker 2 by agreement, 11-19)
+padman    worker 3 (1900s)  done
+dbcman    worker 3 (1900s)  done
+sio2man   worker 3 (1900s)  done
+sio2d     worker 3 (1900s)  done
+2026-11-20: rwa early gaps split. Lead (1600s) keeps 0x6C-0x32B0 (stream code). IOP worker 3 (1900s) takes 0x3CCC-0x50EC (class/port code: 3CCC 3E3C 3E98 4084 4134 426C 4ACC 4CD4 4DDC 4EF4 4EFC 4FA0 4FE4 50DC 50E4 50EC).
