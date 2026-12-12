@@ -2,6 +2,37 @@ cmake_minimum_required(VERSION 3.20)
 
 project(PS2Runtime VERSION 0.1.0 LANGUAGES CXX)
 
+# port 8800: the game's version is the first line of core/VERSION.txt ("Beta 0.86"; # lines skipped), the one place
+# it is kept. It goes into build/sho_version_8800.h (SHO_GAME_VERSION, read by sho.exe and launcher.exe through
+# src/lib/ps2x_version_8800.h) and Explorer's product version. Changing the file makes CMake run again.
+# port 8801: the GitHub repository the launcher's updater looks at and the release file it installs (update.ini's
+# repo= beside the launcher overrides the repository).
+set(SHO_GAME_VERSION "unknown")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION.txt")
+    file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION.txt" _sho_version_lines)
+    foreach(_l IN LISTS _sho_version_lines)
+        string(STRIP "${_l}" _l)
+        if(_l AND NOT _l MATCHES "^#")
+            set(SHO_GAME_VERSION "${_l}")
+            break()
+        endif()
+    endforeach()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION.txt")
+endif()
+string(REPLACE "\\" "" SHO_GAME_VERSION "${SHO_GAME_VERSION}")
+string(REPLACE "\"" "" SHO_GAME_VERSION "${SHO_GAME_VERSION}")
+set(SHO_UPDATE_REPO "JawsoTW/Silent-Hill-Origins-Native-Port" CACHE STRING "GitHub owner/name the launcher's updater looks at (port 8801)")
+set(SHO_UPDATE_ASSET "SHO_Native_Port_Windows.zip" CACHE STRING "the release file the launcher's updater installs (port 8801)")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/sho_version_8800/sho_version_8800.h" CONTENT
+"// port 8800: made by CMake from core/VERSION.txt
+#pragma once
+#define SHO_GAME_VERSION \"${SHO_GAME_VERSION}\"
+#define SHO_UPDATE_REPO \"${SHO_UPDATE_REPO}\"
+#define SHO_UPDATE_ASSET \"${SHO_UPDATE_ASSET}\"
+")
+set(SHO_VERSION_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/sho_version_8800")
+message(STATUS "port 8800: game version ${SHO_GAME_VERSION} (core/VERSION.txt); updates from ${SHO_UPDATE_REPO} (${SHO_UPDATE_ASSET})")
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -759,6 +790,7 @@ if(PS2X_RUNNER_MEMGATE AND WIN32 AND NOT PS2X_IS_ANDROID)
     message(STATUS "ps2x_memgate in front of the runtime and game-code compiles (build it first)")
 endif()
 
+target_include_directories(ps2_runtime PRIVATE "${SHO_VERSION_INCLUDE_DIR}") # port 8800: sho_version_8800.h
 target_include_directories(ps2_runtime PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/src/lib/Kernel
@@ -1478,12 +1510,16 @@ if(PS2X_BUILD_LAUNCHER AND TARGET ps2x_imgui AND TARGET ps2x_librw AND PS2X_LIBR
         "${PS2X_LIBRW_GL3_DIR}/src/gl/glad/glad.c" # (librw's renamed OpenGL loader, alone)
         src/lib/platform/ps2x_gpu_list.cpp # port 6600: RENDERER and GPU lines
         src/lib/gfx/ps2x_gfx_vk_off.cpp # port 8501: the drawing layer's files ask gfxvk::on(); never on in the launcher
+        src/launcher/sho_launcher_update.cpp # port 8801: the updater (GitHub's newest release, download, unzip, swap)
     )
     set_target_properties(sho_launcher PROPERTIES OUTPUT_NAME launcher)
     # port 6629b: + core/include (ps2x_app_sdl3.cpp includes ps2x_profile.h since 6629; the game target already had it)
     target_include_directories(sho_launcher PRIVATE "${PS2X_LIBRW_GL3_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/include")
     target_link_libraries(sho_launcher PRIVATE ps2x_imgui imgui SDL3::SDL3-static ${CMAKE_DL_LIBS}) # port 6600: + dl (ps2x_gpu_list.cpp)
+    target_include_directories(sho_launcher PRIVATE "${SHO_VERSION_INCLUDE_DIR}") # port 8800: sho_version_8800.h
+    target_link_libraries(sho_launcher PRIVATE ps2x_zlib) # port 8801: the update zip unpacked (zlib of port 3302)
     if(WIN32)
+        target_link_libraries(sho_launcher PRIVATE winhttp) # port 8801: GitHub over HTTPS (part of Windows)
         target_link_libraries(sho_launcher PRIVATE comdlg32 shell32 ole32 uuid) # port 3012: shell32 (ShellExecuteEx); port 7404: ole32 uuid (shortcuts)
         if(MSVC)
             target_link_options(sho_launcher PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup "/FORCE:MULTIPLE")

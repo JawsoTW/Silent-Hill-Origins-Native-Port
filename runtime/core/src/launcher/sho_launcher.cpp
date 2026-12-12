@@ -31,11 +31,16 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <ctime>
+#include <mutex>
+#include <thread>
 #include <vector>
 #include <sys/stat.h>
 #include <sys/types.h>
 
 #include "../psp_tool/versions.h" // port 4100: what psp_tool writes in its stamps
+#include "../lib/ps2x_version_8800.h" // port 8800: the game's version (core/VERSION.txt) and the update note
+#include "sho_launcher_update.h"       // port 8801: the updater (GitHub's newest release, download, swap the files in)
 #include "../lib/platform/ps2x_gpu_list.h" // port 6600: RENDERER and GPU lines (the chips found, Windows' GPU setting)
 
 #include "imgui.h"
@@ -376,6 +381,7 @@ namespace
         kAppStart,   // port 3801: WHEN THE APP STARTS, kept in start_choice.txt (the game rewrites sho_pc.ini)
         kApi,        // port 6600: RENDERER (graphics_api): the ones not built yet greyed, NOT READY YET
         kGpu,        // port 6600: GPU: AUTOMATIC + the chips found now
+        kUpdate,     // port 8801: CHECK FOR UPDATES, kept in update.ini (the game rewrites sho_pc.ini)
     };
     struct Choice
     {
@@ -563,6 +569,9 @@ namespace
             // port 3801 (11-25): the Linux app's first window; only shown in the Linux app (App::appStart)
             {"app_start", "WHEN THE APP STARTS", {{"ask", "ASK"}, {"launcher", "LAUNCHER"}, {"play", "PLAY"}}, "ask", kNeedNone,
              "ASK shows the Launcher / Play choice when the app starts. LAUNCHER opens these settings first. PLAY starts the game at once.", kAppStart},
+            // port 8801: the updater's off switch (update.ini check=); PS2X_8801_OFF=1 turns it off as well
+            {"update_check", "CHECK FOR UPDATES", kOnOff, "1", kNeedNone,
+             "ON asks GitHub for a newer version when the launcher opens. Nothing is downloaded until you choose Update.", kUpdate},
         };
     }
 
@@ -599,7 +608,7 @@ namespace
            {"Language", nullptr}, {nullptr, "language"}},
           {{"Items", nullptr}, {nullptr, "pickup_3d"}, // port 4900
            {"Level Select", nullptr}, {nullptr, "level_select"}, {nullptr, "level_select_items"},
-           {"Linux App", nullptr}, {nullptr, "app_start"}}}}, // port 3801
+           {"Linux App", nullptr}, {nullptr, "app_start"}, {"Updates", nullptr}, {nullptr, "update_check"}}}}, // port 3801; port 8801
     };
     // port 8002: FSR SHARPNESS under UPSCALING. kPages above is left as it is (later ports change its lines); the
     // pages shown are this copy with the line added, and kPages from here on means the copy.
@@ -676,6 +685,7 @@ namespace
         // port 3801: the Linux app's Launcher / Play choice
         fs::path startChoicePath; // start_choice.txt beside the launcher: ask, launcher or play
         bool appStart = false;    // WHEN THE APP STARTS shown (the Linux app: APPIMAGE set, --ask, or the file there)
+        fs::path updateIniPath;   // port 8801: update.ini beside the launcher (check=, repo=)
     };
 
     // port 3801: WHEN THE APP STARTS, read from / written to start_choice.txt (one word). Not in sho_pc.ini: the game
@@ -701,6 +711,47 @@ namespace
         return true;
     }
     bool hiddenKey(const App &a, const char *key) { return key && std::strcmp(key, "app_start") == 0 && !a.appStart; }
+
+    // port 8801: update.ini beside the launcher, its own file as start_choice.txt (the game writes sho_pc.ini anew):
+    //   check=1   CHECK FOR UPDATES (0 = never asks GitHub)
+    //   repo=JawsoTW/Silent-Hill-Origins-Native-Port   the GitHub repository whose releases are looked at ("" = none)
+    std::map<std::string, std::string> readUpdateIni(const App &a)
+    {
+        std::map<std::string, std::string> m = {{"check", "1"}, {"repo", SHO_UPDATE_REPO}, {"test_source", ""}, {"test_version", ""}}; // (port 8803: test_source, 8805: test_version)
+        std::ifstream in(a.updateIniPath, std::ios::binary);
+        std::string line;
+        while (std::getline(in, line))
+        {
+            line = trim(line);
+            const size_t eq = line.find('=');
+            if (line.empty() || line[0] == '#' || line[0] == ';' || eq == std::string::npos)
+                continue;
+            m[lower(trim(line.substr(0, eq)))] = trim(line.substr(eq + 1));
+        }
+        return m;
+    }
+    bool writeUpdateIni(const App &a, const std::string &check, std::string &why)
+    {
+        const std::map<std::string, std::string> m = readUpdateIni(a);
+        std::ofstream out(a.updateIniPath, std::ios::binary | std::ios::trunc);
+        out << "# port 8801: the launcher's updater. check=0: never ask GitHub for a newer version\r\n"
+            << "check=" << check << "\r\n"
+            << "# the GitHub repository (owner/name) whose newest release is looked at; empty = none\r\n"
+            << "repo=" << m.at("repo") << "\r\n";
+        if (!m.at("test_source").empty()) // port 8803: kept when there (testing only)
+            out << "# port 8803: TESTING ONLY - a folder standing in for GitHub (its latest.json + zip)\r\n"
+                << "test_source=" << m.at("test_source") << "\r\n";
+        if (!m.at("test_version").empty()) // port 8805: kept when there (testing only)
+            out << "# port 8805: TESTING ONLY - this launcher pretends to be this version (removed after an update)\r\n"
+                << "test_version=" << m.at("test_version") << "\r\n";
+        out.close();
+        if (!out)
+        {
+            why = "Couldn't write " + u8(a.updateIniPath);
+            return false;
+        }
+        return true;
+    }
 
     const Opt *findOpt(const App &a, const std::string &key)
     {
@@ -974,6 +1025,11 @@ namespace
                 a.value[o.key] = readStartChoice(a);
                 continue;
             }
+            if (o.kind == kUpdate) // port 8801
+            {
+                a.value[o.key] = readUpdateIni(a)["check"] == "0" ? "0" : "1";
+                continue;
+            }
             if (o.kind == kResolution)
             {
                 const int w = std::atoi(a.ini.get("window_width").value_or("1280").c_str());
@@ -1028,6 +1084,17 @@ namespace
             {
                 std::string why;
                 if (!writeStartChoice(a, a.value[k], why))
+                {
+                    a.status = why;
+                    a.statusAt = GetTime();
+                    return false;
+                }
+                continue;
+            }
+            if (o && o->kind == kUpdate) // port 8801: its own file
+            {
+                std::string why;
+                if (!writeUpdateIni(a, a.value[k], why))
                 {
                     a.status = why;
                     a.statusAt = GetTime();
@@ -2436,6 +2503,351 @@ namespace
     }
 }
 
+// port 8801 (12-11: "a github updater in the launcher"): when the launcher opens it asks GitHub for the newest
+// release of update.ini's repo= (api.github.com .../releases/latest, in the background; offline or no repo = nothing
+// said) and writes what it found to update_note.txt, which the game's main menu reads (port 8802; the game itself never
+// goes online). A newer release shows a line under the title: Update now (Windows) downloads its
+// SHO_Native_Port_Windows.zip to updates\, checks it, swaps the files in (sho_launcher_update.cpp: the old ones kept in
+// updates\old-...\, settings / saves / PSP files never written) and starts the new launcher. What's new opens the
+// release's page, Later hides the line. Off: CHECK FOR UPDATES OFF (Game tab, update.ini check=0), or PS2X_8801_OFF=1.
+namespace
+{
+    struct Updater
+    {
+        enum Phase { kIdle, kChecking, kNewer, kNone, kDownloading, kInstalling, kInstalled, kFailed };
+        std::atomic<int> phase{kIdle};
+        std::thread worker;
+        std::mutex m;
+        ShoUpdateRelease rel; // (m) the newest release GitHub gave
+        std::string why;      // (m) what went wrong
+        std::atomic<long long> got{0}, total{0};
+        std::atomic<bool> cancel{false};
+        bool hidden = false;  // Later pressed
+        int files = 0;
+        bool manual = false;  // port 8804: Update now pressed with no newer version known: checked again, then updated
+        std::atomic<bool> checkOk{false}; // port 8804: the last check reached GitHub (why says why not)
+        ~Updater()
+        {
+            cancel = true;
+            if (worker.joinable())
+                worker.join();
+        }
+    };
+    Updater g_upd;
+
+    bool updaterOff()
+    {
+        const char *e = std::getenv("PS2X_8801_OFF");
+        return e && *e && *e != '0';
+    }
+    bool updateBusy()
+    {
+        const int p = g_upd.phase.load();
+        return p == Updater::kDownloading || p == Updater::kInstalling || p == Updater::kInstalled;
+    }
+
+    // update_note.txt beside the game, for its main menu (port 8802). r == nullptr: no checks (latest= empty)
+    void writeUpdateNote(const fs::path &dir, const ShoUpdateRelease *r)
+    {
+        std::ofstream out(dir / sho8800::kNoteFile, std::ios::binary | std::ios::trunc);
+        auto clean = [](std::string v)
+        {
+            for (char &c : v)
+                if (c == '\r' || c == '\n')
+                    c = ' ';
+            return v;
+        };
+        out << "# port 8801: written by the launcher; the game's main menu reads it (port 8802)\r\n"
+            << "latest=" << (r ? clean(r->tag) : std::string()) << "\r\n"
+            << "title=" << (r ? clean(r->title) : std::string()) << "\r\n"
+            << "checked=" << static_cast<long long>(std::time(nullptr)) << "\r\n";
+    }
+
+    // port 8805: after an update, test_version= comes out of update.ini (with its comment line), so the new
+    // launcher shows its own version and doesn't offer the same update again
+    void dropTestVersion8805(const fs::path &ini)
+    {
+        std::ifstream in(ini, std::ios::binary);
+        if (!in)
+            return;
+        std::string line, kept;
+        bool dropped = false;
+        while (std::getline(in, line))
+        {
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+            const std::string t = lower(trim(line));
+            if (t.rfind("test_version", 0) == 0 || t.rfind("# port 8805:", 0) == 0)
+            {
+                dropped = true;
+                continue;
+            }
+            kept += line + "\r\n";
+        }
+        in.close();
+        if (!dropped)
+            return;
+        std::ofstream out(ini, std::ios::binary | std::ios::trunc);
+        out << kept;
+    }
+
+    void updateCheckStart(App &a, bool manual = false) // port 8804: manual = Update now pressed (asks even with CHECK FOR UPDATES OFF)
+    {
+        const std::map<std::string, std::string> ini = readUpdateIni(a);
+        const std::string repo = ini.at("repo");
+        const std::string testSource = ini.at("test_source"); // port 8803
+        if (!testSource.empty())
+        {
+            const fs::path t = fromU8(testSource);
+            shoUpdateSetTestSource(t.is_absolute() ? t : a.dir / t);
+            std::fprintf(stderr, "launcher: port 8803: TEST release source %s (not GitHub)\n", testSource.c_str());
+        }
+        if (g_upd.worker.joinable()) // port 8804: a check run again
+            g_upd.worker.join();
+        if (updaterOff() || (a.value["update_check"] == "0" && !manual) || (repo.find('/') == std::string::npos && testSource.empty()))
+        {
+            writeUpdateNote(a.dir, nullptr); // (the main menu says nothing about updates)
+            return;
+        }
+        g_upd.phase = Updater::kChecking;
+        const fs::path dir = a.dir;
+        g_upd.worker = std::thread([dir, repo]
+        {
+            ShoUpdateRelease r;
+            std::string why;
+            if (!shoUpdateFetchLatest(repo, SHO_UPDATE_ASSET, r, why))
+            {
+                std::fprintf(stderr, "launcher: port 8801: no update check (%s)\n", why.c_str());
+                {
+                    std::lock_guard<std::mutex> lock(g_upd.m); // port 8804: said when Update now asked
+                    g_upd.why = why;
+                }
+                g_upd.checkOk = false;
+                g_upd.phase = Updater::kNone; // offline, or no release yet: nothing said
+                return;
+            }
+            writeUpdateNote(dir, &r);
+            g_upd.checkOk = true; // port 8804
+            const bool newer = sho8800::versionCompare(r.tag, sho8800::version()) == 1;
+            std::fprintf(stderr, "launcher: port 8801: newest release %s, this is %s%s\n", r.tag.c_str(), sho8800::version(), newer ? ": update available" : "");
+            {
+                std::lock_guard<std::mutex> lock(g_upd.m);
+                g_upd.rel = r;
+            }
+            g_upd.phase = newer ? Updater::kNewer : Updater::kNone;
+        });
+    }
+
+    void updateInstallStart(App &a)
+    {
+        if (g_upd.worker.joinable())
+            g_upd.worker.join(); // (the check, finished)
+        if (!a.changed.empty() || a.ctlChanged)
+            saveAll(a); // the settings changed so far are kept, as Play keeps them
+        ShoUpdateRelease r;
+        {
+            std::lock_guard<std::mutex> lock(g_upd.m);
+            r = g_upd.rel;
+        }
+        g_upd.cancel = false;
+        g_upd.got = 0;
+        g_upd.total = r.assetSize;
+        g_upd.phase = Updater::kDownloading;
+        const fs::path dir = a.dir;
+        g_upd.worker = std::thread([dir, r]
+        {
+            std::string why;
+            const fs::path zip = dir / "updates" / SHO_UPDATE_ASSET;
+            int files = 0;
+            bool ok = shoUpdateDownload(r.assetUrl, zip, g_upd.got, g_upd.total, g_upd.cancel, why) && shoUpdateCheckFile(zip, r.assetSize, r.assetDigest, why);
+            if (ok)
+            {
+                g_upd.phase = Updater::kInstalling;
+                ok = shoUpdateInstall(zip, dir, sho8800::version(), files, why);
+            }
+            std::fprintf(stderr, "launcher: port 8801: update to %s %s (%d files) %s\n", r.tag.c_str(), ok ? "installed" : "NOT installed", files, why.c_str());
+            {
+                std::lock_guard<std::mutex> lock(g_upd.m);
+                g_upd.why = why;
+                g_upd.files = files;
+            }
+            if (ok)
+                dropTestVersion8805(dir / "update.ini"); // port 8805
+            g_upd.phase = ok ? Updater::kInstalled : Updater::kFailed;
+        });
+    }
+
+    // port 8803: launcher --update-test (no window): the whole update in one go, each step written to
+    // logs\update_test.log beside the launcher (and the console): the check (GitHub, or update.ini's test_source=),
+    // then, when the release is newer, download, check and install, as Update now. The new launcher isn't started.
+    // Exit code: 0 installed, 2 nothing newer (or no release / offline), 1 the update failed, 3 updates off
+    int updateTestRun(App &a)
+    {
+        std::error_code ec;
+        fs::create_directories(a.dir / "logs", ec);
+        std::ofstream log(a.dir / "logs" / "update_test.log", std::ios::binary | std::ios::trunc);
+        auto say = [&](const std::string &line)
+        {
+            log << line << "\r\n";
+            log.flush();
+            std::fprintf(stdout, "%s\n", line.c_str());
+            std::fflush(stdout);
+        };
+        say(std::string("update test: this launcher is ") + sho8800::version());
+        updateCheckStart(a);
+        if (g_upd.phase.load() == Updater::kIdle)
+        {
+            say("update test: updates are OFF (CHECK FOR UPDATES, update.ini or PS2X_8801_OFF): nothing checked");
+            return 3;
+        }
+        if (g_upd.worker.joinable())
+            g_upd.worker.join();
+        ShoUpdateRelease r;
+        {
+            std::lock_guard<std::mutex> lock(g_upd.m);
+            r = g_upd.rel;
+        }
+        sho8800::Note note;
+        sho8800::readNote(a.dir / sho8800::kNoteFile, note);
+        if (r.tag.empty())
+        {
+            say("update test: CHECK gave no release (offline, no release yet, or the test folder has no latest.json)");
+            return 2;
+        }
+        say("update test: CHECK OK: newest release " + r.tag + " \"" + r.title + "\", page " + r.page);
+        say("update test: update_note.txt says latest=" + note.latest + " (the main menu shows: " +
+            (sho8800::newerThanThis(note).empty() ? std::string("version only") : "UPDATE " + sho8800::newerThanThis(note) + " AVAILABLE") + ")");
+        say("update test: its " + std::string(SHO_UPDATE_ASSET) + ": " + (r.assetUrl.empty() ? std::string("NOT in the release") : r.assetUrl + " (" + std::to_string(r.assetSize) + " bytes, digest " + (r.assetDigest.empty() ? std::string("none") : r.assetDigest) + ")"));
+        if (g_upd.phase.load() != Updater::kNewer)
+        {
+            say("update test: not newer than this version: nothing to install");
+            return 2;
+        }
+        if (r.assetUrl.empty())
+            return 1;
+        updateInstallStart(a);
+        if (g_upd.worker.joinable())
+            g_upd.worker.join();
+        std::string why;
+        int files = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_upd.m);
+            why = g_upd.why;
+            files = g_upd.files;
+        }
+        if (g_upd.phase.load() != Updater::kInstalled)
+        {
+            say("update test: INSTALL FAILED: " + why);
+            return 1;
+        }
+        say("update test: DOWNLOAD OK (" + std::to_string(g_upd.got.load()) + " bytes), CHECK OK, INSTALL OK: " + std::to_string(files) +
+            " files put in, the old ones in updates\\old-...");
+        return 0;
+    }
+
+    // port 8804 (12-12: "make the Update Now button on the top right of the launcher"): always there at the
+    // top right, on PC SETTINGS' line. With a newer version known it updates at once; otherwise it asks GitHub again
+    // and updates if it finds one (the line under the buttons says when there's nothing newer or GitHub can't be
+    // reached). Greyed while it checks, downloads or installs, and while the PSP files are built. Not there with
+    // PS2X_8801_OFF=1. Linux: a newer version's page opens instead (the release zip is the Windows game).
+    void drawUpdateButton(App &a, float scale, float y)
+    {
+        if (updaterOff())
+            return;
+        const int phase = g_upd.phase.load();
+        const bool newer = phase == Updater::kNewer;
+        std::string label = tr("Update now");
+        if (phase == Updater::kChecking || g_upd.manual)
+            label = tr("Checking...");
+        else if (phase == Updater::kDownloading || phase == Updater::kInstalling || phase == Updater::kInstalled)
+            label = tr("Updating...");
+        const float bw = std::max(170.0f * scale, ImGui::CalcTextSize(label.c_str()).x + ImGui::GetStyle().FramePadding.x * 2.0f);
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(ImGui::GetWindowWidth() - bw - ImGui::GetStyle().WindowPadding.x);
+        ImGui::SetCursorPosY(y - ImGui::GetStyle().FramePadding.y);
+        ImGui::BeginDisabled(a.job != 0 || g_upd.manual || phase == Updater::kChecking || updateBusy());
+        if (newer)
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.78f, 0.45f, 1.0f));
+        const bool pressed = ImGui::Button((label + "###upd_now").c_str(), ImVec2(bw, 0));
+        if (newer)
+            ImGui::PopStyleColor();
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) || ImGui::IsItemFocused())
+            g_help = newer ? tr("Downloads the new version and puts it in. Your settings, saves and PSP files stay as they are. The launcher restarts.")
+                           : tr("Looks on GitHub for a newer version, and puts it in if there is one. Your settings, saves and PSP files stay as they are.");
+        if (pressed)
+        {
+            g_upd.hidden = false;
+            g_upd.manual = true; // (followed up in the main loop when the check is back)
+            if (!newer)
+                updateCheckStart(a, true);
+        }
+    }
+
+    // the line under the title: a newer version, the download, or what went wrong (keyboard, mouse and controller:
+    // they are ordinary buttons in the window)
+    void drawUpdateLine(App &a, float scale)
+    {
+        const int phase = g_upd.phase.load();
+        const ImVec4 amber(0.95f, 0.78f, 0.45f, 1.0f);
+        ShoUpdateRelease r;
+        std::string why;
+        {
+            std::lock_guard<std::mutex> lock(g_upd.m);
+            r = g_upd.rel;
+            why = g_upd.why;
+        }
+        const std::string shown = sho8800::shownName(r.tag, r.title);
+        const float bw = 150.0f * scale;
+        if (phase == Updater::kNewer && !g_upd.hidden)
+        {
+            ImGui::TextColored(amber, "%s %s  (%s %s)", tr("A new version is out:"), shown.c_str(), tr("you have"), sho8800::version());
+            ImGui::BeginDisabled(a.job != 0); // (port 8804: Update now is at the top right, always there)
+            if (ImGui::Button((std::string(tr("What's new")) + "###upd_page").c_str(), ImVec2(bw, 0)))
+                shoUpdateOpenPage(r.page);
+            if (ImGui::IsItemHovered() || ImGui::IsItemFocused())
+                g_help = tr("Opens the new version's page on GitHub in your web browser.");
+            ImGui::SameLine();
+            if (ImGui::Button((std::string(tr("Later")) + "###upd_later").c_str(), ImVec2(bw, 0)))
+                g_upd.hidden = true;
+            if (ImGui::IsItemHovered() || ImGui::IsItemFocused())
+                g_help = tr("Hides this until the launcher opens again.");
+            ImGui::EndDisabled();
+            ImGui::Separator();
+        }
+        else if (phase == Updater::kDownloading || phase == Updater::kInstalling || phase == Updater::kInstalled)
+        {
+            const double mb = 1024.0 * 1024.0;
+            if (phase == Updater::kDownloading)
+            {
+                const long long got = g_upd.got.load(), total = g_upd.total.load();
+                if (total > 0)
+                    ImGui::TextColored(amber, "%s %s  %.1f / %.1f MB", tr("Downloading"), shown.c_str(), got / mb, total / mb);
+                else
+                    ImGui::TextColored(amber, "%s %s  %.1f MB", tr("Downloading"), shown.c_str(), got / mb);
+                ImGui::SameLine();
+                if (ImGui::Button((std::string(tr("Cancel")) + "###upd_cancel").c_str(), ImVec2(bw, 0)))
+                    g_upd.cancel = true;
+            }
+            else
+                ImGui::TextColored(amber, "%s %s ...", tr("Installing"), shown.c_str());
+            ImGui::Separator();
+        }
+        else if (phase == Updater::kFailed && !g_upd.hidden)
+        {
+            ImGui::TextColored(amber, "%s %s", tr("The update wasn't installed:"), why.c_str());
+            if (ImGui::Button((std::string(tr("What's new")) + "###upd_page2").c_str(), ImVec2(bw, 0)))
+                shoUpdateOpenPage(r.page);
+            if (ImGui::IsItemHovered() || ImGui::IsItemFocused())
+                g_help = tr("Opens the new version's page on GitHub, to download it yourself.");
+            ImGui::SameLine();
+            if (ImGui::Button((std::string(tr("Close")) + "###upd_close").c_str(), ImVec2(bw, 0)))
+                g_upd.hidden = true;
+            ImGui::Separator();
+        }
+    }
+}
+
 namespace
 {
     // port 3801 (11-25: "a prompt ... that asks if you would like to use the launcher or just launch the
@@ -2534,6 +2946,17 @@ int main(int argc, char **argv)
         argPlay = argPlay || std::strcmp(argv[i], "--play") == 0;
     }
     a.startChoicePath = a.dir / "start_choice.txt";
+    a.updateIniPath = a.dir / "update.ini"; // port 8801
+    {
+        // port 8805: TESTING ONLY - update.ini test_version=Beta 0.86 makes this launcher act as that version
+        // (title, update check, Update now), so the real newer release on GitHub can be installed as a test
+        const std::string pretend = readUpdateIni(a).at("test_version");
+        if (!pretend.empty())
+        {
+            sho8800::versionOverride() = pretend;
+            std::fprintf(stderr, "launcher: port 8805: TEST - acting as version %s (built as %s)\n", pretend.c_str(), SHO_GAME_VERSION);
+        }
+    }
     {
         std::error_code ec;
         const char *appImage = std::getenv("APPIMAGE");
@@ -2559,6 +2982,10 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; ++i)
         if (std::strcmp(argv[i], "--check") == 0)
             return check(a);
+    for (int i = 1; i < argc; ++i) // port 8803
+        if (std::strcmp(argv[i], "--update-test") == 0)
+            return updateTestRun(a);
+    updateCheckStart(a); // port 8801: GitHub's newest release, in the background (also when Play starts the game at once)
 
     // port 3801: what to open first. 0 the Launcher / Play window, 1 the launcher, 2 the game
     int start = 1;
@@ -2654,7 +3081,7 @@ int main(int argc, char **argv)
                 wantTab = (tab + tabs - 1) % tabs;
             if (IsGamepadButtonPressed(0, GAMEPAD_BUTTON_RIGHT_TRIGGER_1))
                 wantTab = (tab + 1) % tabs;
-            if (IsGamepadButtonPressed(0, GAMEPAD_BUTTON_MIDDLE_RIGHT) && !a.job) // Start / Menu
+            if (IsGamepadButtonPressed(0, GAMEPAD_BUTTON_MIDDLE_RIGHT) && !a.job && !updateBusy()) // Start / Menu (port 8801: not while updating)
                 play(a);
         }
         if (!io.WantTextInput && !binding)
@@ -2692,6 +3119,48 @@ int main(int argc, char **argv)
                     startImport(a, true, false); // port 7920
             }
         }
+        // port 8804: Update now pressed with no newer version known: once its check is back, the update starts (a
+        // newer one found) or the line under the buttons says why not
+        if (g_upd.manual && g_upd.phase.load() != Updater::kChecking)
+        {
+            g_upd.manual = false;
+            ShoUpdateRelease r;
+            std::string why;
+            {
+                std::lock_guard<std::mutex> lock(g_upd.m);
+                r = g_upd.rel;
+                why = g_upd.why;
+            }
+            if (g_upd.phase.load() == Updater::kNewer)
+            {
+#if defined(_WIN32)
+                if (!r.assetUrl.empty())
+                    updateInstallStart(a);
+                else
+#endif
+                    shoUpdateOpenPage(r.page); // (no game zip in the release, or Linux: its page)
+            }
+            else
+            {
+                a.status = !g_upd.checkOk.load() ? "Couldn't check for updates: " + why
+                                                 : std::string("You have the newest version (") + sho8800::version() + ").";
+                a.statusAt = GetTime();
+            }
+        }
+        // port 8801: the update is in: the new launcher started, this one closes
+        if (g_upd.phase.load() == Updater::kInstalled)
+        {
+            std::string why;
+            const fs::path next = a.dir / (fs::exists(a.dir / "launcher.exe") ? "launcher.exe" : "launcher");
+            if (shoUpdateStartLauncher(next, why))
+                a.quit = true;
+            else
+            {
+                std::lock_guard<std::mutex> lock(g_upd.m);
+                g_upd.why = "the files are in, but " + why + ". Open the launcher again.";
+                g_upd.phase = Updater::kFailed;
+            }
+        }
         if (a.quit)
             break;
 
@@ -2714,11 +3183,17 @@ int main(int argc, char **argv)
         ImGui::PopFont();
         ImGui::SameLine();
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 10.0f * scale);
+        const float titleY8804 = ImGui::GetCursorPosY(); // port 8804: PC SETTINGS' line, the version and Update now on it too
         ImGui::TextColored(ImVec4(0.78f, 0.45f, 0.35f, 1.0f), "%s", tr("  PC SETTINGS"));
+        ImGui::SameLine(); // port 8800: the version, after the title (port 8804: on PC SETTINGS' own line)
+        ImGui::SetCursorPosY(titleY8804);
+        ImGui::TextDisabled("   %s", sho8800::version());
+        drawUpdateButton(a, scale, titleY8804); // port 8804: Update now, top right
+        drawUpdateLine(a, scale); // port 8801
 
         const float bottomH = ImGui::GetTextLineHeightWithSpacing() * 2.0f + ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y * 2.0f +
                               ImGui::GetStyle().WindowPadding.y;
-        ImGui::BeginDisabled(a.job != 0); // port 3010: locked while the PSP files are built
+        ImGui::BeginDisabled(a.job != 0 || updateBusy()); // port 3010: locked while the PSP files are built (port 8801: and while updating)
         if (ImGui::BeginTabBar("##pages", ImGuiTabBarFlags_NoTooltip))
         {
             // port 3053: the tab shown last frame, kept for the whole loop. 3000 compared against `tab`, which the

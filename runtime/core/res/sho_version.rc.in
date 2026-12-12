@@ -24,7 +24,7 @@ BEGIN
             VALUE "LegalCopyright", "Fan-made PC port; needs your own copy of the game"
             VALUE "OriginalFilename", "@SHO_EXE_NAME@"
             VALUE "ProductName", "sho-origins-native"
-            VALUE "ProductVersion", "@SHO_VERSION_DOTS@"
+            VALUE "ProductVersion", "@SHO_GAME_VERSION@"
             VALUE "Comments", "Built from source; plays from the user's own disc image"
         END
     END

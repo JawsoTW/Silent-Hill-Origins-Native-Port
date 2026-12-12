@@ -23,6 +23,7 @@ An unofficial, fan-made native PC port of **Silent Hill: Origins** (PS2, SLUS-21
 - **Bug Fixes toggle:** fixes for bugs in the original game, which you can turn off for a pure PS2 experience.
 - **Controls:** Xbox and PlayStation pads, plus full keyboard and mouse in every menu. Button icons switch on their own to match what you're using (PlayStation, Xbox or keyboard keys in your keyboard layout). Every control can be changed on the in-game Controls page or in the launcher.
 - **Languages:** English, French, Italian, German, Spanish and Japanese, all from your own disc. The game's text uses new open-licence look-alike fonts.
+- **Updates:** the launcher checks for new releases when it opens and can update the game in place with **Update now**, without touching your saves, settings or PSP files. The version is shown in the launcher and on the main menu.
 - **Quality of life:** skip intro logos, plain save files with no memory card limit, numbered log backups, and a launcher with every setting.
 
 ## Installation
@@ -58,6 +59,7 @@ The full list, grouped by area, is in [CHANGELOG.md](CHANGELOG.md). Highlights:
 **Launcher**
 - Every setting, the controls and the disc in one window before the game starts, in the game's language.
 - Renderer choice (OpenGL, Vulkan, DirectX 9) and GPU choice by name. ⚠️ Vulkan and DirectX 9 are experimental.
+- Checks for new releases and updates the game with one button (saves and settings are kept).
 - Import PSP Files for the PSP extras, and Import Icons to take the exe icons from your own disc.
 - On Linux, an optional "Launcher or Play?" prompt when the AppImage starts.
 

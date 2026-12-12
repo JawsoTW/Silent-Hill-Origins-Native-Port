@@ -2,9 +2,16 @@
 
 Everything that has changed compared to the original PS2 game, and how the port got here. Grouped by area, newest work first inside each group.
 
-This covers the code in this repository, up to change **8146** (11 December 2026). Every item has an off switch for testing, and the full technical history of every change, with its number, is in [`docs/PATCH_HISTORY.md`](docs/PATCH_HISTORY.md). The numbers in brackets below point there.
+This covers the code in this repository: **Beta 0.87** (12 December 2026), which is everything up to change 8146 plus the launcher updater (8800–8805). Every item has an off switch for testing, and the full technical history of every change, with its number, is in [`docs/PATCH_HISTORY.md`](docs/PATCH_HISTORY.md). The numbers in brackets below point there.
 
 ---
+
+## Beta 0.87 (12 December 2026)
+
+- **The launcher keeps the game up to date.** When it opens, it checks this repository's GitHub releases in the background. If a newer one is out, **Update now** at the top right downloads it, checks it, swaps the files in and restarts. Your saves, settings and PSP files are never touched, and the replaced files are kept in `updates\old-...` in case you want them back. "What's new" opens the release page. Turn it off with CHECK FOR UPDATES on the Game tab. [8801, 8804]
+- **Version number** shown in the launcher (next to PC SETTINGS) and in the bottom-right corner of the main menu. [8800, 8802]
+- **"Update available" on the main menu:** when the launcher has seen a newer release, the main menu says so. The game itself never goes online. [8802]
+- Test-only switches for trying the updater without a real release (`update.ini`: `test_source=`, `test_version=`). They do nothing unless set. [8803, 8805]
 
 ## Latest (December 2026)
 
@@ -158,3 +165,7 @@ These are under the **Bug Fixes** toggle, so you can turn them off for the untou
 - No DLLs next to the game; debug tools live in an optional DLL that release builds leave out. [3900, 6400–6407]
 - Optional Tracy profiler build (`set TRACY=1`). [6629]
 - Built exes carry no folder or user names from the build machine.
+
+## Not in this repository
+
+- The HD versions of the game's own letters and main-menu words are made from game art, so they are left out. They may come later as an optional mod. The new open-licence fonts above replace them.

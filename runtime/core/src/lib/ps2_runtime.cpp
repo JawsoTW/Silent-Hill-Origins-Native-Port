@@ -233,6 +233,7 @@ static inline void ps2xSetShaderValueTexture(gfx::Shader s, int loc, gfx::Textur
 #include <thread>
 #include <condition_variable> // port 8121
 #include "native/ps2x_clock.h" // port 8121
+#include "ps2x_version_8800.h"    // port 8802: the game's version and the launcher's update note
 #include <unordered_map>
 #include <unordered_set> // sho patch 0184
 #include <cctype>
@@ -35755,6 +35756,53 @@ namespace
         gfx::DrawRectangle(x, 8, w, size + 16, gfx::Color{0, 0, 0, 190});
         gfx::DrawText(line, x + 12, 16, size, psp ? gfx::Color{120, 230, 120, 255} : gfx::Color{235, 210, 90, 255});
     }
+    // port 8802 (12-11: "something to tell you in the main menu when an update is available and the version
+    // number of the current game"): on the main menu (its movie playing, as 7314's test) the version in the bottom
+    // right corner, and above it "UPDATE <version> AVAILABLE - OPEN THE LAUNCHER" when the launcher's update_note.txt
+    // (port 8801, beside sho.exe) names a newer release than this game. The game never goes online itself: the note is
+    // what the launcher found the last time it opened. The note is read again every 5 s while the menu shows.
+    // PS2X_8802_OFF=1: nothing drawn. (The launcher's CHECK FOR UPDATES OFF leaves the note empty: the version only.)
+    void ps2xVersionLine8802()
+    {
+        static const bool s_off = [] { const char *e = std::getenv("PS2X_8802_OFF"); return e && e[0] && e[0] != '0'; }();
+        if (s_off)
+            return;
+        const int64_t now = ps2xNowNs();
+        if (!g_ps2xMenuMovie7302.load(std::memory_order_relaxed) || now - g_ps2xLastMovieNs.load(std::memory_order_relaxed) >= 500000000ll)
+            return;
+        static int64_t s_readAt = 0;
+        static std::string s_newer;
+        if (s_readAt == 0 || now - s_readAt > 5000000000ll)
+        {
+            s_readAt = now;
+            sho8800::Note note;
+            const std::string file = std::string(app::GetApplicationDirectory()) + sho8800::kNoteFile; // (UTF-8, ends in a slash)
+            s_newer = sho8800::readNote(std::filesystem::path(std::u8string(file.begin(), file.end())), note) ? sho8800::newerThanThis(note) : std::string();
+            static std::string s_logged = "-";
+            if (s_logged != s_newer)
+            {
+                s_logged = s_newer;
+                std::fprintf(stderr, "[menu] port 8802: version %s%s%s\n", sho8800::version(), s_newer.empty() ? "" : ", update available: ", s_newer.c_str());
+            }
+        }
+        const int h = app::GetScreenHeight(), w = app::GetScreenWidth();
+        const int size = std::max(14, h / 48), pad = std::max(8, h / 90);
+        const char *ver = sho8800::version();
+        const int vw = gfx::MeasureText(ver, size);
+        int y = h - pad - size;
+        gfx::DrawText(ver, w - pad - vw + 1, y + 1, size, gfx::Color{0, 0, 0, 200});
+        gfx::DrawText(ver, w - pad - vw, y, size, gfx::Color{200, 190, 175, 220});
+        if (!s_newer.empty())
+        {
+            std::string line = "UPDATE " + s_newer + " AVAILABLE - OPEN THE LAUNCHER";
+            for (char &c : line)
+                c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            const int lw = gfx::MeasureText(line.c_str(), size);
+            y -= size + pad / 2;
+            gfx::DrawRectangle(w - pad - lw - 10, y - 5, lw + 20, size + 10, gfx::Color{0, 0, 0, 170});
+            gfx::DrawText(line.c_str(), w - pad - lw, y, size, gfx::Color{235, 200, 110, 255});
+        }
+    }
     void ps2xFpsCounterDraw()
     {
         if (!s_frameTimes.counterShown.load(std::memory_order_relaxed))
@@ -36782,6 +36830,7 @@ void PS2Runtime::run()
         }
         ps2xFpsCounterDraw(); // port 3202: F12's FPS counter, over everything (not in F9's window picture)
         ps2xPacingBanner7657(); // port 7657: which picture pacing is on + the game's frames a second
+        ps2xVersionLine8802();  // port 8802: the version (and an update) on the main menu
         s_frameTimes.mark(3); // port 3200: the frame is shown
         {
             PS2X_ZONE("window present"); // port 6629
