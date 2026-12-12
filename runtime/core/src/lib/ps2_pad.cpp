@@ -3,6 +3,8 @@
 namespace gfx = ps2x::gfx;
 namespace app = ps2x::app;
 #include "ps2x_pad_host.h" // port 6503: Linux reads the controllers through SDL3
+#include "ps2x_save_manage_9000.h" // port 9000: the save list's name / copy / delete menu holds the pad
+#include <chrono> // port 9000
 #include <atomic>
 #include <cmath> // port 7910
 #include <cstdio>
@@ -151,6 +153,8 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
         padStickMerge(data[5], padStickByte(ps2xPadAxis(pad, app::GAMEPAD_AXIS_RIGHT_Y)));
     }
 
+    const uint16_t controllers9000 = pressedAll; // port 9000: the controllers' buttons alone (the keyboard types)
+
     // port 7910: the kind of the controller used last (or, if it's gone or none was used yet, the first one there)
     {
         const int last = g_padUsedLast7910.load(std::memory_order_relaxed);
@@ -180,6 +184,18 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
         static const bool s_on8601 = [] { const char *e = std::getenv("PS2X_8601_OFF"); return !(e && e[0] == '1'); }();
         if (k || (s_on8601 && (lx != 0.0f || ly != 0.0f || rx != 0.0f || ry != 0.0f)))
             g_ps2xLastInput3402.store(1, std::memory_order_relaxed); // port 3402
+    }
+
+    // port 9000: while the save list's name / copy / delete menu is up (and until its last press is let go), the
+    // game is given nothing: the menu reads the buttons itself (ps2x_save_list.cpp). PS2X_9000_OFF=1: never
+    {
+        const long long ms9000 = static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                            std::chrono::steady_clock::now().time_since_epoch()).count());
+        if (sm9000PadRead(controllers9000, pressedAll, ms9000))
+        {
+            pressedAll = 0;
+            data[4] = data[5] = data[6] = data[7] = kPadStickCenter;
+        }
     }
 
     // port 7940: while the in-game CONTROLS page waits for a key / button to bind (and until it's let go), the game is

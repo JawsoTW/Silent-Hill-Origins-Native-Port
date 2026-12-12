@@ -778,7 +778,22 @@ void ps2xMenuDirectOnFeed(uint8_t *rdram, uint32_t (*alloc12)(void *), void *use
 
 bool ps2xSaveListGeometry(float &x0, float &y0, float &step, float &picX, uint32_t &lines, uint32_t &cursor); // port 4302
 void ps2xSaveListMouse(int line, bool pick, bool back, int wheel);
-void ps2xSaveListMouseEdge(int edge); // (port 4306)                                            // (ps2x_save_list.cpp)
+bool ps2xSaveListKeys9000(); // port 9000 (ps2x_save_list.cpp): the keys for the save list's name / copy / delete menu
+void ps2xSaveListMouseEdge(int edge); // (port 4306)
+void ps2xSaveListArrowHover8609(int arrow); // port 8609 (ps2x_save_list.cpp): the arrow under the mouse turns red
+// port 8609: the save list scrolls only when the player asks (wheel, or held on an arrow). PS2X_8609_OFF=1: as before.
+static bool saveScrollOn8609(void)
+{
+    static int s_on = -1;
+    if (s_on < 0)
+    {
+        const char *e = getenv("PS2X_8609_OFF");
+        s_on = (e && e[0] == '1') ? 0 : 1;
+        fprintf(stderr, s_on ? "[menu] port 8609: save list scrolls only by the wheel or the arrows held down\n"
+                             : "[menu] port 8609: off (PS2X_8609_OFF=1), the save list scrolls as 4306 / 4308\n");
+    }
+    return s_on == 1;
+}                                            // (ps2x_save_list.cpp)
 
 // port 7207: the mouse for the game's pointer panels (see ps2xMousePanelPoint7207 below)
 namespace
@@ -1684,9 +1699,12 @@ void ps2xMouseMenuFrame(const uint8_t *rdram, float fx, float fy, float fw, floa
             const bool click = app::IsMouseButtonPressed(app::MOUSE_BUTTON_LEFT);
             // port 8602: Backspace is back too, and Space presses ACCEPT on the cursor's line (as Enter does), while
             // controls.ini binds them to nothing
-            const bool back = app::IsMouseButtonPressed(app::MOUSE_BUTTON_RIGHT) || app::IsKeyPressed(app::KEY_ESCAPE) ||
-                              freeKeyPressed8602(app::KEY_BACKSPACE);
-            if (freeKeyPressed8602(app::KEY_SPACE))
+            // port 9000: the keys go to the save list's name / copy / delete menu too; while a name is typed, Esc,
+            // Backspace and Space are its (back / erase / a space), not the list's
+            const bool typing9000 = ps2xSaveListKeys9000();
+            const bool back = app::IsMouseButtonPressed(app::MOUSE_BUTTON_RIGHT) ||
+                              (!typing9000 && (app::IsKeyPressed(app::KEY_ESCAPE) || freeKeyPressed8602(app::KEY_BACKSPACE)));
+            if (!typing9000 && freeKeyPressed8602(app::KEY_SPACE))
                 ps2xMouseQueue(ps2xMouseAcceptButton(rdram));
             static float s_wheelS = 0.0f;
             s_wheelS += app::GetMouseWheelMove();
@@ -1712,6 +1730,30 @@ void ps2xMouseMenuFrame(const uint8_t *rdram, float fx, float fy, float fw, floa
             // (port 4308: the arrow zone below the list reaches down to the picture's bottom too)
             if (edge == 0 && xIn && uy >= yEnd + step)
                 edge = 1;
+            // port 8609 (12-12: the list scrolled by itself when the mouse rested in the wrong place): nothing
+            // scrolls from where the mouse rests. Only the wheel, or the left button held down on a scroll arrow
+            // (beside / just above the first line, beside / below the last line), scrolls it. Resting on the first /
+            // last line (4308's +-2) does nothing. A click on an arrow scrolls; it never picks the line beside it.
+            // PS2X_8609_OFF=1: as 4306 / 4308.
+            if (saveScrollOn8609())
+            {
+                // the bigger arrows (8609 draws them 1.6x, centred at x0 - 4): their beside-the-line zone reaches
+                // x0 - 20 .. x0 + 5 on the first / last line
+                if (lines > 1 && ux >= x0 - 20.0f && ux <= x0 + 5.0f && uy >= y0)
+                {
+                    const int row = (int)((uy - y0) / step);
+                    if (row == 0)
+                        edge = -1;
+                    else if (row == (int)lines - 1)
+                        edge = 1;
+                }
+                const int arrow = (edge == 1 || edge == -1) ? edge : 0;
+                ps2xSaveListArrowHover8609(arrow);
+                edge = app::IsMouseButtonDown(app::MOUSE_BUTTON_LEFT) ? arrow : 0;
+                ps2xSaveListMouseEdge(edge);
+                ps2xSaveListMouse((moved || click) ? line : -1, click && line >= 0 && arrow == 0, back, wheel);
+                return;
+            }
             ps2xSaveListMouseEdge(edge);
             ps2xSaveListMouse((moved || click) ? line : -1, click && line >= 0 && (edge == 0 || edge == 2 || edge == -2), back, wheel);
             return;

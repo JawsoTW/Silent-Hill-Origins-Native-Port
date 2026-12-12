@@ -502,6 +502,7 @@ add_library(ps2_runtime STATIC
     src/lib/ps2x_disc_files.cpp
     src/lib/ps2x_pc_paper.cpp
     src/lib/ps2x_save_list.cpp
+    src/lib/ps2x_save_manage_9000.c # sho port 9000: name / copy / delete saves in the save list (plain C)
     src/lib/ps2x_vram.cpp # sho port 5302: video memory for the FPS counter
     src/lib/ps2x_mem_5900.cpp # sho port 5900: RAM by kind for the FPS counter and the log
     src/lib/ps2x_mem_count_5910.cpp # sho port 5910: the program's own C++ and librw memory counted

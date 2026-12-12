@@ -510,12 +510,14 @@ namespace
              "Smooths jagged edges. OFF is the plain picture. FXAA is the lightest, SMAA sharper for a little more. SSAA 1.5X and 2X are smoothest, but heavy."},
             {"fsr_sharpness", "FSR SHARPNESS", {{"off", "OFF"}, {"low", "LOW"}, {"medium", "MEDIUM"}, {"high", "HIGH"}, {"max", "MAX"}}, "high", kNeedNone, // port 8002
              "How much FSR sharpens the picture after bringing it up. OFF leaves it soft, MAX is the crispest. Only with UPSCALING on."},
-            {"upscaling", "UPSCALING", {{"off", "OFF"}, {"fsr_quality", "FSR QUALITY"}, {"fsr_balanced", "FSR BALANCED"}, {"fsr_performance", "FSR PERFORMANCE"}}, "off", kNeedNone, // port 8000
+            {"upscaling", "UPSCALING", {{"off", "OFF"}, {"fsr_ultra_quality", "FSR ULTRA QUALITY"} /* port 8005 */, {"fsr_quality", "FSR QUALITY"}, {"fsr_balanced", "FSR BALANCED"}, {"fsr_performance", "FSR PERFORMANCE"}}, "off", kNeedNone, // port 8000
              "Draws the 3D smaller and brings it up to the screen with AMD FSR: faster on weak PCs. QUALITY is sharpest, PERFORMANCE fastest. Turns SSAA off."},
             {"render_scale", "RENDER SCALE", {{"original", "PS2"}, {"2", "2X"}, {"3", "3X"}, {"4", "4X"}, {"5", "5X"}, {"auto", "AUTO"}},
              "auto", kNeedNone, "How much detail the 3D is drawn with: the PS2's 512 x 448, 2 to 5 times that, or AUTO to match your resolution."},
             {"flashlight", "FLASHLIGHT", {{"ps2", "PS2"}, {"psp", "PSP"}, {"enhanced", "ENHANCED"}}, "enhanced", kNeedNone, // (port 2153)
              "PS2 and PSP are those versions' flashlights. ENHANCED lights each pixel and lets every object cast a shadow."},
+            {"film_grain", "FILM GRAIN", {{"on", "ON"}, {"off", "OFF"}}, "on", kNeedNone, // port 8007
+             "ON shows the game's film grain over the picture, OFF turns it off. The same switch as Extra Options', always here."},
             {"room_lighting", "ROOM LIGHTING", {{"ps2", "PS2"}, {"psp", "PSP"}}, "ps2", kNeedNone, // port 3075 (2168's option)
              "How the dark rooms themselves are lit: the PS2's darker way, or the PSP's brighter one. The flashlight stays the same."},
             {"shadow_resolution", "SHADOW RESOLUTION", kLowMedHigh, "ps2", kNeedNone, // port 3070; port 3600: every flashlight
@@ -621,6 +623,14 @@ namespace
                     if (!col[i].heading && col[i].key && std::string(col[i].key) == "upscaling")
                     {
                         col.insert(col.begin() + static_cast<std::ptrdiff_t>(i) + 1, Line{nullptr, "fsr_sharpness"});
+                        break;
+                    }
+        for (Page &p : pages) // port 8007: FILM GRAIN under ROOM LIGHTING
+            for (std::vector<Line> &col : p.cols)
+                for (size_t i = 0; i < col.size(); ++i)
+                    if (!col[i].heading && col[i].key && std::string(col[i].key) == "room_lighting")
+                    {
+                        col.insert(col.begin() + static_cast<std::ptrdiff_t>(i) + 1, Line{nullptr, "film_grain"});
                         break;
                     }
         return pages;
@@ -1457,6 +1467,9 @@ namespace
         {"ZONE", {"ZONE", "ZONA", "BEREICH", "ZONA"}}, // port 6700
         {"ANTI-ALIASING", {"ANTICRÉNELAGE", "ANTI-ALIASING", "KANTENGLÄTTUNG", "ANTIALIASING"}}, // port 8000
         {"UPSCALING", {"MISE À L'ÉCHELLE", "UPSCALING", "HOCHSKALIERUNG", "REESCALADO"}}, // port 8000
+        {"FSR ULTRA QUALITY", {"FSR ULTRA QUALITÉ", "FSR ULTRA QUALITÀ", "FSR ULTRA-QUALITÄT", "FSR ULTRA CALIDAD"}}, // port 8005
+        {"FILM GRAIN", {"GRAIN DE FILM", "GRANA PELLICOLA", "FILMKORN", "GRANO DE PELÍCULA"}}, // port 8007
+        {"ON shows the game's film grain over the picture, OFF turns it off. The same switch as Extra Options', always here.", {"ACTIVÉ affiche le grain de film du jeu sur l'image, DÉSACTIVÉ l'enlève. Le même réglage que dans les Options bonus, toujours ici.", "SÌ mostra la grana pellicola del gioco sull'immagine, NO la toglie. Lo stesso interruttore delle Opzioni extra, sempre qui.", "AN zeigt das Filmkorn des Spiels über dem Bild, AUS schaltet es ab. Derselbe Schalter wie in den Extra-Optionen, immer hier.", "SÍ muestra el grano de película del juego sobre la imagen, NO lo quita. El mismo ajuste que en Opciones extra, siempre aquí."}}, // port 8007
         {"FSR QUALITY", {"FSR QUALITÉ", "FSR QUALITÀ", "FSR QUALITÄT", "FSR CALIDAD"}}, // port 8000
         {"FSR BALANCED", {"FSR ÉQUILIBRÉ", "FSR BILANCIATO", "FSR AUSGEWOGEN", "FSR EQUILIBRADO"}}, // port 8000
         {"FSR PERFORMANCE", {"FSR PERFORMANCE", "FSR PRESTAZIONI", "FSR LEISTUNG", "FSR RENDIMIENTO"}}, // port 8000

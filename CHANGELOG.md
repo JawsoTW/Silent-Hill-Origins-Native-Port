@@ -2,9 +2,25 @@
 
 Everything that has changed compared to the original PS2 game, and how the port got here. Grouped by area, newest work first inside each group.
 
-This covers the code in this repository: **Beta 0.87** (12 December 2026), which is everything up to change 8146 plus the launcher updater (8800–8805). Every item has an off switch for testing, and the full technical history of every change, with its number, is in [`docs/PATCH_HISTORY.md`](docs/PATCH_HISTORY.md). The numbers in brackets below point there.
+This covers the code in this repository: **Beta 0.88** (12 December 2026), which is everything up to change 8146 plus the launcher updater (8800–8805), the save / load screen work (8609–8611, 9000–9010), FSR updates (8003–8006) and the film grain setting move (8007). Every item has an off switch for testing, and the full technical history of every change, with its number, is in [`docs/PATCH_HISTORY.md`](docs/PATCH_HISTORY.md). The numbers in brackets below point there.
 
 ---
+
+## Beta 0.88 (12 December 2026)
+
+- **Name, copy and delete saves.** On a save in the save / load list, Square (X on an Xbox pad, Tab on the keyboard) opens a small menu: Name this save, Copy this save, Delete this save. Keyboard shortcuts: F2 name, Insert copy, Delete delete. [9000]
+  - **Name:** up to 20 letters, typed on the keyboard or picked letter by letter with a controller. A named save shows its name in the list; an empty name goes back to the game's own text. The name is kept in a small `N.name` file beside `N.sav`, never inside the save.
+  - **Copy:** makes a new save with the next free number, shown just above the original.
+  - **Delete:** asks first (with "No, keep it" picked), and never really erases: the save moves to `saves\deleted\` with the date and time in its name.
+- **Button prompts on the save screen:** the hint line and the name / copy / delete menus show the right button pictures for your controller, or the bound keyboard keys. [9001, 9004]
+- **Save screen looks like the inventory:** over gameplay, the sides outside the menu box are plain black, fading in and out steadily like the inventory's. [9002–9004, 9006, 9007]
+- **Clearer hint line:** always shown, kept inside the frame on the bottom line, and drawn fully solid. The name / copy / delete menu text and icons are fully solid too, no longer see-through. [9003, 9005–9010]
+- **Save list scrolling fixed:** the list moves only with the mouse wheel or a held arrow (no more runaway scrolling), and the arrows are bigger and easier to click. [8609]
+- **Mouse lines up on the save screen:** clicks land on the right line with the menu's 16:9 box at any window shape. [8610, 8611]
+- **Film grain setting moved:** the grain toggle is now in PC Settings (and in the launcher) instead of Extra Options. [8007]
+- **FSR ULTRA QUALITY:** a new, sharpest FSR upscaling choice. [8005]
+- **FSR is a little cheaper:** one full-screen pass fewer, and pictures FSR no longer uses are freed. Your FSR setting always stays as you set it. [8004, 8006]
+- **Size readout:** with the FPS counter on (Insert), the top right shows the 3D picture size, the shown size and the FSR mode. [8003]
 
 ## Beta 0.87 (12 December 2026)
 

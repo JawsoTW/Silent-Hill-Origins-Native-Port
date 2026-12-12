@@ -2270,9 +2270,24 @@ namespace
     // PERFORMANCE; ini upscaling=off|fsr_quality|fsr_balanced|fsr_performance. Both act on the native picture only
     std::atomic<int> g_pcAa8000{0};
     std::atomic<int> g_pcUpscale8000{0};
+    // port 8005 (12-12): UPSCALING FSR ULTRA QUALITY = 4 (each side / 1.3: 76.9 %, 59 % of the pixels), shown
+    // before QUALITY (OFF, ULTRA QUALITY, QUALITY, BALANCED, PERFORMANCE); ini upscaling=fsr_ultra_quality.
+    // PS2X_8005_OFF=1: not offered, and a saved ULTRA QUALITY acts as QUALITY
+    const int kOrder8005Off[] = {0, 1, 2, 3}; // (PS2X_8005_OFF=1: UPSCALING's choices without ULTRA QUALITY)
+    bool off8005()
+    {
+        static const bool off = [] { const char *e = std::getenv("PS2X_8005_OFF"); return e != NULL && e[0] == '1'; }();
+        return off;
+    }
     // port 8002: ANTI-ALIASING SMAA = 4 (ini anti_aliasing=smaa; shown between FXAA and SSAA); FSR SHARPNESS: 0 OFF (no
     // RCAS), 1 LOW, 2 MEDIUM, 3 HIGH (8000's fixed 0.2 stops, the default), 4 MAX; ini fsr_sharpness=off|low|medium|high|max
     std::atomic<int> g_pcFsrSharp8002{3};
+    // port 8007 (12-12: "a toggle switch for grain moved from Extra Options to PC Settings ... It shouldn't be
+    // locked behind beating the game"): FILM GRAIN on the Graphics column, always there. 1 ON (the default), 0 OFF;
+    // ini film_grain=on|off. It sets the game's own switch (the word at 0x338998 Extra Options writes through
+    // 0x17F820, and 0x33E700 the grain pass 0x1E47A0 checks) every frame, so the PC SETTINGS line wins over a save's
+    // value. PS2X_8007_OFF=1: the game's own switch left alone (the line still shows)
+    std::atomic<int> g_pcGrain8007{1};
     float ps2xShadowDistScale() { return static_cast<float>(1 << std::clamp(g_pcShadowDist.load(std::memory_order_relaxed), 0, 3)); }
     float ps2xShadowRange()
     {
@@ -3034,6 +3049,11 @@ namespace
             while (!val.empty() && std::isspace(static_cast<unsigned char>(val.back())))
                 val.pop_back();
             const int v = std::atoi(val.c_str());
+            if (k == "film_grain") // port 8007: on / off
+            {
+                g_pcGrain8007 = val.find("off") != std::string::npos || val.find("OFF") != std::string::npos || val == "0" ? 0 : 1;
+                continue;
+            }
             if (k == "fsr_sharpness") // port 8002: off / low / medium / high / max
             {
                 std::string t;
@@ -3052,7 +3072,7 @@ namespace
                 if (k == "anti_aliasing")
                     g_pcAa8000 = t == "fxaa" ? 1 : t == "ssaa1.5" ? 2 : t == "ssaa2" ? 3 : t == "smaa" ? 4 : 0; // (port 8002: smaa)
                 else
-                    g_pcUpscale8000 = t == "fsr_quality" ? 1 : t == "fsr_balanced" ? 2 : t == "fsr_performance" ? 3 : 0;
+                    g_pcUpscale8000 = t == "fsr_quality" ? 1 : t == "fsr_balanced" ? 2 : t == "fsr_performance" ? 3 : t == "fsr_ultra_quality" ? 4 : 0; // (port 8005: ultra)
                 continue;
             }
             if (k == "render_distance") // port 6700: normal / x2 / x3 / zone
@@ -3509,7 +3529,8 @@ namespace
             << "  # port 8000: off, fxaa (light), smaa (port 8002: sharper edges, a little heavier), ssaa1.5 / ssaa2 (the 3D drawn 1.5 / 2 times bigger and shrunk: smoothest, heavy)\n"
             << "fsr_sharpness=" << [] { static const char *const k[] = {"off", "low", "medium", "high", "max"}; return k[std::clamp(g_pcFsrSharp8002.load(), 0, 4)]; }()
             << "  # port 8002: how much FSR sharpens after upscaling: off, low, medium, high (the default), max\n"
-            << "upscaling=" << [] { const int r = std::clamp(g_pcUpscale8000.load(), 0, 3); return r == 1 ? "fsr_quality" : r == 2 ? "fsr_balanced" : r == 3 ? "fsr_performance" : "off"; }()
+            << "film_grain=" << (g_pcGrain8007.load() ? "on" : "off") << "  # port 8007: the game's film grain (Extra Options' switch): on, off\n"
+            << "upscaling=" << [] { const int r = std::clamp(g_pcUpscale8000.load(), 0, 4); return r == 1 ? "fsr_quality" : r == 2 ? "fsr_balanced" : r == 3 ? "fsr_performance" : r == 4 ? "fsr_ultra_quality" : "off"; }() // (port 8005: ultra)
             << "  # port 8000: off, fsr_quality / fsr_balanced / fsr_performance (the 3D drawn at 1/1.5, 1/1.7, 1/2 of the screen's height and brought up with AMD FSR 1)\n"
             << "render_distance=" << [] { const int r = std::clamp(g_pcRenderDist.load(), 0, 3); return r == 1 ? "x2" : r == 2 ? "x3" : r == 3 ? "zone" : "normal"; }()
             << "  # port 6700: how far you see outdoors: normal (the game's), x2, x3 (the view and its fog pushed out 2 or 3 times), zone (the whole area)\n"
@@ -3750,6 +3771,7 @@ namespace
         kOptPspCharAnims, // port 3307: ANIMATIONS
         kOptPickup3d, // port 4900: PICKUPS IN 3D
         kOptFsrSharp8002, // port 8002: FSR SHARPNESS (here, away from the lines 8100 and 7931 add to)
+        kOptGrain8007, // port 8007: FILM GRAIN
         kOptApi, // port 6600: RENDERER (graphics_api)
         kOptGpu, // port 6600: GPU
         kOptJpConfirm, // port 7931: JAPANESE CONFIRM/CANCEL BUTTON
@@ -3860,6 +3882,16 @@ namespace
                         for (int j = col.count; j > i + 1; --j)
                             col.items[j] = col.items[j - 1];
                         col.items[i + 1] = PcItem{nullptr, kOptFsrSharp8002};
+                        ++col.count;
+                        break;
+                    }
+            for (PcColumn &col : b.pages[p].cols) // port 8007: FILM GRAIN under ROOM LIGHTING
+                for (int i = 0; i < col.count; ++i)
+                    if (!col.items[i].heading && col.items[i].opt == kOptRoomLight && col.count < kPcBookItems)
+                    {
+                        for (int j = col.count; j > i + 1; --j)
+                            col.items[j] = col.items[j - 1];
+                        col.items[i + 1] = PcItem{nullptr, kOptGrain8007};
                         ++col.count;
                         break;
                     }
@@ -4378,6 +4410,8 @@ namespace
     {
         if (o == kOptFsrSharp8002) // port 8002 (here, not in the list below, so 8100's lines there still fit)
             return "FSR SHARPNESS";
+        if (o == kOptGrain8007) // port 8007
+            return "FILM GRAIN";
         switch (o)
         {
         case kOptShadowEdges: return "SHADOW EDGES"; // port 2173
@@ -4617,6 +4651,7 @@ namespace
         }
         case kOptRandom: return g_pcRandomFast.load() ? "FAST" : "ACCURATE"; // sho patch 0117
         case kOptPs2Soften: return g_pcPs2Soften.load() ? "ON" : "OFF"; // port 2139
+        case kOptGrain8007: return g_pcGrain8007.load() ? "ON" : "OFF"; // port 8007
         case kOptFsrSharp8002: // port 8002
         {
             static const char *const kModes[] = {"OFF", "LOW", "MEDIUM", "HIGH", "MAX"};
@@ -4629,8 +4664,8 @@ namespace
         }
         case kOptUpscale8000: // port 8000
         {
-            static const char *const kModes[] = {"OFF", "FSR QUALITY", "FSR BALANCED", "FSR PERFORMANCE"};
-            return kModes[std::clamp(g_pcUpscale8000.load(), 0, 3)];
+            static const char *const kModes[] = {"OFF", "FSR QUALITY", "FSR BALANCED", "FSR PERFORMANCE", "FSR ULTRA QUALITY"}; // (port 8005: ULTRA QUALITY = 4)
+            return kModes[std::clamp(g_pcUpscale8000.load(), 0, 4)];
         }
         case kOptRenderDist: // port 6700
         {
@@ -13253,6 +13288,11 @@ bool ps2xPcSettingsOnCall(uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, 
             g_pcShadowEdges = cycle(g_pcShadowEdges.load(), 2);
             std::fprintf(stderr, "[pc] SHADOW EDGES %s\n", g_pcShadowEdges.load() ? "SOFT" : "PS2");
         }
+        else if (opt == kOptGrain8007) // port 8007 (at once: the game's switch set on its next frame)
+        {
+            g_pcGrain8007 = g_pcGrain8007.load() ? 0 : 1;
+            std::fprintf(stderr, "[pc] FILM GRAIN %s\n", g_pcGrain8007.load() ? "ON" : "OFF");
+        }
         else if (opt == kOptFsrSharp8002) // port 8002 (at once)
         {
             if (!ps2xPcOptEnabled(kOptFsrSharp8002)) // grey while UPSCALING is OFF
@@ -13274,6 +13314,19 @@ bool ps2xPcSettingsOnCall(uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, 
             g_pcAa8000 = kOrder[cycle(at, 5)];
             static const char *const kAa[] = {"OFF", "FXAA", "SSAA 1.5X", "SSAA 2X", "SMAA"};
             std::fprintf(stderr, "[pc] ANTI-ALIASING %s\n", kAa[g_pcAa8000.load()]);
+        }
+        else if (opt == kOptUpscale8000) // port 8005: in the shown order OFF, ULTRA QUALITY, QUALITY, BALANCED, PERFORMANCE
+        {
+            static const int kOrder[] = {0, 4, 1, 2, 3};
+            const int n = off8005() ? 4 : 5;
+            const int* order = off8005() ? kOrder8005Off : kOrder;
+            int at = 0;
+            for (int i = 0; i < n; ++i)
+                if (order[i] == std::clamp(g_pcUpscale8000.load(), 0, 4))
+                    at = i;
+            g_pcUpscale8000 = order[cycle(at, n)];
+            static const char *const kUp[] = {"OFF", "FSR QUALITY", "FSR BALANCED", "FSR PERFORMANCE", "FSR ULTRA QUALITY"};
+            std::fprintf(stderr, "[pc] UPSCALING %s\n", kUp[g_pcUpscale8000.load()]);
         }
         else if (opt == kOptAa8000 || opt == kOptUpscale8000) // port 8000 (at once: the next frame drawn)
         {
@@ -13687,6 +13740,66 @@ void ps2xMenuOnXmlParse(uint8_t *rdram, R5900Context *ctx)
             std::fprintf(stderr, "[pc] options screen: added PC SETTINGS (%zu-byte XML at 0x%x)\n", opt.size(), kPs2xOptionsXml);
             return;
         }
+    }
+    // port 8007: Extra Options' NOISE line moved to PC SETTINGS' FILM GRAIN: its toggle and value are kept in the file
+    // (the game looks them up) but put far off the screen, the cursor goes from EXTRA BLOOD straight to BLOODY
+    // FOOTSTEPS, and BLOODY FOOTSTEPS takes its place. Done in place (the text only gets shorter or keeps its length).
+    // PS2X_8007_OFF=1: the screen as on the disc
+    if (xml.find("<SCREEN id=\"extra_options_screen\"") != std::string::npos)
+    {
+        static const int off8007 = [] { const char *e = std::getenv("PS2X_8007_OFF"); return e != NULL && e[0] == '1'; }();
+        std::string ex = xml;
+        size_t ns, ne, ts, te, bs, be, fs, fe, ftS, ftE;
+        if (!off8007 && ps2xXmlElement(ex, "extra_options_noise_filter", ns, ne) && ps2xXmlElement(ex, "noise_filter_toggle_text", ts, te) &&
+            ps2xXmlElement(ex, "extra_options_extra_blood", bs, be) && ps2xXmlElement(ex, "extra_options_bloody_footsteps", fs, fe) &&
+            ps2xXmlElement(ex, "bloody_footsteps_toggle_text", ftS, ftE))
+        {
+            float noiseY = 175.0f, noiseTextY = 185.0f;
+            ps2xXmlAttr(ex, ns, "ypos", noiseY);
+            ps2xXmlAttr(ex, ts, "ypos", noiseTextY);
+            // (each change found again by id: the ones before it move the text after them)
+            ps2xXmlElement(ex, "extra_options_extra_blood", bs, be);
+            ps2xXmlSetAttr(ex, bs, be, "ondown", "extra_options_bloody_footsteps");
+            ps2xXmlElement(ex, "extra_options_bloody_footsteps", fs, fe);
+            fe = ps2xXmlSetAttr(ex, fs, fe, "onup", "extra_options_extra_blood");
+            ps2xXmlSetAttr(ex, fs, fe, "ypos", ps2xFmt(noiseY));
+            ps2xXmlElement(ex, "bloody_footsteps_toggle_text", ftS, ftE);
+            ps2xXmlSetAttr(ex, ftS, ftE, "ypos", ps2xFmt(noiseTextY));
+            ps2xXmlElement(ex, "extra_options_noise_filter", ns, ne);
+            ps2xXmlSetAttr(ex, ns, ne, "ypos", "-2000");
+            ps2xXmlElement(ex, "noise_filter_toggle_text", ts, te);
+            ps2xXmlSetAttr(ex, ts, te, "ypos", "-2000");
+            {
+                std::string t; // the spaces at line ends dropped: room for the longer values (the file has many)
+                t.reserve(ex.size());
+                for (size_t i = 0; i < ex.size(); ++i)
+                {
+                    if (ex[i] == ' ')
+                    {
+                        size_t j = i;
+                        while (j < ex.size() && ex[j] == ' ')
+                            ++j;
+                        if (j < ex.size() && (ex[j] == '\r' || ex[j] == '\n'))
+                        {
+                            i = j - 1;
+                            continue;
+                        }
+                    }
+                    t.push_back(ex[i]);
+                }
+                ex.swap(t);
+            }
+            if (ex.size() <= len)
+            {
+                std::memcpy(rdram + addr, ex.c_str(), ex.size() + 1u);
+                std::fprintf(stderr, "[pc] port 8007: Extra Options' NOISE line taken off (it is FILM GRAIN in PC SETTINGS)\n");
+            }
+            else
+                std::fprintf(stderr, "[pc] port 8007: Extra Options' XML would grow (%zu > %zu bytes) -- not changed\n", ex.size(), len);
+        }
+        else if (!off8007)
+            std::fprintf(stderr, "[pc] port 8007: Extra Options' XML doesn't look as expected -- not changed\n");
+        return;
     }
     static const char kSig[] = "<SCREEN id=\"main_menu_screen\"";
     const size_t screen = xml.find(kSig);
@@ -15710,9 +15823,33 @@ float ps2xDisplayAspectZoom(bool *zoomed)
     return 4.0f / 3.0f;
 }
 float ps2xDisplayAspect() { return ps2xDisplayAspectZoom(nullptr); }
+// port 9004 (12-12: "make the black bars for the save/load screen work how they do for the inventory screen"): while
+// the save / load list is up (at a save point or from the main menu), the screen is shaped as for the inventory over
+// gameplay (7318): the picture keeps the window's shape, the menu's 2D goes in the middle 16:9 box and the sides are
+// painted black by 7315's bars. PS2X_9004_OFF=1: as before
+bool ps2xSaveListUp9004(); // ps2x_save_list.cpp
+static bool ps2xSaveScreen9004()
+{
+    static const bool on = [] { const char *e = std::getenv("PS2X_9004_OFF"); return !(e && e[0] == '1'); }();
+    // port 9005 (12-12 on 9004: the main menu's load screen lost its bars): only over gameplay. From the main
+    // menu the list was already at 16:9 with bars, and 9004's window shape let the main menu's backdrop movie cover the
+    // whole window. PS2X_9005_OFF=1: as 9004
+    static const bool on9005 = [] { const char *e = std::getenv("PS2X_9005_OFF"); return !(e && e[0] == '1'); }();
+    if (on9005 && !g_ps2xInPlay.load(std::memory_order_relaxed))
+        return false;
+    return on && ps2xSaveListUp9004();
+}
 static float ps2xDisplayAspectBase(bool &menuShape)
 {
     const int64_t now = ps2xNowNs();
+    if (ps2xSaveScreen9004() && !ps2x7300Off() && ps2x7318On()) // port 9004: as the inventory over gameplay
+    {
+        menuShape = false;
+        t_ps2xGameplay7305 = true;
+        const float window = g_ps2xWindowAspect.load(std::memory_order_relaxed);
+        return g_ps2xInPlay.load(std::memory_order_relaxed) ? g_ps2xSceneAspect.load(std::memory_order_relaxed)
+                                                            : (window > 0.5f ? window : 16.0f / 9.0f);
+    }
     // port 7300: a menu backdrop drawn = a menu, at the mode's shape, even with the 3D still drawn under it (a pause /
     // inventory over the room kept gameplay's stretched shape before)
     const bool backdrop = ps2xBackdropUp(now);
@@ -19836,6 +19973,8 @@ void main()
     // the option's help line on the new screen
     const char *ps2xPcOptHelp(PcOption o)
     {
+        if (o == kOptGrain8007) // port 8007
+            return "ON shows the game's film grain over the picture, OFF turns it off. The same switch as Extra Options', always here.";
         if (o == kOptFsrSharp8002) // port 8002 (here, not in the list below, so 8100's lines there still fit)
             return "How much FSR sharpens the picture after bringing it up. OFF leaves it soft, MAX is the crispest. Only with UPSCALING on.";
         if (o == kOptAa8000) // port 8002: + SMAA (8000's line below left as it was)
@@ -20072,6 +20211,9 @@ void main()
         {"ZONE", {"ZONE", "ZONA", "BEREICH", "ZONA"}}, // port 6700
         {"ANTI-ALIASING", {"ANTICRÉNELAGE", "ANTI-ALIASING", "KANTENGLÄTTUNG", "ANTIALIASING"}}, // port 8000
         {"UPSCALING", {"MISE À L'ÉCHELLE", "UPSCALING", "HOCHSKALIERUNG", "REESCALADO"}}, // port 8000
+        {"FSR ULTRA QUALITY", {"FSR ULTRA QUALITÉ", "FSR ULTRA QUALITÀ", "FSR ULTRA-QUALITÄT", "FSR ULTRA CALIDAD"}}, // port 8005
+        {"FILM GRAIN", {"GRAIN DE FILM", "GRANA PELLICOLA", "FILMKORN", "GRANO DE PELÍCULA"}}, // port 8007
+        {"ON shows the game's film grain over the picture, OFF turns it off. The same switch as Extra Options', always here.", {"ACTIVÉ affiche le grain de film du jeu sur l'image, DÉSACTIVÉ l'enlève. Le même réglage que dans les Options bonus, toujours ici.", "SÌ mostra la grana pellicola del gioco sull'immagine, NO la toglie. Lo stesso interruttore delle Opzioni extra, sempre qui.", "AN zeigt das Filmkorn des Spiels über dem Bild, AUS schaltet es ab. Derselbe Schalter wie in den Extra-Optionen, immer hier.", "SÍ muestra el grano de película del juego sobre la imagen, NO lo quita. El mismo ajuste que en Opciones extra, siempre aquí."}}, // port 8007
         {"FSR QUALITY", {"FSR QUALITÉ", "FSR QUALITÀ", "FSR QUALITÄT", "FSR CALIDAD"}}, // port 8000
         {"FSR BALANCED", {"FSR ÉQUILIBRÉ", "FSR BILANCIATO", "FSR AUSGEWOGEN", "FSR EQUILIBRADO"}}, // port 8000
         {"FSR PERFORMANCE", {"FSR PERFORMANCE", "FSR PRESTAZIONI", "FSR LEISTUNG", "FSR RENDIMIENTO"}}, // port 8000
@@ -24927,6 +25069,14 @@ void main()
         int x, y, w, h, fw, fh;
     };
     Box7318 g_box7318{false, 0, 0, 0, 0, 0, 0};
+    // port 8611: the last 16:9 box a backdrop menu's own 2D pass used, and when (steady ms). g_box7318 is written by
+    // every 2D pass of a frame, and the passes without a backdrop (small pictures, models) set it off again, so the
+    // mouse (8610) mostly saw it off. The mouse reads this one instead while it is fresh (150 ms).
+    Box7318 g_box8611{false, 0, 0, 0, 0, 0, 0};
+    int64_t g_box8611Ms = 0;
+    // port 9007: the newest 2D pass's bars: their opacity (the backdrop's, as 7315 fades them) while a backdrop menu
+    // has its box on, -1 when the frame has none. Kept until the next pass, so a long game frame doesn't drop them.
+    std::atomic<float> g_bars9007{-1.0f};
     // port 7310: the size of each picture of a page handed to the 2D (texture id -> w, h), for 7310's crop
     std::unordered_map<unsigned, std::pair<int, int>> g_picSize7310;
     template <typename Pick>
@@ -24952,7 +25102,7 @@ void main()
         if (bd7315 != f.draws.end() && !depth) // (this frame's own opacity, before anything is drawn)
             g_ps2xBackdropLevel7315.store(bd7315->abe && bd7315->c == 0u ? std::min(128, static_cast<int>(f.verts[bd7315->first].rgba[3])) / 128.0f : 1.0f,
                                           std::memory_order_relaxed);
-        const bool over7318 = ps2x7318On() && g_ps2xInPlay.load(std::memory_order_relaxed); // port 7318: any backdrop menu over gameplay
+        const bool over7318 = ps2x7318On() && (g_ps2xInPlay.load(std::memory_order_relaxed) || ps2xSaveScreen9004()); // port 7318: any backdrop menu over gameplay (port 9004: and the save / load list)
         if (ps2x7315On() && !ps2x7300Off() && !ps2x7316On() && (f.had3D() || over7318) && w > 0 && h > 0 && bd7315 != f.draws.end())
         {
             const float lv = g_ps2xBackdropLevel7315.load(std::memory_order_relaxed), fa = static_cast<float>(w) / static_cast<float>(h);
@@ -24968,6 +25118,11 @@ void main()
             }
         }
         g_box7318 = {barA7315 >= 0.0f, static_cast<int>(boxX7315), static_cast<int>(boxY7315), static_cast<int>(boxW7315), static_cast<int>(boxH7315), w, h};
+        if (barA7315 >= 0.0f && !depth) // port 8611: kept for the mouse
+        {
+            g_box8611 = g_box7318;
+            g_box8611Ms = (int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        }
         if (barA7315 >= 0.0f) // (the whole frame's 2D put in the box by the viewport; set back at the end)
             gfx::rlViewport(static_cast<int>(boxX7315), static_cast<int>(boxY7315), static_cast<int>(boxW7315), static_cast<int>(boxH7315));
         gfx::rlScalef(static_cast<float>(w) / static_cast<float>(f.width), static_cast<float>(h) / static_cast<float>(f.height), 1.0f);
@@ -25376,9 +25531,36 @@ void main()
             gfx::rlViewport(0, 0, w, h);
         }
         static uint64_t s_bars7315 = ~0ull;
-        if (barA7315 > 0.0f && !withBackground && !depth && s_bars7315 != f.serial)
+        // port 9002 (12-12: "the black bars are missing in the save menu in game"): a backdrop menu over gameplay
+        // with no 3D under it (the save / load list at a save point) is drawn in the pass with the background (the kept
+        // picture first), which 7315 / 7318 left out, so its sides showed the old picture instead of black. A frame
+        // without 3D gets its bars in that pass too. PS2X_9002_OFF=1: as before
+        static const bool s_on9002 = [] { const char *e = std::getenv("PS2X_9002_OFF"); return !(e && e[0] == '1'); }();
+        // port 9003 (12-12 on 9002: "nor the bars"): the pass with the background paints the bars too, whatever
+        // the frame holds, without taking the frame's turn (a later pass over 3D paints them again, over the 3D). And
+        // the first decisions for a backdrop menu are logged ("[aspect] port 9003: ..."). PS2X_9003_OFF=1: as 9002
+        static const bool s_on9003 = [] { const char *e = std::getenv("PS2X_9003_OFF"); return !(e && e[0] == '1'); }();
+        if (s_on9003 && bd7315 != f.draws.end() && !depth)
         {
-            s_bars7315 = f.serial;
+            static int s_logs9003 = 0;
+            static uint32_t s_last9003 = ~0u;
+            const uint32_t key9003 = (withBackground ? 1u : 0u) | (f.had3D() ? 2u : 0u) | (barA7315 >= 0.0f ? 4u : 0u) | (over7318 ? 8u : 0u);
+            if (key9003 != s_last9003 && s_logs9003 < 40)
+            {
+                s_last9003 = key9003;
+                ++s_logs9003;
+                std::fprintf(stderr, "[aspect] port 9003: backdrop frame %llu: pass %s, 3D %d, over gameplay %d, box %s (%.0f,%.0f %.0fx%.0f of %dx%d), bars %.2f\n",
+                             static_cast<unsigned long long>(f.serial), withBackground ? "with background" : "over", f.had3D() ? 1 : 0,
+                             over7318 ? 1 : 0, barA7315 >= 0.0f ? "on" : "off", boxX7315, boxY7315, boxW7315, boxH7315, w, h, barA7315);
+            }
+        }
+        if (!depth) // port 9007
+            g_bars9007.store(bd7315 != f.draws.end() && barA7315 >= 0.0f ? barA7315 : -1.0f, std::memory_order_relaxed);
+        const bool bgBars9003 = s_on9003 && withBackground;
+        if (barA7315 > 0.0f && (!withBackground || (s_on9002 && !f.had3D()) || bgBars9003) && !depth && (bgBars9003 || s_bars7315 != f.serial))
+        {
+            if (!bgBars9003)
+                s_bars7315 = f.serial;
             gfx::rlDisableDepthTest();
             const gfx::Color k{0, 0, 0, static_cast<unsigned char>(std::lround(barA7315 * 255.0f))};
             const int bx = static_cast<int>(boxX7315), by = static_cast<int>(boxY7315);
@@ -30621,7 +30803,7 @@ void main()
         return v;
     }
     int aaMode8000() { return off8000() ? 0 : std::clamp(g_pcAa8000.load(std::memory_order_relaxed), 0, 4); } // (port 8002: 4 SMAA)
-    int upMode8000() { return off8000() ? 0 : std::clamp(g_pcUpscale8000.load(std::memory_order_relaxed), 0, 3); }
+    int upMode8000() { return off8000() ? 0 : [] { const int u = std::clamp(g_pcUpscale8000.load(std::memory_order_relaxed), 0, 4); return u == 4 && off8005() ? 1 : u; }(); } // (port 8005: 4 ULTRA QUALITY)
     struct Post8000
     {
         gfx::RenderTexture2D t[6]{}; // 0 FXAA / SMAA's picture, 1 EASU / SSAA, 2 RCAS, 3 SMAA edges, 4 SMAA weights (port 8002)
@@ -30643,6 +30825,160 @@ void main()
         int lastAa = -1, lastUp = -1;
     };
     Post8000 s_post8000;
+    int g_fsrSkipped8004 = 0; // port 8004: FSR left out this frame (the screen is under 1080 high)
+
+    // port 8003 (12-12: "how do I know if FSR is working"): while the FPS counter is shown (Insert), a line in the
+    // window's top-right corner says what the 3D really was this frame: the size librw drew it at, the size it was
+    // brought to, and the ANTI-ALIASING / UPSCALING that did it, e.g. "3D 960x540 -> 1920x1080  FSR PERFORMANCE".
+    // Filled where the picture is pasted (librwPreviewDrawPicture). PS2X_8003_OFF=1: not shown.
+    struct Readout8003
+    {
+        int drawnW, drawnH; // librw's picture
+        int madeW, madeH;   // after ANTI-ALIASING / UPSCALING (the same when they did nothing)
+        int shownW, shownH; // the box it was pasted into on the window
+        int post;           // 1: the finished picture of port 8000 was used
+    };
+    Readout8003 s_read8003 = {0, 0, 0, 0, 0, 0, 0};
+    void readout8003Draw(void)
+    {
+        static const int off = [] { const char *e = std::getenv("PS2X_8003_OFF"); return e != NULL && e[0] == '1'; }();
+        const Readout8003 *r = &s_read8003;
+        if (off || r->drawnW <= 0)
+            return;
+        static const char *const kAa[] = {"", "FXAA", "SSAA 1.5X", "SSAA 2X", "SMAA"};
+        static const char *const kUp[] = {"", "FSR QUALITY", "FSR BALANCED", "FSR PERFORMANCE", "FSR ULTRA QUALITY"}; // (port 8005)
+        const int aa = aaMode8000(), up = upMode8000();
+        char what[64];
+        if (!r->post)
+            snprintf(what, sizeof what, "%s", aa == 0 && up == 0 ? "no AA, no upscaling" : "AA / upscaling not used");
+        else if (up != 0)
+            snprintf(what, sizeof what, "%s%s%s", aa == 1 || aa == 4 ? kAa[aa] : "", aa == 1 || aa == 4 ? " + " : "", kUp[up]);
+        else
+            snprintf(what, sizeof what, "%s", kAa[aa < 5 ? aa : 0]);
+        if (g_fsrSkipped8004 && up != 0) // port 8004
+            snprintf(what, sizeof what, "%s%sFSR off: under 1080 high", r->post ? kAa[aa < 5 ? aa : 0] : "", r->post && aa != 0 ? ", " : "");
+        char line[160];
+        if (r->madeW != r->drawnW || r->madeH != r->drawnH)
+            snprintf(line, sizeof line, "3D %dx%d -> %dx%d  %s", r->drawnW, r->drawnH, r->madeW, r->madeH, what);
+        else
+            snprintf(line, sizeof line, "3D %dx%d  %s", r->drawnW, r->drawnH, what);
+        char line2[64];
+        snprintf(line2, sizeof line2, "shown %dx%d", r->shownW, r->shownH);
+        const int size = 18, small = 14;
+        int w = gfx::MeasureText(line, size);
+        const int w2 = gfx::MeasureText(line2, small);
+        if (w2 > w)
+            w = w2;
+        w += 16;
+        const int x = app::GetScreenWidth() - w - 8;
+        gfx::DrawRectangle(x, 8, w, size + small + 18, gfx::Color{0, 0, 0, 170});
+        gfx::DrawText(line, x + 8, 13, size, r->post && up != 0 ? gfx::Color{120, 230, 120, 255} : gfx::Color{220, 220, 220, 255});
+        gfx::DrawText(line2, x + 8, 13 + size + 4, small, gfx::Color{190, 190, 190, 255});
+    }
+
+    // port 8004 (12-12: "can it be made less? I remember fsr being better"): FSR's last pass done by the paste
+    // itself. Before, FSR drew 3 full-screen pictures: EASU into t[1], RCAS into t[2], then the paste into the window.
+    // Now RCAS runs in the paste (EASU into t[1], then the paste sharpens as it draws), and with FSR SHARPNESS OFF
+    // EASU itself runs in the paste (no extra picture at all). The paste's own work (LIGHT SMOOTHING's dither and
+    // BRIGHTNESS's gamma, as port 2161's last-pass shader does) is in the same shader. Not done (the old way) while
+    // BRIGHTNESS is up without LIGHT SMOOTHING (its own table shader is the one drawing then). PS2X_8004_OFF=1: the
+    // old way always. Log "[pc] port 8004".
+    const char *g_easuSrc8004 = NULL, *g_rcasSrc8004 = NULL; // FSR's shaders as port 8000 has them (set in shaders8000)
+    int g_paste8004 = 0; // this frame: 0 the paste as before, 1 RCAS in the paste, 2 EASU in the paste
+    struct PasteShader8004
+    {
+        int tried;
+        gfx::Shader sh;
+        int locA, locSharp, locGamma, locDither; // locA: RCAS's uTexel or EASU's uSize
+    };
+    PasteShader8004 s_paste8004[3] = {};
+    // a port 8000 shader turned into a paste shader: its last line's colour goes through paste8004() (colour, gamma,
+    // dither) instead of straight out
+    int paste8004Load(int mode)
+    {
+        PasteShader8004 *ps = &s_paste8004[mode];
+        if (ps->tried)
+            return ps->sh.id != 0;
+        const char *src = mode == 1 ? g_rcasSrc8004 : g_easuSrc8004;
+        if (src == NULL)
+            return 0;
+        ps->tried = 1;
+        std::string f = src;
+        const std::string outLine = "out vec4 finalColor;\n";
+        const std::string last = mode == 1 ? "finalColor = vec4(c, 1.0);" : "finalColor = vec4(min(max4, max(min4, aC / aW)), 1.0);";
+        const std::string lastNew = mode == 1 ? "finalColor = paste8004(c);" : "finalColor = paste8004(min(max4, max(min4, aC / aW)));";
+        const size_t a = f.find(outLine), b = f.find(last);
+        if (a != std::string::npos && b != std::string::npos)
+        {
+            f.replace(b, last.size(), lastNew);
+            f.insert(a + outLine.size(),
+                     "uniform vec4 colDiffuse;\n"
+                     "uniform float uGamma;\n"
+                     "uniform float uDither;\n"
+                     "vec4 paste8004(vec3 c0)\n"
+                     "{\n"
+                     "    vec3 c = max(c0 * colDiffuse.rgb * fragColor.rgb, vec3(0.0));\n"
+                     "    if (uGamma > 0.0)\n"
+                     "        c = min(pow(c, vec3(uGamma)), 3.0 * c);\n"
+                     "    if (uDither > 0.5)\n"
+                     "        c += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;\n"
+                     "    return vec4(clamp(c, 0.0, 1.0), 1.0);\n"
+                     "}\n");
+            ps->sh = LoadShaderFromMemory(nullptr, f.c_str());
+        }
+        if (ps->sh.id != 0)
+        {
+            ps->locA = gfx::GetShaderLocation(ps->sh, mode == 1 ? "uTexel" : "uSize");
+            ps->locSharp = mode == 1 ? gfx::GetShaderLocation(ps->sh, "uSharp") : -1;
+            ps->locGamma = gfx::GetShaderLocation(ps->sh, "uGamma");
+            ps->locDither = gfx::GetShaderLocation(ps->sh, "uDither");
+        }
+        std::fprintf(stderr, "[pc] port 8004: FSR %s in the paste: shader %s\n", mode == 1 ? "RCAS" : "EASU",
+                     ps->sh.id != 0 ? "ready" : "FAILED (the old way: its own picture)");
+        return ps->sh.id != 0;
+    }
+    // which FSR pass the paste can do this frame (0: none, the old way); rcas: FSR SHARPNESS is on
+    int paste8004Mode(int rcas)
+    {
+        static const int off = [] { const char *e = std::getenv("PS2X_8004_OFF"); return e != NULL && e[0] == '1'; }();
+        if (off)
+            return 0;
+        const int smooth = !ps2xLightSmooth2161Old() && ps2xLightSmooth();
+        if (!smooth && ps2xPcBrightness() > 0)
+            return 0;
+        const int mode = rcas ? 1 : 2;
+        return paste8004Load(mode) ? mode : 0;
+    }
+    // the paste's shader on, for g_paste8004's pass (texture0 is the picture pasted, w x h its size)
+    int paste8004Begin(int mode, int w, int h, int finalOn, int brightNotch)
+    {
+        if (mode < 1 || mode > 2 || s_paste8004[mode].sh.id == 0)
+            return 0;
+        const PasteShader8004 *ps = &s_paste8004[mode];
+        BeginShaderMode(ps->sh);
+        const float a[2] = {mode == 1 ? 1.0f / static_cast<float>(w) : static_cast<float>(w),
+                            mode == 1 ? 1.0f / static_cast<float>(h) : static_cast<float>(h)};
+        if (ps->locA >= 0)
+            SetShaderValue(ps->sh, ps->locA, a, gfx::SHADER_UNIFORM_VEC2);
+        if (ps->locSharp >= 0) // as pass8000 (port 8002's stops; PS2X_8000_SHARP wins)
+        {
+            static const float envStops = []
+            {
+                const char *e = std::getenv("PS2X_8000_SHARP");
+                return e && *e ? std::clamp(static_cast<float>(std::atof(e)), 0.0f, 2.0f) : -1.0f;
+            }();
+            static const float kStops[] = {2.0f, 1.0f, 0.5f, 0.2f, 0.0f};
+            const float sharp = std::exp2(-(envStops >= 0.0f ? envStops : kStops[std::clamp(g_pcFsrSharp8002.load(std::memory_order_relaxed), 0, 4)]));
+            SetShaderValue(ps->sh, ps->locSharp, &sharp, gfx::SHADER_UNIFORM_FLOAT);
+        }
+        const float gamma = finalOn && brightNotch > 0 ? 1.0f - static_cast<float>(brightNotch) * 0.125f : 0.0f; // (as 2161's)
+        const float dither = finalOn ? 1.0f : 0.0f;
+        if (ps->locGamma >= 0)
+            SetShaderValue(ps->sh, ps->locGamma, &gamma, gfx::SHADER_UNIFORM_FLOAT);
+        if (ps->locDither >= 0)
+            SetShaderValue(ps->sh, ps->locDither, &dither, gfx::SHADER_UNIFORM_FLOAT);
+        return 1;
+    }
 
     // the size librw's picture is drawn at: w x h is RENDER SCALE's (the window's own with AUTO), shownH the height it
     // is shown at. SSAA makes it bigger (shrunk back to w x h after), FSR smaller (brought up to the shown size after)
@@ -30654,7 +30990,7 @@ void main()
         if (aa != p.lastAa || up != p.lastUp)
         {
             static const char *const kAa[] = {"OFF", "FXAA", "SSAA 1.5X", "SSAA 2X", "SMAA"};
-            static const char *const kUp[] = {"OFF", "FSR QUALITY", "FSR BALANCED", "FSR PERFORMANCE"};
+            static const char *const kUp[] = {"OFF", "FSR QUALITY", "FSR BALANCED", "FSR PERFORMANCE", "FSR ULTRA QUALITY"}; // (port 8005)
             std::fprintf(stderr, "[pc] port 8000: ANTI-ALIASING %s, UPSCALING %s%s (picture %dx%d, shown %d high)\n", kAa[aa], kUp[up],
                          up != 0 && (aa == 2 || aa == 3) ? " (SSAA left out while FSR is on)" : "", w, h, shownH);
             p.lastAa = aa;
@@ -30663,9 +30999,27 @@ void main()
         if ((aa == 0 && up == 0) || w < 16 || h < 16)
             return;
         const int w0 = w, h0 = h;
-        if (up != 0 && shownH >= 16)
+        // port 8004: under 1080 shown lines FSR's passes cost more than the smaller 3D saves (12-12: at 1280x800
+        // FSR made the frame rate go down), so it is left out there: the 3D is drawn at its own size. PS2X_8004_SMALL=1:
+        // FSR on small screens too (PS2X_8004_OFF=1 also: all of 8004 off)
+        static const int keep8004 = []
         {
-            static const float kDiv[] = {1.0f, 1.5f, 1.7f, 2.0f};
+            const char *a = std::getenv("PS2X_8004_SMALL"), *b = std::getenv("PS2X_8004_OFF");
+            return (a != NULL && a[0] == '1') || (b != NULL && b[0] == '1');
+        }();
+        // port 8006 (12-12: "Stay manual settings all the time, let people choose"): FSR is used whenever it is
+        // picked, at any size; 8004's under-1080 rule only with PS2X_8006_OFF=1
+        static const int rule8006 = [] { const char *e = std::getenv("PS2X_8006_OFF"); return e != NULL && e[0] == '1'; }();
+        const int skip8004 = up != 0 && shownH >= 16 && shownH < 1080 && !keep8004 && rule8006;
+        if (skip8004 != g_fsrSkipped8004)
+        {
+            g_fsrSkipped8004 = skip8004;
+            if (skip8004)
+                std::fprintf(stderr, "[pc] port 8004: FSR left out: the picture is shown %d high (under 1080 it costs more than it saves)\n", shownH);
+        }
+        if (up != 0 && shownH >= 16 && !skip8004)
+        {
+            static const float kDiv[] = {1.0f, 1.5f, 1.7f, 2.0f, 1.3f}; // (port 8005: ULTRA QUALITY 1.3)
             const int fh = std::max(16, static_cast<int>(std::lround(static_cast<float>(shownH) / kDiv[up])));
             if (fh < h)
             {
@@ -30891,6 +31245,8 @@ void main()
     finalColor = vec4(c, 1.0);
 }
 )GLSL";
+        g_easuSrc8004 = kEasu; // port 8004: for the paste's own FSR shaders
+        g_rcasSrc8004 = kRcas;
         p.fxaa = LoadShaderFromMemory(nullptr, kFxaa);
         p.down = LoadShaderFromMemory(nullptr, kDown);
         p.easu = LoadShaderFromMemory(nullptr, kEasu);
@@ -31153,7 +31509,48 @@ void main()
             src = p.t[0].texture;
             any = true;
         }
-        if (up != 0)
+        g_paste8004 = 0;
+        int done8004 = 0;
+        if (up != 0 && (outW > sw || outH > sh)) // port 8004: FSR's last pass left to the paste
+        {
+            const int m = paste8004Mode(std::getenv("PS2X_8000_SHARP") != nullptr || g_pcFsrSharp8002.load(std::memory_order_relaxed) != 0);
+            if (m == 2) // EASU in the paste: nothing drawn here
+            {
+                g_paste8004 = 2;
+                done8004 = 1;
+                any = true;
+            }
+            else if (m == 1 && pass8000(p, 1, p.easu, src, sw, sh, outW, outH)) // EASU here, RCAS in the paste
+            {
+                src = p.t[1].texture;
+                sw = outW;
+                sh = outH;
+                g_paste8004 = 1;
+                done8004 = 1;
+                any = true;
+            }
+            static int s_said = -1;
+            if (s_said != g_paste8004)
+            {
+                s_said = g_paste8004;
+                std::fprintf(stderr, "[pc] port 8004: FSR %s\n", g_paste8004 == 1 ? "EASU, then RCAS in the paste (one picture fewer)"
+                                                               : g_paste8004 == 2 ? "EASU in the paste (no extra picture)"
+                                                                                  : "the old way (EASU and RCAS pictures, then the paste)");
+            }
+        }
+        static const bool free8006 = std::getenv("PS2X_8006_OFF") == NULL;
+        if (done8004 && free8006) // port 8006: the pictures the paste's FSR no longer draws into freed (less VRAM)
+        {
+            for (int i = g_paste8004 == 2 ? 1 : 2; i <= 2; ++i)
+                if (p.t[i].id)
+                {
+                    gfx::UnloadRenderTexture(p.t[i]);
+                    p.t[i] = gfx::RenderTexture2D{};
+                    p.tw[i] = p.th[i] = 0;
+                    std::fprintf(stderr, "[pc] port 8006: FSR's unused picture %d freed\n", i);
+                }
+        }
+        if (up != 0 && !done8004)
         {
             // port 8002: FSR SHARPNESS OFF: EASU's picture as it is (no RCAS pass)
             const bool rcas = std::getenv("PS2X_8000_SHARP") != nullptr || g_pcFsrSharp8002.load(std::memory_order_relaxed) != 0;
@@ -31358,8 +31755,24 @@ void main()
         const gfx::Texture2D pic = usePost ? post.pic : g.target.texture;
         const float picW = static_cast<float>(usePost ? post.picW : g.targetW), picH = static_cast<float>(usePost ? post.picH : g.targetH);
         const float cropX = std::clamp(g_ps2xPicCropX, 0.0f, 0.4f) * picW; // port 7300
+        const int mode8004 = usePost ? g_paste8004 : 0; // port 8004: FSR's last pass done by this paste
+        const int on8004 = mode8004 != 0 && paste8004Begin(mode8004, static_cast<int>(picW), static_cast<int>(picH), finalOn ? 1 : 0, brightNotch);
         librwTexturePro(pic, gfx::Rectangle{cropX, 0.0f, picW - 2.0f * cropX, -picH},
                         gfx::Rectangle{x, y, w, h}, gfx::Vector2{0.0f, 0.0f}, 0.0f, gfx::kWhite); // (port 2106: librw's when it draws)
+        s_read8003.drawnW = g.targetW; // port 8003: for the corner line
+        s_read8003.drawnH = g.targetH;
+        s_read8003.madeW = static_cast<int>(picW);
+        s_read8003.madeH = static_cast<int>(picH);
+        s_read8003.shownW = static_cast<int>(std::lround(w));
+        s_read8003.shownH = static_cast<int>(std::lround(h));
+        s_read8003.post = usePost ? 1 : 0;
+        if (on8004 && mode8004 == 2) // port 8004: EASU made it the window's size as it was pasted
+        {
+            s_read8003.madeW = post.outW > 0 ? post.outW : s_read8003.madeW;
+            s_read8003.madeH = post.outH > 0 ? post.outH : s_read8003.madeH;
+        }
+        if (on8004 && !finalOn) // port 8004 (with LIGHT SMOOTHING its EndShaderMode below ends this one)
+            EndShaderMode();
         if (finalOn)
         {
             EndShaderMode();
@@ -32395,8 +32808,31 @@ void main()
     }
 }
 
+// port 8007: FILM GRAIN's value into the game's own grain switch (0x338998, the saved option, and 0x33E700, the one
+// the grain pass reads), when they differ
+static void ps2xGrain8007(uint8_t *rdram)
+{
+    static const int off = [] { const char *e = std::getenv("PS2X_8007_OFF"); return e != NULL && e[0] == '1'; }();
+    if (off || rdram == NULL)
+        return;
+    const uint32_t want = g_pcGrain8007.load(std::memory_order_relaxed) ? 1u : 0u;
+    const uint32_t at[2] = {0x338998u, 0x33E700u};
+    for (int i = 0; i < 2; ++i)
+    {
+        uint32_t v;
+        std::memcpy(&v, rdram + at[i], 4u);
+        if ((v != 0u) != (want != 0u))
+        {
+            std::memcpy(rdram + at[i], &want, 4u);
+            if (i == 1)
+                std::fprintf(stderr, "[pc] port 8007: the game's film grain set %s (FILM GRAIN)\n", want ? "ON" : "OFF");
+        }
+    }
+}
+
 static void ps2xFlashlightSnapshot(uint8_t *rdram, uint32_t camera)
 {
+    ps2xGrain8007(rdram); // port 8007: once a frame, on the game's thread
     auto u32 = [&](uint32_t a) -> uint32_t
     {
         a &= PS2_RAM_MASK;
@@ -35807,6 +36243,7 @@ namespace
     {
         if (!s_frameTimes.counterShown.load(std::memory_order_relaxed))
             return;
+        readout8003Draw(); // port 8003: the 3D's size and ANTI-ALIASING / UPSCALING, top right
         const Ps2xFrameTimes &f = s_frameTimes;
         char line1[64], line2[96];
         if (f.shownFps <= 0.0)
@@ -36750,6 +37187,63 @@ void PS2Runtime::run()
             else
                 librwPreviewDraw(static_cast<float>(app::GetScreenWidth()) - pvW - 12.0f, 12.0f, pvW, pvH);
         }
+        // port 9006 (12-12 on 9005: the in-game save screen still shows the game above and below its 16:9 box,
+        // not black as the inventory): while the save / load list is up over gameplay and its box is on, the window
+        // outside the box is painted black here, last, over whatever a pass drew there. PS2X_9006_OFF=1: as 9005
+        {
+            static const bool s_on9006 = [] { const char *e = std::getenv("PS2X_9006_OFF"); return !(e && e[0] == '1'); }();
+            const int64_t nowMs9006 = (int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            const Box7318 b9006 = g_box8611;
+            float fx = dstRect.x, fy = dstRect.y, fw = dstRect.width, fh = dstRect.height;
+            if (screenTexReady)
+            {
+                const float k = std::min(windowWidth / screenWidth, windowHeight / screenHeight);
+                fx = (windowWidth - screenWidth * k) * 0.5f + fx * k;
+                fy = (windowHeight - screenHeight * k) * 0.5f + fy * k;
+                fw *= k;
+                fh *= k;
+            }
+            // port 9007 (12-12 on 9006: "the bars blinks and disappears once", and they should go away as the
+            // inventory's do): the save screen's long frames (its pictures load) went past 9006's 150 / 250 ms checks.
+            // Now on from the save list until the 2D has no backdrop menu any more (the newest pass says so, however
+            // long ago it ran), at the backdrop's opacity as 7315's bars, so they fade out with the menu.
+            // PS2X_9007_OFF=1: as 9006
+            static const bool s_on9007 = [] { const char *e = std::getenv("PS2X_9007_OFF"); return !(e && e[0] == '1'); }();
+            static bool s_latch9007 = false;
+            const float a9007 = g_bars9007.load(std::memory_order_relaxed);
+            if (a9007 < 0.0f)
+                s_latch9007 = false;
+            else if (ps2xSaveScreen9004())
+                s_latch9007 = true;
+            const bool show9006 = s_on9007 ? (s_on9006 && s_latch9007 && b9006.on)
+                                           : (s_on9006 && b9006.on && nowMs9006 - g_box8611Ms < 150 && ps2xSaveScreen9004());
+            const unsigned char k9007 = s_on9007 ? static_cast<unsigned char>(std::lround(std::clamp(a9007, 0.0f, 1.0f) * 255.0f)) : 255u;
+            if (show9006 && k9007 > 0u && b9006.fw > 0 && b9006.fh > 0 && b9006.w > 0 && b9006.h > 0 && fw > 0.0f && fh > 0.0f)
+            {
+                const gfx::Color black9007{0, 0, 0, k9007};
+                const float sx = fw / (float)b9006.fw, sy = fh / (float)b9006.fh;
+                const int x0 = (int)std::floor(fx + (float)b9006.x * sx), y0 = (int)std::floor(fy + (float)b9006.y * sy);
+                const int x1 = (int)std::ceil(fx + (float)(b9006.x + b9006.w) * sx), y1 = (int)std::ceil(fy + (float)(b9006.y + b9006.h) * sy);
+                const int W = (int)std::ceil(windowWidth), H = (int)std::ceil(windowHeight);
+                gfx::rlDrawRenderBatchActive();
+                gfx::rlDisableDepthTest();
+                if (y0 > 0)
+                    gfx::DrawRectangle(0, 0, W, y0, black9007);
+                if (y1 < H)
+                    gfx::DrawRectangle(0, y1, W, H - y1, black9007);
+                if (x0 > 0)
+                    gfx::DrawRectangle(0, y0, x0, y1 - y0, black9007);
+                if (x1 < W)
+                    gfx::DrawRectangle(x1, y0, W - x1, y1 - y0, black9007);
+                gfx::rlDrawRenderBatchActive();
+                static int s_logs9006 = 0;
+                if (s_logs9006 < 3)
+                {
+                    ++s_logs9006;
+                    std::fprintf(stderr, "[aspect] port 9006: save screen: black outside %d,%d - %d,%d of the %dx%d window\n", x0, y0, x1, y1, W, H);
+                }
+            }
+        }
         ps2xPcSettingsOverlay(); // port 2700: the new PC SETTINGS screen over everything (F9's window picture has it)
         { // port 4201: the mouse in the menus: where the PS2's picture is, in the mouse's pixels (the window's)
             const float toMouse = app::GetScreenWidth() > 0 && windowWidth > 0.0f ? static_cast<float>(app::GetScreenWidth()) / windowWidth : 1.0f;
@@ -36761,6 +37255,49 @@ void PS2Runtime::run()
                 fy = (windowHeight - screenHeight * k) * 0.5f + fy * k;
                 fw *= k;
                 fh *= k;
+            }
+            // port 8610 (12-12: "the mouse doesn't line up with the saves anymore or the elevator buttons"): since
+            // 7318 a backdrop menu over gameplay (pause, inventory, the in-game save list, the elevator / puzzle panels)
+            // has its 2D drawn in the middle 16:9 box of the picture (black around it), but the mouse still mapped the
+            // menus' units over the whole picture. Now, while that box is on, the mouse maps over the box.
+            // PS2X_8610_OFF=1: the whole picture, as before.
+            {
+                static int s_on8610 = -1;
+                if (s_on8610 < 0)
+                {
+                    const char *e = getenv("PS2X_8610_OFF");
+                    s_on8610 = (e && e[0] == '1') ? 0 : 1;
+                }
+                Box7318 b = g_box7318;
+                // port 8611: the backdrop pass's own box while fresh, not whichever 2D pass ran last.
+                // PS2X_8611_OFF=1: g_box7318, as 8610
+                static int s_on8611 = -1;
+                if (s_on8611 < 0)
+                {
+                    const char *e = getenv("PS2X_8611_OFF");
+                    s_on8611 = (e && e[0] == '1') ? 0 : 1;
+                }
+                if (s_on8611 == 1)
+                {
+                    const int64_t nowMs8611 = (int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+                    b = g_box8611;
+                    b.on = b.on && nowMs8611 - g_box8611Ms < 150;
+                }
+                if (s_on8610 == 1 && b.on && b.fw > 0 && b.fh > 0 && b.w > 0 && b.h > 0 && fw > 0.0f && fh > 0.0f &&
+                    fabsf((float)b.fw / (float)b.fh - fw / fh) < 0.01f)
+                {
+                    const float sx = fw / (float)b.fw, sy = fh / (float)b.fh;
+                    fx += (float)b.x * sx;
+                    fy += (float)b.y * sy;
+                    fw = (float)b.w * sx;
+                    fh = (float)b.h * sy;
+                    static int s_logs8610 = 0;
+                    if (s_logs8610 < 4)
+                    {
+                        ++s_logs8610;
+                        fprintf(stderr, "[menu] port 8610: mouse mapped over the menu's 16:9 box %d,%d %dx%d of %dx%d\n", b.x, b.y, b.w, b.h, b.fw, b.fh);
+                    }
+                }
             }
             ps2xPcSettingsMouse(m_memory.getRDRAM());
             ps2xMouseMenuFrame(m_memory.getRDRAM(), fx * toMouse, fy * toMouse, fw * toMouse, fh * toMouse, ps2xPcScreenShown());

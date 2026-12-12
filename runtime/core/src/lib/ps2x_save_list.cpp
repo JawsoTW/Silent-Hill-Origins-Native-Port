@@ -31,8 +31,12 @@
 #include "runtime/ee_scheduler.h"
 #include "runtime/ps2_memory.h"
 #include "ps2_runtime_macros.h"
+#include "gfx/ps2x_gfx.h"         // port 9000: (the app layer's types)
+#include "platform/ps2x_app.h"    // port 9000: the keys typed for a save's name
+#include "ps2x_save_manage_9000.h" // port 9000: name / copy / delete (plain C)
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
@@ -50,6 +54,14 @@
 std::string ps2xUserDir();                                                         // ps2_runtime.cpp (0112)
 std::string ps2xIniGet(const std::filesystem::path &ini, const std::string &key); // ps2x_isopick.cpp (0134)
 extern thread_local int g_ps2xNoYield;                                             // EeScheduler.cpp (0002)
+// port 9000: the save files (ps2x_save_files.cpp) and the controller kind / last input (ps2_pad.cpp)
+bool ps2xSaveFilesOn9000();
+std::string ps2xSaveFilesDir9000();
+bool ps2xSaveFilesHas9000(uint32_t number);
+bool ps2xSaveFilesCopy9000(uint32_t from, uint32_t to);
+bool ps2xSaveFilesDelete9000(uint32_t number, const std::string &stamp);
+int ps2xPadIconKind7910();
+extern std::atomic<int> g_ps2xLastInput3402;
 
 // port 4302: the mouse on this list (ps2x_mouse_menu.cpp). The draw keeps where the lines are; the mouse asks for a
 // line, a pick, back or wheel steps, and updateTextPanel (the game thread, once a tick) does them as its own keys do.
@@ -66,6 +78,8 @@ namespace
         int wheel = 0;
         int edge = 0;          // port 4306: the mouse is on a scroll arrow / just past the first or last line (-1 up, +1 down)
         int64_t edgeMs = 0;    // when edge was last said
+        int hover8609 = 0;     // port 8609: the arrow under the mouse (-1 up, +1 down, 0 none), for its red colour
+        int64_t hoverMs8609 = 0;
     };
     SaveListMouse &saveMouse()
     {
@@ -94,6 +108,26 @@ bool ps2xSaveListGeometry(float &x0, float &y0, float &step, float &picX, uint32
     return true;
 }
 
+// port 8609: the arrows scroll only while held down (the mouse side says edge only then). PS2X_8609_OFF=1: as 4308.
+static bool saveScrollHeld8609(void)
+{
+    static int s_on = -1;
+    if (s_on < 0)
+    {
+        const char *e = getenv("PS2X_8609_OFF");
+        s_on = (e && e[0] == '1') ? 0 : 1;
+    }
+    return s_on == 1;
+}
+
+// port 9004: the save / load list was drawn in the last 0.25 s (the screen shape treats it as the inventory: ps2_runtime.cpp)
+bool ps2xSaveListUp9004()
+{
+    SaveListMouse &sm = saveMouse();
+    std::lock_guard<std::mutex> lock(sm.m);
+    return steadyMs() - sm.drawnMs <= 250;
+}
+
 // the mouse's wishes for the next tick: line >= 0 moves the cursor there; pick, back; wheel steps (+ up)
 void ps2xSaveListMouse(int line, bool pick, bool back, int wheel)
 {
@@ -114,6 +148,15 @@ void ps2xSaveListMouseEdge(int edge)
     std::lock_guard<std::mutex> lock(sm.m);
     sm.edge = edge;
     sm.edgeMs = steadyMs();
+}
+
+// port 8609: which scroll arrow the mouse is over (-1 up, +1 down, 0 none), said once a frame by the mouse side
+void ps2xSaveListArrowHover8609(int arrow)
+{
+    SaveListMouse &sm = saveMouse();
+    std::lock_guard<std::mutex> lock(sm.m);
+    sm.hover8609 = arrow;
+    sm.hoverMs8609 = steadyMs();
 }
 
 void ps2xMouseQueue(uint16_t mask);                 // ps2x_mouse_menu.cpp
@@ -304,6 +347,7 @@ namespace
     {
         std::string name; // "" = "Create New Save" (save menu) / "no data" (an empty load menu)
         uint32_t number = 0;
+        std::string label; // port 9000: the name the player gave it ("" none: the game's line)
     };
     struct List
     {
@@ -324,7 +368,10 @@ namespace
     // the lines the window has: 13 in the table made for it, 10 in the game's own
     uint32_t windowLines(uint8_t *rdram)
     {
-        return ld32(rdram, kEntries) != 0 && ld32(rdram, kEntries) == list().table ? kWindow : 10u;
+        // port 9007 (12-12: "move the selections to end where it says 34 and scroll from there"): 12 lines,
+        // the 13th line's place holds the button hint. PS2X_9007_OFF=1: 13 lines
+        static const bool s_on9007 = [] { const char *e = std::getenv("PS2X_9007_OFF"); return !(e && e[0] == '1'); }();
+        return ld32(rdram, kEntries) != 0 && ld32(rdram, kEntries) == list().table ? (s_on9007 && sm9000On() && ps2xSaveFilesOn9000() ? kWindow - 1u : kWindow) : 10u;
     }
 
     // N of BASLUS-21731N, 0 when the name isn't one
@@ -450,6 +497,8 @@ namespace
         g_initWorkBuffers(rdram, ctx, rt);
     }
 
+    void names9000(); // port 9000 (below)
+
     // 0x1D12C8: the list from the card listing, newest first ("Create New Save" first in the save menu)
     void listSaveSlots(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
     {
@@ -476,6 +525,8 @@ namespace
             const uint32_t number = slotNumber(name);
             if (number == 0)
                 continue;
+            if (sm9000On() && ps2xSaveFilesOn9000() && !ps2xSaveFilesHas9000(number))
+                continue; // port 9000: deleted from the list since the game listed the card
             highest = std::max(highest, number);
             // sceMcStDateTime: +1 sec, +2 min, +3 hour, +4 day, +5 month, +6 year
             const uint64_t when = static_cast<uint64_t>(ld16(rdram, at + 8u + 6u)) << 40 | static_cast<uint64_t>(ld8(rdram, at + 8u + 5u)) << 32 |
@@ -513,6 +564,8 @@ namespace
                 l.lines.push_back(line);
             }
         }
+        names9000(); // port 9000: the saves' names on their lines
+        sm9000Reset();
         showWindow(rdram, ctx, rt);
         log(std::string(saving ? "save" : "load") + " menu: " + std::to_string(found.size()) + " saves" +
             (saving ? ", a new one would be " + std::to_string(l.nextNumber) + ".sav" : std::string()));
@@ -604,6 +657,315 @@ namespace
             highlight(rdram, ctx, rt);
     }
 
+    // ---- port 9000 (12-12: "Save delete button and a save name feature and a save copy feature") ----
+    // The menu itself (its lines, the name being typed, the names on disk) is plain C in ps2x_save_manage_9000.c;
+    // here it is joined to the list: the buttons read, its lines shown in the window, and the copy / delete / name
+    // done on the list's rows and the save files (2400). Only while the save files replace the card.
+
+    // the button names for the help lines: the controller kind (7910), which faces are ACCEPT / CANCEL
+    // (*0x339230 / *0x339234), the options face (Square unless that is ACCEPT / CANCEL), the keyboard used last (3402)
+    int optionsFace9000(uint8_t *rdram)
+    {
+        const uint32_t a = ld32(rdram, 0x339230u) < 4u ? ld32(rdram, 0x339230u) : 0u;
+        const uint32_t c = ld32(rdram, 0x339234u) < 4u ? ld32(rdram, 0x339234u) : 1u;
+        for (uint32_t f : {2u, 3u, 0u, 1u})
+            if (f != a && f != c)
+                return static_cast<int>(f);
+        return 2;
+    }
+    // a face the game means as the one the player presses (port 7930: the Japanese game swaps cross and circle)
+    int physicalFace9000(uint8_t *rdram, int face)
+    {
+        if (ld32(rdram, 0x33EAECu) == 0u)
+            return face;
+        return face == 0 ? 3 : (face == 3 ? 0 : face);
+    }
+    Sm9000Names buttonNames9000(uint8_t *rdram)
+    {
+        Sm9000Names n{};
+        n.kind = ps2xPadIconKind7910();
+        n.acceptFace = physicalFace9000(rdram, ld32(rdram, 0x339230u) < 4u ? static_cast<int>(ld32(rdram, 0x339230u)) : 0);
+        n.cancelFace = physicalFace9000(rdram, ld32(rdram, 0x339234u) < 4u ? static_cast<int>(ld32(rdram, 0x339234u)) : 1);
+        n.optionsFace = physicalFace9000(rdram, optionsFace9000(rdram));
+        n.keyboardLast = g_ps2xLastInput3402.load(std::memory_order_relaxed) == 1 ? 1 : 0;
+        return n;
+    }
+
+    // a line's text (its first 0x40 bytes: 31 wide letters and the end)
+    void lineText9000(std::array<uint8_t, kEntry> &line, const std::string &text)
+    {
+        const size_t n = std::min<size_t>(text.size(), SM9000_LINE_MAX);
+        for (size_t i = 0; i < 0x40u; i += 2)
+            line[i] = line[i + 1] = 0;
+        for (size_t i = 0; i < n; ++i)
+            line[i * 2] = static_cast<uint8_t>(text[i]);
+    }
+    // the game's own text for save N's line (as fillEntry makes it: "game" when it holds a game, else "data")
+    void gameText9000(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, std::array<uint8_t, kEntry> &line, uint32_t number)
+    {
+        const List &l = list();
+        uint32_t holds;
+        std::memcpy(&holds, line.data() + 0x124u, 4);
+        Frame f(ctx, 0x80);
+        st16(rdram, f.at(0), 0);
+        call(rdram, ctx, rt, 0x314E00u, {f.at(0), holds != 0 ? l.strings[2] : l.strings[1], number}); // sprintfWide
+        for (uint32_t b = 0; b < 0x40u; ++b)
+            line[b] = ld8(rdram, f.at(0) + b);
+        line[0x3E] = line[0x3F] = 0;
+    }
+
+    // every save's name read (N.name beside N.sav) and shown on its line
+    void names9000()
+    {
+        if (!sm9000On() || !ps2xSaveFilesOn9000())
+            return;
+        List &l = list();
+        const std::string dir = ps2xSaveFilesDir9000();
+        int named = 0;
+        for (size_t r = 0; r < l.rows.size() && r < l.lines.size(); ++r)
+        {
+            Row &row = l.rows[r];
+            if (row.name.empty() || row.number == 0)
+                continue;
+            char name[SM9000_NAME_MAX + 1];
+            sm9000NameGet(dir.c_str(), row.number, name, static_cast<int>(sizeof name));
+            row.label = name;
+            if (!row.label.empty())
+            {
+                lineText9000(l.lines[r], row.label);
+                ++named;
+            }
+        }
+        if (named)
+            log("port 9000: " + std::to_string(named) + " named saves");
+    }
+
+    // the window while the menu is up: every line a copy of the cursor's save (its picture and details stay on the
+    // right) with the menu's text, the menu's line highlighted
+    void showMenu9000(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+    {
+        const List &l = list();
+        if (l.selected >= l.lines.size())
+            return;
+        char lines[SM9000_LINES][SM9000_LINE_MAX + 1];
+        int cursor = 0;
+        const Sm9000Names n = buttonNames9000(rdram);
+        sm9000Lines(&n, lines, &cursor);
+        const uint32_t table = ld32(rdram, kEntries), win = windowLines(rdram);
+        for (uint32_t k = 0; k < win; ++k)
+        {
+            std::array<uint8_t, kEntry> line = l.lines[l.selected];
+            lineText9000(line, k < SM9000_LINES ? std::string(lines[k]) : std::string());
+            for (uint32_t b = 0; b < kEntry; ++b)
+                st8(rdram, table + k * kEntry + b, line[b]);
+        }
+        if (cursor < 0 || static_cast<uint32_t>(cursor) >= win)
+            cursor = 0;
+        st32(rdram, kCursor, static_cast<uint32_t>(cursor));
+        st16(rdram, ld32(rdram, kHighlight), 0);
+        call(rdram, ctx, rt, 0x314E00u, {ld32(rdram, kHighlight), 0x6A0CB0u, table + static_cast<uint32_t>(cursor) * kEntry});
+    }
+
+    // the window's top so the cursor's row is in it
+    void keepInWindow9000(uint8_t *rdram)
+    {
+        List &l = list();
+        const uint32_t n = static_cast<uint32_t>(l.rows.size()), win = windowLines(rdram);
+        if (n == 0)
+        {
+            l.selected = l.top = 0;
+            return;
+        }
+        l.selected = std::min(l.selected, n - 1u);
+        const uint32_t maxTop = n > win ? n - win : 0u;
+        if (l.selected < l.top)
+            l.top = l.selected;
+        else if (l.selected >= l.top + win)
+            l.top = l.selected - win + 1u;
+        l.top = std::min(l.top, maxTop);
+    }
+
+    void name9000(const std::string &label)
+    {
+        List &l = list();
+        if (l.selected >= l.rows.size() || l.rows[l.selected].name.empty())
+            return;
+        Row &row = l.rows[l.selected];
+        if (!sm9000NameSet(ps2xSaveFilesDir9000().c_str(), row.number, label.c_str()))
+        {
+            log("port 9000: could not write " + std::to_string(row.number) + ".name");
+            return;
+        }
+        row.label = label;
+        log("port 9000: " + std::to_string(row.number) + ".sav named \"" + label + "\"");
+    }
+
+    void copy9000(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+    {
+        List &l = list();
+        if (l.selected >= l.rows.size() || l.selected >= l.lines.size() || l.rows[l.selected].name.empty())
+            return;
+        const Row from = l.rows[l.selected];
+        uint32_t to = l.nextNumber;
+        while (ps2xSaveFilesHas9000(to))
+            ++to;
+        if (!ps2xSaveFilesCopy9000(from.number, to))
+            return;
+        sm9000NameCopy(ps2xSaveFilesDir9000().c_str(), from.number, to);
+        l.nextNumber = to + 1u;
+        Row row{std::string(kPrefix) + std::to_string(to), to, from.label};
+        std::array<uint8_t, kEntry> line = l.lines[l.selected];
+        for (uint32_t b = 0; b < 0x20u; ++b) // its folder's name (+0x40), as the game's load / save use it
+            line[0x40u + b] = b < row.name.size() ? static_cast<uint8_t>(row.name[b]) : 0u;
+        if (row.label.empty())
+            gameText9000(rdram, ctx, rt, line, to);
+        else
+            lineText9000(line, row.label);
+        // the copy goes just above the original (the list is newest first; the copy has its times and the higher
+        // number) and the cursor goes onto it
+        l.rows.insert(l.rows.begin() + l.selected, row);
+        l.lines.insert(l.lines.begin() + l.selected, line);
+        keepInWindow9000(rdram);
+    }
+
+    void delete9000(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+    {
+        List &l = list();
+        if (l.selected >= l.rows.size() || l.selected >= l.lines.size() || l.rows[l.selected].name.empty())
+            return;
+        const Row row = l.rows[l.selected];
+        char stamp[32];
+        sm9000Stamp(stamp, static_cast<int>(sizeof stamp));
+        if (!ps2xSaveFilesDelete9000(row.number, stamp))
+            return;
+        sm9000NameBackup(ps2xSaveFilesDir9000().c_str(), row.number, stamp);
+        uint32_t picture;
+        std::memcpy(&picture, l.lines[l.selected].data() + 0x128u, 4);
+        l.rows.erase(l.rows.begin() + l.selected);
+        l.lines.erase(l.lines.begin() + l.selected);
+        // its picture released, unless a copy's line still shows the same one
+        bool shared = false;
+        for (const auto &line : l.lines)
+        {
+            uint32_t p;
+            std::memcpy(&p, line.data() + 0x128u, 4);
+            shared = shared || p == picture;
+        }
+        const uint32_t table = ld32(rdram, kEntries);
+        for (uint32_t k = 0; table != 0 && k < windowLines(rdram); ++k)
+            if (ld32(rdram, table + k * kEntry + 0x128u) == picture)
+                st32(rdram, table + k * kEntry + 0x128u, 0); // (the window is written again below)
+        if (picture != 0 && !shared)
+            releaseCall(rdram, ctx, rt, 0x228388u, {picture});
+        // the load menu with no save left shows the game's "no data" line, as at the start
+        if (l.rows.empty())
+        {
+            l.rows.push_back({std::string(), 1u, std::string()});
+            Frame f(ctx, 0x100);
+            const uint32_t entry0 = ld32(rdram, kEntries);
+            for (uint32_t b = 0; b < kEntry; ++b)
+                st8(rdram, entry0 + b, 0);
+            fillEntry(rdram, ctx, rt, 0, &l.rows[0], f.at(0), f.at(0x40));
+            std::array<uint8_t, kEntry> line{};
+            for (uint32_t b = 0; b < kEntry; ++b)
+                line[b] = ld8(rdram, entry0 + b);
+            l.lines.push_back(line);
+        }
+        keepInWindow9000(rdram);
+    }
+
+    // updateTextPanel, each tick before the list's own buttons: true when the menu took the tick
+    bool manage9000(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+    {
+        if (!sm9000On() || !ps2xSaveFilesOn9000())
+            return false;
+        List &l = list();
+        const int mode = sm9000Mode();
+        // the buttons, as the player presses them (PS2 bits): the controllers alone while a name is typed (the
+        // keyboard types it), else the controllers and the keyboard
+        static uint32_t s_prevController = 0, s_prevAll = 0;
+        const uint32_t controller = sm9000PadController(), all = sm9000PadAll();
+        const uint32_t newController = controller & ~s_prevController, newAll = all & ~s_prevAll;
+        s_prevController = controller;
+        s_prevAll = all;
+        const uint32_t held = mode == SM9000_NAMING ? controller : all, pressed = mode == SM9000_NAMING ? newController : newAll;
+        static const uint32_t kFace9000[4] = {0x4000u, 0x1000u, 0x8000u, 0x2000u}; // cross, triangle, square, circle
+        const Sm9000Names names = buttonNames9000(rdram);
+        const auto logical = [&](uint32_t b) {
+            unsigned v = 0;
+            if (b & 0x0010u) v |= SM9000_B_UP;
+            if (b & 0x0040u) v |= SM9000_B_DOWN;
+            if (b & 0x0080u) v |= SM9000_B_LEFT;
+            if (b & 0x0020u) v |= SM9000_B_RIGHT;
+            if (b & kFace9000[names.acceptFace & 3]) v |= SM9000_B_ACCEPT;
+            if (b & kFace9000[names.cancelFace & 3]) v |= SM9000_B_CANCEL;
+            if (b & kFace9000[names.optionsFace & 3]) v |= SM9000_B_OPTIONS;
+            return v;
+        };
+        Sm9000In in{};
+        in.pressed = logical(pressed);
+        in.held = logical(held);
+        in.mouseLine = -1;
+        if (mode != SM9000_NONE) // the mouse: the menu's (else the list's own, below)
+        {
+            SaveListMouse &sm = saveMouse();
+            std::lock_guard<std::mutex> lock(sm.m);
+            in.mouseLine = sm.line;
+            in.mousePick = sm.pick ? 1 : 0;
+            in.mouseBack = sm.back ? 1 : 0;
+            sm.line = -1;
+            sm.pick = sm.back = false;
+            sm.wheel = 0;
+        }
+        const bool onSave = l.selected < l.rows.size() && l.selected < l.lines.size() && !l.rows[l.selected].name.empty();
+        in.onSave = onSave ? 1 : 0;
+        in.busy = ld32(rdram, 0x339B48u) != 0 ? 1 : 0;
+        in.number = onSave ? l.rows[l.selected].number : 0u;
+        in.name = onSave ? l.rows[l.selected].label.c_str() : "";
+        in.nowMs = steadyMs();
+        Sm9000Out out{};
+        sm9000Tick(&in, &out);
+        switch (out.action)
+        {
+        case SM9000_ACT_SHOW:
+            showMenu9000(rdram, ctx, rt);
+            if (mode == SM9000_NONE)
+                uiSound7206(rdram, ctx, rt, kUiPick7206);
+            else if (in.pressed & (SM9000_B_UP | SM9000_B_DOWN))
+                uiSound7206(rdram, ctx, rt, (in.pressed & SM9000_B_UP) ? kUiUp7206 : kUiDown7206);
+            break;
+        case SM9000_ACT_BACK:
+            uiSound7206(rdram, ctx, rt, kUiBack7206);
+            showWindow(rdram, ctx, rt);
+            break;
+        case SM9000_ACT_NAME:
+            uiSound7206(rdram, ctx, rt, kUiPick7206);
+            name9000(out.name);
+            if (l.selected < l.lines.size())
+            {
+                if (l.rows[l.selected].label.empty())
+                    gameText9000(rdram, ctx, rt, l.lines[l.selected], l.rows[l.selected].number);
+                else
+                    lineText9000(l.lines[l.selected], l.rows[l.selected].label);
+            }
+            showWindow(rdram, ctx, rt);
+            break;
+        case SM9000_ACT_COPY:
+            uiSound7206(rdram, ctx, rt, kUiPick7206);
+            copy9000(rdram, ctx, rt);
+            showWindow(rdram, ctx, rt);
+            break;
+        case SM9000_ACT_DELETE:
+            uiSound7206(rdram, ctx, rt, kUiPick7206);
+            delete9000(rdram, ctx, rt);
+            showWindow(rdram, ctx, rt);
+            break;
+        default:
+            break;
+        }
+        return mode != SM9000_NONE || sm9000Mode() != SM9000_NONE || out.action != SM9000_ACT_NONE;
+    }
+
     // 0x1D1890 UpdateTextPanel (buttons, f12 dt): the game's, with up / down along the list
     void updateTextPanel(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
     {
@@ -648,8 +1010,12 @@ namespace
             st32(rdram, kHighlight, 0);
             releaseCall(rdram, ctx, rt, 0x228388u, {ld32(rdram, 0x339B10u)});
             st32(rdram, 0x339B10u, 0);
+            sm9000Reset(); // port 9000
             return ret(0);
         }
+        // port 9000: the name / copy / delete menu has the list while it is up (and opens on the options button)
+        if (manage9000(rdram, ctx, rt))
+            return ret(0);
         // port 4302: the mouse, as the keys: a line under it (in the window) becomes the cursor's. port 4306: a click
         // on it moves the cursor there and then presses ACCEPT's pad button (as a pad's cross would, so it reaches
         // whatever the game asks next too); back presses CANCEL's; the wheel scrolls the list a line (the highlight
@@ -691,7 +1057,21 @@ namespace
                 const int by = edge > 0 ? 1 : (edge < 0 ? -1 : 0);
                 const bool more = by < 0 ? l.top > 0 : (by > 0 && l.top + windowLines(rdram) < l.rows.size());
                 const bool fast = edge == 1 || edge == -1;
-                if (by != 0 && (fast || more) && (fast || now - s_edgeSince >= 350) && now - s_edgeMs >= (fast ? 100 : 120))
+                if (saveScrollHeld8609())
+                {
+                    // port 8609: edge is only +-1 while the left button is held on an arrow: one line at the press,
+                    // then (still held) a line every 0.1 s after 0.35 s, like a held key
+                    static bool s_first8609 = false;
+                    if (by == 0)
+                        s_first8609 = true;
+                    else if (s_first8609 || (now - s_edgeSince >= 350 && now - s_edgeMs >= 100))
+                    {
+                        s_first8609 = false;
+                        s_edgeMs = now;
+                        scrollBy(rdram, ctx, rt, by, false);
+                    }
+                }
+                else if (by != 0 && (fast || more) && (fast || now - s_edgeSince >= 350) && now - s_edgeMs >= (fast ? 100 : 120))
                 {
                     s_edgeMs = now;
                     scrollBy(rdram, ctx, rt, by, false);
@@ -892,17 +1272,32 @@ namespace
             sm.lines = windowLines(rdram);
             sm.cursor = ld32(rdram, kCursor);
         }
+        // port 9010 (12-12 on 9009: the edit menu's lines "need to not be transparent either"): while the
+        // name / copy / delete menu, the delete question or the naming screen is up (its text is in the window's
+        // lines), the lines get their colours at full alpha (RenderWare's 255) x the fade, kept in this frame at
+        // sp + 0x3EC (the lines' grey, as 9008's hint) and sp + 0x3E4 (the current line's). PS2X_9010_OFF=1: as 9009
+        static const bool s_on9010 = [] { const char *e = std::getenv("PS2X_9010_OFF"); return !(e && e[0] == '1'); }();
+        static const bool s_on9005c = [] { const char *e = std::getenv("PS2X_9005_OFF"); return !(e && e[0] == '1'); }();
+        uint32_t lineColour = colour, lineCurrent = current;
+        if (s_on9010 && s_on9005c && sm9000On() && ps2xSaveFilesOn9000() && sm9000Mode() != SM9000_NONE)
+        {
+            const uint32_t a9010 = static_cast<uint32_t>(std::lround(255.0f * std::clamp(fade, 0.0f, 1.0f))) << 24;
+            lineColour = sp + 0x3ECu;
+            lineCurrent = sp + 0x3E4u;
+            st32(rdram, lineColour, (ld32(rdram, 0x6A0D60u) & 0x00FFFFFFu) | a9010);
+            st32(rdram, lineCurrent, (ld32(rdram, 0x6A0D68u) & 0x00FFFFFFu) | a9010);
+        }
         // the window's lines, one line apart
         const uint32_t at = sp + 0x350u;
         for (uint32_t k = 0; k < 16u; k += 4u)
             st32(rdram, at + k, ld32(rdram, layout + 8u + k));
         for (uint32_t i = 0; i < windowLines(rdram); ++i)
         {
-            uint32_t name = ld32(rdram, kEntries) + kEntry * i, col = colour;
+            uint32_t name = ld32(rdram, kEntries) + kEntry * i, col = lineColour;
             if (ld32(rdram, kCursor) == i)
             {
                 name = ld32(rdram, kHighlight);
-                col = current;
+                col = lineCurrent;
             }
             ctx->f[12] = 14.0f;
             call(rdram, ctx, rt, kTag, {text, name, at, col, 1u});
@@ -935,13 +1330,130 @@ namespace
                         quad(cx - w * 0.5f, top + bar * static_cast<float>(b), w, bar);
                     }
                 };
-                if (up)
-                    arrow(y0, true);
-                if (down)
-                    arrow(y0 + step * static_cast<float>(lines - 1u), false);
+                if (saveScrollHeld8609())
+                {
+                    // port 8609 (12-12: "make them look better and bigger"): our own drawing, no game art.
+                    // Each arrow is a smooth triangle of 24 thin bars, about 1.6x the old size (up to 3/4 of a line
+                    // high), centred in the left margin a little further out so it clears the words. Black, red
+                    // while the mouse is over it, dark red while held down; the lines' faded alpha throughout.
+                    int hover = 0;
+                    bool down8609 = false; // the left button held on an arrow (the mouse side says edge only then)
+                    {
+                        SaveListMouse &sm = saveMouse();
+                        std::lock_guard<std::mutex> lock(sm.m);
+                        if (steadyMs() - sm.hoverMs8609 < 200)
+                            hover = sm.hover8609;
+                        down8609 = steadyMs() - sm.edgeMs < 200 && sm.edge != 0;
+                    }
+                    const uint32_t alpha = black;
+                    const uint32_t red = alpha | 0x000020C8u;  // RGBA bytes: R 0xC8, G 0x20, B 0
+                    const uint32_t held = alpha | 0x00001090u; // R 0x90, G 0x10
+                    float h = 11.0f;
+                    if (h > step * 0.75f)
+                        h = step * 0.75f;
+                    const float w = h * 1.45f;
+                    const float mid = x0 - 4.0f;
+                    const int bars = 24;
+                    const float barH = h / (float)bars;
+                    for (int which = -1; which <= 1; which += 2)
+                    {
+                        if ((which < 0 && !up) || (which > 0 && !down))
+                            continue;
+                        uint32_t c = alpha;
+                        if (hover == which)
+                            c = down8609 ? held : red;
+                        st32(rdram, sp + 0x130u, c);
+                        st32(rdram, sp + 0x140u, c);
+                        const float lineY = which < 0 ? y0 : y0 + step * (float)(lines - 1u);
+                        const float top = lineY + (step - h) * 0.5f;
+                        for (int b = 0; b < bars; ++b)
+                        {
+                            // the bar's width grows from the point: (b + 0.5) / bars of the full width
+                            const int fromPoint = which < 0 ? b : bars - 1 - b;
+                            const float bw = w * ((float)fromPoint + 0.5f) / (float)bars;
+                            quad(mid - bw * 0.5f, top + barH * (float)b, bw, barH + 0.05f);
+                        }
+                    }
+                }
+                else
+                {
+                    if (up)
+                        arrow(y0, true);
+                    if (down)
+                        arrow(y0 + step * static_cast<float>(lines - 1u), false);
+                }
                 call(rdram, ctx, rt, ld32(rdram, kHooks + 0x10u), {1u, ld32(rdram, 0x339B10u)}); // the backdrop's again
                 st32(rdram, sp + 0x130u, white130);
                 st32(rdram, sp + 0x140u, white140);
+            }
+        }
+        // port 9000: under the list, on a save's line: "Square: Name, Copy, Delete" (the button / key of the
+        // controller or keyboard used last), in the lines' colour and fade
+        if (sm9000On() && ps2xSaveFilesOn9000())
+        {
+            const List &l9000 = list();
+            char hint[48];
+            const Sm9000Names n9000 = buttonNames9000(rdram);
+            sm9000Hint(&n9000, hint, static_cast<int>(sizeof hint));
+            // port 9003 (12-12: "don't see button prompts"): shown on every line (the cursor starts on "Create
+            // New Save", where 9000 showed nothing). PS2X_9003_OFF=1: on a save's line only
+            static const bool s_on9003 = [] { const char *e = std::getenv("PS2X_9003_OFF"); return !(e && e[0] == '1'); }();
+            if (hint[0] && (s_on9003 || (l9000.selected < l9000.rows.size() && !l9000.rows[l9000.selected].name.empty())))
+            {
+                // port 9005 (12-12: "the controls don't show up"): the hint's text and place live in this
+                // function's own frame (sp + 0x380 .., unused by the game's), as its headers do (sp + 0x150): the game
+                // draws the text later from the pointer, and 9000's short frame below was already reused by then.
+                // PS2X_9005_OFF=1: as 9000
+                static const bool s_on9005 = [] { const char *e = std::getenv("PS2X_9005_OFF"); return !(e && e[0] == '1'); }();
+                Frame hf(ctx, s_on9005 ? 0u : 0x80u);
+                const uint32_t pos = s_on9005 ? sp + 0x380u : hf.at(0u), str = s_on9005 ? sp + 0x390u : hf.at(0x10u);
+                for (uint32_t k = 0; k < 16u; k += 4u)
+                    st32(rdram, pos + k, ld32(rdram, layout + 8u + k));
+                // port 9006 (the 9005 screenshot: no hint): under the list it sat at y 456, past the bottom of what
+                // the screen shows (~442). Now between the "SAVE GAME" tape and the first line. PS2X_9006_OFF=1: under
+                static const bool s_on9006 = [] { const char *e = std::getenv("PS2X_9006_OFF"); return !(e && e[0] == '1'); }();
+                // port 9007 (12-12: "move the buttons down to where it says Save Game 33"): on the 13th line's
+                // place, under the 12 lines. PS2X_9007_OFF=1: as 9006
+                static const bool s_on9007h = [] { const char *e = std::getenv("PS2X_9007_OFF"); return !(e && e[0] == '1'); }();
+                if (s_on9007h)
+                    stf(pos + 4u, ldf(rdram, layout + 0xCu) + ldf(rdram, layout + 0x14u) * static_cast<float>(windowLines(rdram)));
+                else if (s_on9006)
+                    stf(pos + 4u, ldf(rdram, layout + 0xCu) - 22.0f);
+                else
+                    stf(pos + 4u, ldf(rdram, layout + 0xCu) + ldf(rdram, layout + 0x14u) * static_cast<float>(windowLines(rdram)) + 6.0f);
+                // port 9008 (12-12 on 9007: "move the buttons down in between the lines more and make them
+                // opaque, they are transparent"): 5 units lower (its letters are 11 high, the lines' 14, so it sat
+                // high on the ruled line), and its own colour (the lines' grey at full alpha x the panel's fade, kept
+                // in this frame at sp + 0x3EC after the text, now at most 44 letters). PS2X_9008_OFF=1: as 9007
+                static const bool s_on9008 = [] { const char *e = std::getenv("PS2X_9008_OFF"); return !(e && e[0] == '1'); }();
+                uint32_t hintColour = colour;
+                if (s_on9008 && s_on9005)
+                {
+                    if (s_on9007h)
+                        stf(pos + 4u, ldf(rdram, pos + 4u) + 5.0f);
+                    hint[s_on9010 ? 40 : 44] = '\0'; // (port 9010: 40, its colour at sp + 0x3E4)
+                    hintColour = sp + 0x3ECu;
+                    const float fa = std::clamp(ldf(rdram, kFade), 0.0f, 1.0f);
+                    // port 9009 (12-12 on 9008: "the buttons are still transparent"): these colours are
+                    // RenderWare's 0..255 (the font hands them to Im2D as they are; the button pictures get the
+                    // fixed colour 0x5C02A0 with this alpha), not the GS's 0..128, so 128 was half see-through, as
+                    // the lines' own 0x7F. Now 255 x the fade. PS2X_9009_OFF=1: 128, as 9008
+                    static const bool s_on9009 = [] { const char *e = std::getenv("PS2X_9009_OFF"); return !(e && e[0] == '1'); }();
+                    const float full9009 = s_on9009 ? 255.0f : 128.0f;
+                    st32(rdram, hintColour, (ld32(rdram, 0x6A0D60u) & 0x00FFFFFFu) | (static_cast<uint32_t>(std::lround(full9009 * fa)) << 24));
+                }
+                stWide(rdram, str, hint);
+                ctx->f[12] = 11.0f;
+                call(rdram, ctx, rt, kTag, {text, str, pos, hintColour, 1u});
+                static int s_hintLogs9005 = 0;
+                if (s_hintLogs9005 < 4)
+                {
+                    ++s_hintLogs9005;
+                    char b[160];
+                    std::snprintf(b, sizeof b, "port 9005-9009: hint drawn at %.0f,%.0f (512 x 512 units), text 0x%X, colour 0x%08X, %d letters",
+                                  ldf(rdram, pos), ldf(rdram, pos + 4u), str, ld32(rdram, hintColour), static_cast<int>(std::strlen(hint)));
+                    log(b);
+                }
             }
         }
         // the current entry's picture
@@ -1059,4 +1571,69 @@ void ps2xSaveListInstall(PS2Runtime &runtime)
     }
     log(ok ? "the save menu is a 13-line scrolling list with no limit on saves (save_list=slots in sho_pc.ini: the ten slots)"
            : "could not put in the scrolling list");
+}
+
+// port 9000: once a frame on the main thread while the save list is up (ps2x_mouse_menu.cpp): the keys pressed this
+// frame go to the name / copy / delete menu (Tab, F2, Insert, Delete open it; letters while a name is typed).
+// True while a name is typed (Esc, Backspace and Space are the menu's then, not the list's back / pick)
+bool ps2xSaveListKeys9000()
+{
+    if (!sm9000On() || !ps2xSaveFilesOn9000())
+        return false;
+    const long long now = static_cast<long long>(steadyMs());
+    if (!sm9000ListOpen(now))
+        return false;
+    namespace app = ps2x::app;
+    const bool shift = app::IsKeyDown(app::KEY_LEFT_SHIFT) || app::IsKeyDown(app::KEY_RIGHT_SHIFT);
+    for (int k = app::GetKeyPressed(); k != 0; k = app::GetKeyPressed())
+    {
+        int key = 0;
+        if (k >= app::KEY_A && k <= app::KEY_Z)
+            key = shift ? k : k - app::KEY_A + 'a';
+        else if (k >= app::KEY_ZERO && k <= app::KEY_ZERO + 9)
+        {
+            key = k;
+            if (shift)
+                key = k == '1' ? '!' : (k == '7' ? '&' : (k == '9' ? '(' : (k == '0' ? ')' : 0)));
+        }
+        else if (k >= app::KEY_KP_0 && k <= app::KEY_KP_9)
+            key = '0' + (k - app::KEY_KP_0);
+        else if (k == app::KEY_SPACE)
+            key = ' ';
+        else if (k == app::KEY_MINUS)
+            key = '-';
+        else if (k == app::KEY_PERIOD)
+            key = '.';
+        else if (k == app::KEY_COMMA)
+            key = ',';
+        else if (k == app::KEY_APOSTROPHE)
+            key = '\'';
+        else if (k == app::KEY_SLASH && shift)
+            key = '?';
+        else if (k == app::KEY_BACKSPACE)
+            key = SM9000_K_BACKSPACE;
+        else if (k == app::KEY_DELETE)
+            key = SM9000_K_DELETE;
+        else if (k == app::KEY_LEFT)
+            key = SM9000_K_LEFT;
+        else if (k == app::KEY_RIGHT)
+            key = SM9000_K_RIGHT;
+        else if (k == app::KEY_HOME)
+            key = SM9000_K_HOME;
+        else if (k == app::KEY_END)
+            key = SM9000_K_END;
+        else if (k == app::KEY_ENTER || k == app::KEY_KP_ENTER)
+            key = SM9000_K_ENTER;
+        else if (k == app::KEY_ESCAPE)
+            key = SM9000_K_ESCAPE;
+        else if (k == app::KEY_TAB)
+            key = SM9000_K_TAB;
+        else if (k == app::KEY_F2)
+            key = SM9000_K_F2;
+        else if (k == app::KEY_INSERT)
+            key = SM9000_K_INSERT;
+        if (key != 0)
+            sm9000PushKey(key);
+    }
+    return sm9000Typing() != 0;
 }

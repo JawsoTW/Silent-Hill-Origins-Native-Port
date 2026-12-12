@@ -975,6 +975,12 @@ namespace
     }
 }
 
+// port 9000: the save list's name / copy / delete work on these files (only while they replace the card)
+namespace
+{
+    bool g_filesOn9000 = false;
+}
+
 // called once at start, after the decomp's functions are put in (so these win)
 void ps2xSaveFilesInstall(PS2Runtime &runtime)
 {
@@ -996,6 +1002,79 @@ void ps2xSaveFilesInstall(PS2Runtime &runtime)
     int ok = 0;
     for (const Fn &f : fns)
         ok += runtime.replaceFunction(f.addr, f.fn) ? 1 : 0;
+    g_filesOn9000 = ok == 10; // port 9000
     log("the memory card's file system is replaced by save files (" + std::to_string(ok) + " of 10 functions; folder " +
         savesDir().string() + ", read at the first save menu); saves=card in sho_pc.ini goes back to the card");
+}
+
+// port 9000 (12-12: delete, name and copy a save from the save list). Only while the save files replace the
+// card (2400); the game's own card code is never asked, so its folders here are changed directly, as it would see them.
+bool ps2xSaveFilesOn9000() { return g_filesOn9000; }
+
+std::string ps2xSaveFilesDir9000()
+{
+    load();
+    return state().dir.string();
+}
+
+// the save N.sav is there (the folder BASLUS-21731N)
+bool ps2xSaveFilesHas9000(uint32_t number)
+{
+    load();
+    return state().folders.count(kSlotPrefix + std::to_string(number)) != 0;
+}
+
+// N.sav copied as M.sav (the folder BASLUS-21731M, the same files and times); false when N is gone or M is taken
+bool ps2xSaveFilesCopy9000(uint32_t from, uint32_t to)
+{
+    load();
+    State &s = state();
+    const auto it = s.folders.find(kSlotPrefix + std::to_string(from));
+    const std::string name = kSlotPrefix + std::to_string(to);
+    if (it == s.folders.end() || s.folders.count(name) != 0)
+    {
+        log("port 9000: could not copy " + std::to_string(from) + ".sav to " + std::to_string(to) + ".sav (not there / taken)");
+        return false;
+    }
+    Folder f = it->second;
+    f.name = name;
+    f.order = s.nextOrder++;
+    saveFolder(f);
+    std::error_code ec;
+    if (!fs::exists(s.dir / hostName(name), ec))
+        return false;
+    s.folders[name] = std::move(f);
+    log("port 9000: copied " + std::to_string(from) + ".sav to " + std::to_string(to) + ".sav");
+    return true;
+}
+
+// N.sav moved to <saves>/deleted/N_<stamp>.sav and gone from the card's folders; nothing is erased
+bool ps2xSaveFilesDelete9000(uint32_t number, const std::string &stamp)
+{
+    load();
+    State &s = state();
+    const std::string name = kSlotPrefix + std::to_string(number);
+    const auto it = s.folders.find(name);
+    if (it == s.folders.end())
+        return false;
+    const fs::path from = s.dir / hostName(name), dir = s.dir / "deleted";
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    fs::path to = dir / (std::to_string(number) + "_" + stamp + ".sav");
+    for (int i = 2; fs::exists(to, ec) && i < 100; ++i)
+        to = dir / (std::to_string(number) + "_" + stamp + "_" + std::to_string(i) + ".sav");
+    if (fs::exists(from, ec))
+    {
+        fs::rename(from, to, ec);
+        if (ec)
+        {
+            log("port 9000: could not move " + from.string() + " to " + to.string() + " (" + ec.message() + "): the save is kept");
+            return false;
+        }
+    }
+    if (!s.cwd.empty() && s.cwd[0] == name)
+        s.cwd.clear();
+    s.folders.erase(it);
+    log("port 9000: deleted " + std::to_string(number) + ".sav: moved to " + to.string());
+    return true;
 }
