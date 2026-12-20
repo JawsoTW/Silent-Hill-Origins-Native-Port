@@ -464,7 +464,7 @@ void openUploads()
     s.upOpen = true;
 }
 
-void barrier(VkCommandBuffer c, VkImage img, VkImageLayout from, VkImageLayout to, VkImageAspectFlags aspect, uint32_t levels)
+void barrier(VkCommandBuffer c, VkImage img, VkImageLayout from, VkImageLayout to, VkImageAspectFlags aspect, uint32_t levels, uint32_t layers = 1)
 {
     VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -475,7 +475,7 @@ void barrier(VkCommandBuffer c, VkImage img, VkImageLayout from, VkImageLayout t
     b.newLayout = to;
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     b.image = img;
-    b.subresourceRange = {aspect, 0, levels, 0, 1};
+    b.subresourceRange = {aspect, 0, levels, 0, layers}; // (port 8502: every layer of a texture array)
     VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     d.imageMemoryBarrierCount = 1;
     d.pImageMemoryBarriers = &b;
@@ -713,6 +713,7 @@ bool start(SDL_Window *window, const Options &o)
     feats.features.samplerAnisotropy = have.features.samplerAnisotropy;
     feats.features.fillModeNonSolid = have.features.fillModeNonSolid;
     feats.features.independentBlend = have.features.independentBlend;
+    feats.features.occlusionQueryPrecise = have.features.occlusionQueryPrecise; // port 10500: exact occlusion counts
     feats.pNext = &v13;
     const char *devExt[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
@@ -846,13 +847,16 @@ bool beginFrame()
             return false;
     }
     Slot &s = S.slots[S.slot];
+    const uint64_t t0 = SDL_GetTicksNS(); // (port 10506)
     if (!s.upOpen)
     {
         waitSlot(s);
         recycleSlot(s);
         f.vkResetCommandPool(S.dev, s.pool, 0);
     }
+    const uint64_t t1 = SDL_GetTicksNS();
     VkResult r = f.vkAcquireNextImageKHR(S.dev, S.swapchain, UINT64_MAX, s.acquired, VK_NULL_HANDLE, &S.imageIndex);
+    S.stats.slotWaitNs += t1 - t0, S.stats.acquireNs += SDL_GetTicksNS() - t1, ++S.stats.frames; // (port 10506)
     if (r == VK_ERROR_OUT_OF_DATE_KHR)
     {
         S.remake = true;
@@ -912,7 +916,10 @@ void endFrame()
     si.signalSemaphoreInfoCount = 1;
     si.pSignalSemaphoreInfos = &signal;
     f.vkResetFences(S.dev, 1, &s.fence);
+    const uint64_t t0 = SDL_GetTicksNS(); // (port 10506)
     ok(f.vkQueueSubmit2(S.queue, 1, &si, s.fence), "vkQueueSubmit2");
+    const uint64_t t1 = SDL_GetTicksNS();
+    S.stats.submitNs += t1 - t0;
     s.submitted = true;
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     pi.waitSemaphoreCount = 1;
@@ -921,6 +928,7 @@ void endFrame()
     pi.pSwapchains = &S.swapchain;
     pi.pImageIndices = &S.imageIndex;
     const VkResult r = f.vkQueuePresentKHR(S.queue, &pi);
+    S.stats.presentNs += SDL_GetTicksNS() - t1; // (port 10506)
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR)
         S.remake = true;
     S.inFrame = false;
@@ -953,8 +961,10 @@ void flushFrame()
     si.commandBufferInfoCount = nc;
     si.pCommandBufferInfos = cbs;
     f.vkResetFences(S.dev, 1, &s.fence);
+    const uint64_t t0 = SDL_GetTicksNS(); // (port 10506: a read back mid-frame waits for the GPU to finish everything)
     ok(f.vkQueueSubmit2(S.queue, 1, &si, s.fence), "vkQueueSubmit2 (flush)");
     f.vkWaitForFences(S.dev, 1, &s.fence, VK_TRUE, UINT64_MAX);
+    ++S.stats.flushes, S.stats.flushNs += SDL_GetTicksNS() - t0;
     s.acquireWaited = true;
     // (the staging and stream memory stay until the slot comes round again; only the command buffers start over)
     f.vkResetCommandPool(S.dev, s.pool, 0);
@@ -985,7 +995,7 @@ void freeAlloc(Alloc &a)
         deferred([copy] { giveBack(copy); });
 }
 
-bool makeImage(Image &out, VkFormat fmt, uint32_t w, uint32_t h, uint32_t levels, VkImageUsageFlags usage)
+bool makeImage(Image &out, VkFormat fmt, uint32_t w, uint32_t h, uint32_t levels, VkImageUsageFlags usage, uint32_t arrayLayers)
 {
     out = Image{};
     VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -993,7 +1003,7 @@ bool makeImage(Image &out, VkFormat fmt, uint32_t w, uint32_t h, uint32_t levels
     ci.format = fmt;
     ci.extent = {std::max(w, 1u), std::max(h, 1u), 1};
     ci.mipLevels = std::max(levels, 1u);
-    ci.arrayLayers = 1;
+    ci.arrayLayers = std::max(arrayLayers, 1u); // port 8502: arrayLayers 0 = a plain 2D picture, else a 2D array
     ci.samples = VK_SAMPLE_COUNT_1_BIT;
     ci.tiling = VK_IMAGE_TILING_OPTIMAL;
     ci.usage = usage | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -1013,14 +1023,16 @@ bool makeImage(Image &out, VkFormat fmt, uint32_t w, uint32_t h, uint32_t levels
     f.vkBindImageMemory(S.dev, out.image, out.mem.memory, out.mem.offset);
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image = out.image;
-    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.viewType = arrayLayers ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
     vi.format = fmt;
-    vi.subresourceRange = {aspectOf(fmt) & ~VK_IMAGE_ASPECT_STENCIL_BIT, 0, ci.mipLevels, 0, 1};
+    vi.subresourceRange = {aspectOf(fmt) & ~VK_IMAGE_ASPECT_STENCIL_BIT, 0, ci.mipLevels, 0, ci.arrayLayers};
     f.vkCreateImageView(S.dev, &vi, nullptr, &out.view);
     out.format = fmt;
     out.width = ci.extent.width;
     out.height = ci.extent.height;
     out.levels = ci.mipLevels;
+    out.layers = ci.arrayLayers;
+    out.arrayed = arrayLayers != 0;
     return true;
 }
 
@@ -1111,11 +1123,11 @@ void transition(VkCommandBuffer c, Image &img, VkImageLayout to)
 {
     if (img.layout == to)
         return;
-    barrier(c, img.image, img.layout, to, aspectOf(img.format), img.levels);
+    barrier(c, img.image, img.layout, to, aspectOf(img.format), img.levels, img.layers);
     img.layout = to;
 }
 
-void uploadImage(Image &img, uint32_t level, int32_t x, int32_t y, uint32_t w, uint32_t h, const void *pixels, size_t bytes)
+void uploadImage(Image &img, uint32_t level, int32_t x, int32_t y, uint32_t w, uint32_t h, const void *pixels, size_t bytes, uint32_t layer)
 {
     if (!S.on || !img.image || !pixels || bytes == 0)
         return;
@@ -1128,7 +1140,7 @@ void uploadImage(Image &img, uint32_t level, int32_t x, int32_t y, uint32_t w, u
     s.staging.push_back(st);
     transition(s.up, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkBufferImageCopy r{};
-    r.imageSubresource = {aspectOf(img.format) & ~VK_IMAGE_ASPECT_STENCIL_BIT, level, 0, 1};
+    r.imageSubresource = {aspectOf(img.format) & ~VK_IMAGE_ASPECT_STENCIL_BIT, level, layer, 1};
     r.imageOffset = {x, y, 0};
     r.imageExtent = {w, h, 1};
     f.vkCmdCopyBufferToImage(s.up, st.buffer, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
@@ -1149,8 +1161,9 @@ static void bufferBarrier(VkCommandBuffer c, VkBuffer buf, bool beforeCopy)
     {
         m.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
         m.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-        m.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
-        m.dstAccessMask = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT | VK_ACCESS_2_SHADER_READ_BIT;
+        // (port 8502: uniform buffers too, read by either stage)
+        m.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        m.dstAccessMask = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT | VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_UNIFORM_READ_BIT;
     }
     m.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     m.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;

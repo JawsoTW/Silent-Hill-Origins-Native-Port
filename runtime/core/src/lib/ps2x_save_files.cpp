@@ -48,6 +48,33 @@ std::string ps2xUserDir();                                                      
 std::string ps2xIniGet(const std::filesystem::path &ini, const std::string &key); // ps2x_isopick.cpp (0134)
 bool ps2xLibrwPreconvertWait7606(); // ps2x_librw_bridge.cpp (port 7606)
 void ps2xWarmWait7608(); // gfx/ps2x_gfx_ogl.cpp (port 7608)
+// port 9318 (12-19 with 9317: "Still skipping"; the first loading screen is "the first full picture that shows
+// up", the red stained wall, before the save check): 7608's wait was in mcCheck below, but that runs on libmc2's
+// server thread (0x2F1888), so the game's own thread went on, started the save check step and drew the save check
+// screen while the card answer was held back: the loading screen was up about 1 s and the building happened on the save
+// check screen (Ally runs 85 / 86). The boot step list at 0x338500 (from the disc: 0 language, 1 save check (kind 3),
+// 2 aspect, 3 "Logo" movie, 4 end) starts the save check with RestartState13_1521C0 (0x1521C0) on the game's thread
+// (RunSteps_1515F8 / CheckState_151C28). Its first call now waits first (7606's pre-convert, then 7608's shaders), so
+// the game stays on its loading screen with 9312's bar while they build; mcCheck's wait then finds nothing left.
+// PS2X_9318_OFF=1: as before (the wait in mcCheck only)
+namespace
+{
+    PS2Runtime::GameFunction g_saveCheckStart9318 = nullptr;
+    void saveCheckStart9318(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+    {
+        static bool s_held = false;
+        if (!s_held)
+        {
+            s_held = true;
+            std::fprintf(stderr, "[saves] port 9318: the game waits on its loading screen, before the save check starts\n");
+            const char *e = std::getenv("PS2X_7606_WAIT_OFF");
+            if (!(e && *e == '1'))
+                ps2xLibrwPreconvertWait7606();
+            ps2xWarmWait7608();
+        }
+        g_saveCheckStart9318(rdram, ctx, rt);
+    }
+}
 
 namespace
 {
@@ -963,6 +990,158 @@ namespace
         retU32(ctx, kOk);
     }
 
+    // --- port 9400 (12-16: "finishing the saving system to make it all native"): the rest of libmc2 ---
+    // 13: set mode (port, name, mode): only a folder (SetFileMode 0x2F6110 answers 0x81010014 for a file); its mode
+    // keeps 0xE7F0 and takes mode & 0x180F, and its time becomes now
+    void mcSetMode9400(uint8_t *rdram, Ctx *ctx, PS2Runtime *)
+    {
+        load();
+        const std::string path = guestString(rdram, arg(ctx, 1));
+        const uint16_t mode = static_cast<uint16_t>(arg(ctx, 2) & 0xFFFFu);
+        std::vector<std::string> parts;
+        uint32_t err = 0;
+        if (!resolve(path, parts, &err))
+            return retU32(ctx, err);
+        if (!isFolderPath(parts))
+            return retU32(ctx, findFile(parts) ? kNotFolder : kNotFound);
+        Folder &f = *findFolder(parts[0]);
+        f.mode = static_cast<uint16_t>((f.mode & 0xE7F0u) | (mode & 0x180Fu));
+        now(f.modified);
+        log("port 9400: set mode of " + path);
+        saveFolder(f);
+        retU32(ctx, kOk);
+    }
+
+    // 14: stat (port, name, out): out gets created (+0), modified (+8), size (+0x10), mode (+0x14), name (+0x18), the
+    // same row the list gives (StatFileInChannel 0x2F4A30); a folder's size is its entry count with "." and ".."
+    void mcStat9400(uint8_t *rdram, Ctx *ctx, PS2Runtime *)
+    {
+        load();
+        const std::string path = guestString(rdram, arg(ctx, 1));
+        const uint32_t out = arg(ctx, 2);
+        std::vector<std::string> parts;
+        uint32_t err = 0;
+        if (!resolve(path, parts, &err))
+            return retU32(ctx, err);
+        if (isFolderPath(parts))
+        {
+            const Folder &f = *findFolder(parts[0]);
+            if (out)
+                putRow(rdram, out, f.created, f.modified, static_cast<uint32_t>(f.files.size() + 2), f.mode, f.name);
+            return retU32(ctx, kOk);
+        }
+        const File *file = findFile(parts);
+        if (!file)
+            return retU32(ctx, kNotFound);
+        if (out)
+            putRow(rdram, out, file->created, file->modified, static_cast<uint32_t>(file->data.size()), file->mode, file->name);
+        retU32(ctx, kOk);
+    }
+
+    // 15: open folder (port, name): only a folder (else 0x81010014). OpenFileInChannel 0x2F6418 counts the folder's
+    // free entries (0x2F4300): every entry here is in use, so 0, plus one when the count is odd (it ends on the first
+    // half of a 1 KB cluster). The game never sends 13, 14 or 15; they are here so nothing can reach the card
+    void mcOpen9400(uint8_t *rdram, Ctx *ctx, PS2Runtime *)
+    {
+        load();
+        const std::string path = guestString(rdram, arg(ctx, 1));
+        std::vector<std::string> parts;
+        uint32_t err = 0;
+        if (!resolve(path, parts, &err))
+            return retU32(ctx, err);
+        if (!isFolderPath(parts))
+            return retU32(ctx, findFile(parts) ? kNotFolder : kNotFound);
+        retU32(ctx, ((findFolder(parts[0])->files.size() + 2) & 1u) ? 1u : 0u);
+    }
+
+    // libmc2's talk to the IOP (0x2F7FF0..0x2F8668). The game opens the card once at start (InitSound 0x1D5B98 ->
+    // OpenStreamChecked 0x2F0D28 -> OpenSlot 0x2F7E58), which asked DBCMAN on the emulated IOP for a socket through
+    // SIF RPC 0x80001300; every other card call went through the server functions above. These answer as DBCMAN
+    // does, with no IOP: version 0x310, sockets 0..15, the card always linked to its socket
+    uint32_t g_sockets9400 = 0;   // bit s: socket s is open
+    bool g_bound9400 = false;     // InitMcRpc ran (0x686660)
+
+    // the 16-word link table (EE 0x727AC0, and the copy 0x727B40 GetSlotState reads): 1 = socket linked to the card
+    void putLinks9400(uint8_t *rdram)
+    {
+        for (uint32_t s = 0; s < 16; ++s)
+        {
+            const uint32_t v = (g_sockets9400 >> s) & 1u;
+            guestPut32(rdram, 0x727AC0u + s * 4, v);
+            guestPut32(rdram, 0x727B40u + s * 4, v);
+        }
+    }
+
+    // InitMcRpc 0x2F8048: the client is ready (no binds, no semaphore: nothing here waits)
+    void mcInitRpc9400(uint8_t *rdram, Ctx *ctx, PS2Runtime *)
+    {
+        if (!g_bound9400)
+        {
+            g_bound9400 = true;
+            guestPut32(rdram, 0x727B80u, 0u);
+            putLinks9400(rdram);
+            log("port 9400: the memory card client is native (no IOP modules, no SIF RPC)");
+        }
+        guestPut32(rdram, 0x686660u, 1u);
+        retU32(ctx, 1u);
+    }
+
+    // 0x2F7FF0 (RPC 0x80001363): DBCMAN's version
+    void mcVersion9400(uint8_t *, Ctx *ctx, PS2Runtime *) { retU32(ctx, 0x310u); }
+
+    // 0x2F82E8 (RPC 0x80001304, where the link table goes): 1
+    void mcLinkAddr9400(uint8_t *rdram, Ctx *ctx, PS2Runtime *)
+    {
+        putLinks9400(rdram);
+        retU32(ctx, 1u);
+    }
+
+    // SendRpc1301 0x2F8358 (CreateSocket): the first free socket, linked at once (the card is always there); -21 when all
+    // 16 are open, as DBCMAN
+    void mcOpenSocket9400(uint8_t *rdram, Ctx *ctx, PS2Runtime *)
+    {
+        for (uint32_t s = 0; s < 16; ++s)
+            if (!((g_sockets9400 >> s) & 1u))
+            {
+                g_sockets9400 |= 1u << s;
+                putLinks9400(rdram);
+                log("port 9400: card socket " + std::to_string(s) + " opened");
+                return retU32(ctx, s);
+            }
+        retU32(ctx, static_cast<uint32_t>(-21));
+    }
+
+    // QueryRpc1302 0x2F8488 (DeleteSocket): 1, or -22 when it was not open
+    void mcCloseSocket9400(uint8_t *rdram, Ctx *ctx, PS2Runtime *)
+    {
+        const uint32_t s = arg(ctx, 0);
+        if (s >= 16 || !((g_sockets9400 >> s) & 1u))
+            return retU32(ctx, static_cast<uint32_t>(-22));
+        g_sockets9400 &= ~(1u << s);
+        putLinks9400(rdram);
+        retU32(ctx, 1u);
+    }
+
+    // GetSlotState 0x2F8550 (socket): 1 = the card is there (else 3)
+    void mcSocketState9400(uint8_t *, Ctx *ctx, PS2Runtime *)
+    {
+        const uint32_t s = arg(ctx, 0);
+        retU32(ctx, (s < 16 && ((g_sockets9400 >> s) & 1u)) ? 1u : 3u);
+    }
+
+    // SendRpc131C 0x2F8668 (raw page reads / writes on the card): only the card's own sector code sends it, and none
+    // of it runs while the save files answer; 0 (the send failed) if anything ever does
+    void mcRawPages9400(uint8_t *, Ctx *ctx, PS2Runtime *)
+    {
+        static bool s_said = false;
+        if (!s_said)
+        {
+            s_said = true;
+            log("port 9400: the game asked for raw card pages (0x2F8668): answered 'failed' (there is no card)");
+        }
+        retU32(ctx, 0u);
+    }
+
     bool savesOff()
     {
         std::string v;
@@ -979,6 +1158,7 @@ namespace
 namespace
 {
     bool g_filesOn9000 = false;
+    bool g_native9400 = false; // port 9400: the whole of libmc2 answered here
 }
 
 // called once at start, after the decomp's functions are put in (so these win)
@@ -999,10 +1179,40 @@ void ps2xSaveFilesInstall(PS2Runtime &runtime)
         {0x2F52B8u, &mcWrite},  {0x2F4B20u, &mcCreate}, {0x2F5898u, &mcRemove}, {0x2F6298u, &mcRename},
         {0x2F5BF0u, &mcList},   {0x2F5AC8u, &mcChangeFolder},
     };
+    if (const char *e9318 = std::getenv("PS2X_9318_OFF"); !(e9318 && *e9318 == '1')) // (port 9318)
+    {
+        g_saveCheckStart9318 = runtime.lookupFunction(0x1521C0u);
+        if (!g_saveCheckStart9318 || !runtime.replaceFunction(0x1521C0u, &saveCheckStart9318))
+            std::fprintf(stderr, "[saves] port 9318: the save check's start (0x1521C0) not found: the shaders wait at the first card check\n");
+    }
     int ok = 0;
     for (const Fn &f : fns)
         ok += runtime.replaceFunction(f.addr, f.fn) ? 1 : 0;
     g_filesOn9000 = ok == 10; // port 9000
+    // port 9400: the rest of libmc2 native too (server calls 13-15, the IOP client), so the card's IOP modules
+    // (SIO2MAN, SIO2D, DBCMAN, MC2_D) need not load (RPC.cpp) and the card image is never opened.
+    // PS2X_9400_OFF=1: as before (those 4 still load on the emulated IOP and the card is opened at start)
+    if (ok == 10)
+    {
+        const char *off9400 = std::getenv("PS2X_9400_OFF");
+        if (off9400 && *off9400 == '1')
+            log("port 9400 off: libmc2 still talks to the emulated IOP's card modules");
+        else
+        {
+            const Fn more[] = {
+                {0x2F6110u, &mcSetMode9400},  {0x2F4A30u, &mcStat9400},        {0x2F6418u, &mcOpen9400},
+                {0x2F8048u, &mcInitRpc9400},  {0x2F7FF0u, &mcVersion9400},     {0x2F82E8u, &mcLinkAddr9400},
+                {0x2F8358u, &mcOpenSocket9400}, {0x2F8488u, &mcCloseSocket9400}, {0x2F8550u, &mcSocketState9400},
+                {0x2F8668u, &mcRawPages9400},
+            };
+            int more9400 = 0;
+            for (const Fn &f : more)
+                more9400 += runtime.replaceFunction(f.addr, f.fn) ? 1 : 0;
+            g_native9400 = more9400 == 10;
+            log("port 9400: " + std::to_string(more9400) + " of 10 more libmc2 functions native" +
+                (g_native9400 ? std::string("; the IOP card modules are not loaded") : std::string("; the IOP card modules still load")));
+        }
+    }
     log("the memory card's file system is replaced by save files (" + std::to_string(ok) + " of 10 functions; folder " +
         savesDir().string() + ", read at the first save menu); saves=card in sho_pc.ini goes back to the card");
 }
@@ -1010,6 +1220,9 @@ void ps2xSaveFilesInstall(PS2Runtime &runtime)
 // port 9000 (12-12: delete, name and copy a save from the save list). Only while the save files replace the
 // card (2400); the game's own card code is never asked, so its folders here are changed directly, as it would see them.
 bool ps2xSaveFilesOn9000() { return g_filesOn9000; }
+
+// port 9400: the save files answer every libmc2 call, so the memory card's IOP modules are not needed (RPC.cpp)
+bool ps2xSaveFilesNative9400() { return g_native9400; }
 
 std::string ps2xSaveFilesDir9000()
 {

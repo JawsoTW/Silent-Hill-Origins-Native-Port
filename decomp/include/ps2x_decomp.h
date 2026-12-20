@@ -162,7 +162,7 @@ namespace ps2x_decomp
         if ((addr & 0x7FFFC000u) == 0x70000000u)
             if (uint8_t *s = scratch5541())
                 return s + (addr & 0x3FFFu);
-        return rdram + (addr & 0x1FFFFFFu);
+        return rdram + ps2xRamOff9711(addr); // port 9711: the window
     }
     template <typename T>
     inline T ld(uint8_t *rdram, uint32_t addr)
@@ -195,14 +195,14 @@ namespace ps2x_decomp
         PS2Runtime *runtime;
         uint8_t ld8(uint32_t addr) const
         {
-            return PS2Runtime::isSpecialAddress(addr) ? runtime->Load8(rdram, ctx, addr) : rdram[addr & PS2_RAM_MASK];
+            return PS2Runtime::isSpecialAddress(addr) ? runtime->Load8(rdram, ctx, addr) : rdram[ps2xRamOff9711(addr)];
         }
         void st8(uint32_t addr, uint8_t v) const
         {
             if (PS2Runtime::isSpecialAddress(addr))
                 runtime->Store8(rdram, ctx, addr, v);
             else
-                rdram[addr & PS2_RAM_MASK] = v;
+                rdram[ps2xRamOff9711(addr)] = v;
         }
         // sho patch 0304: wider loads / stores, the same way (Load32 / Store32 ... for scratchpad and registers)
         template <typename T, typename Load>
@@ -211,7 +211,7 @@ namespace ps2x_decomp
             if (PS2Runtime::isSpecialAddress(addr))
                 return static_cast<T>((runtime->*load)(rdram, ctx, addr));
             T v;
-            std::memcpy(&v, rdram + (addr & PS2_RAM_MASK), sizeof v);
+            std::memcpy(&v, rdram + ps2xRamOff9711(addr), sizeof v);
             return v;
         }
         template <typename T, typename Store>
@@ -220,7 +220,7 @@ namespace ps2x_decomp
             if (PS2Runtime::isSpecialAddress(addr))
                 (runtime->*store)(rdram, ctx, addr, v);
             else
-                std::memcpy(rdram + (addr & PS2_RAM_MASK), &v, sizeof v);
+                std::memcpy(rdram + ps2xRamOff9711(addr), &v, sizeof v);
         }
         uint16_t ld16(uint32_t addr) const { return ldw<uint16_t>(addr, &PS2Runtime::Load16); }
         uint32_t ld32(uint32_t addr) const { return ldw<uint32_t>(addr, &PS2Runtime::Load32); }
@@ -270,10 +270,11 @@ namespace ps2x_decomp
         // 0x20000000, 0x30000000, 0x80000000 or 0xA0000000), else nullptr (then go byte by byte with ld8/st8)
         uint8_t *ram(uint32_t addr, uint32_t n) const
         {
-            const uint32_t window = addr & ~PS2_RAM_MASK, off = addr & PS2_RAM_MASK;
-            const bool mirror = window == 0x00000000u || window == 0x20000000u || window == 0x30000000u ||
-                                window == 0x80000000u || window == 0xA0000000u;
-            return mirror && n <= PS2_RAM_SIZE - off ? rdram + off : nullptr;
+            const uint32_t seg = addr & 0xF0000000u, off = ps2xRamOff9711(addr); // port 9711: the window
+            const bool mirror = (seg == 0x00000000u || seg == 0x20000000u || seg == 0x30000000u || seg == 0x80000000u ||
+                                 seg == 0xA0000000u) &&
+                                (addr & 0x0FFFFFFFu) < g_ps2xRamBytes9711;
+            return mirror && n <= g_ps2xRamBytes9711 - off ? rdram + off : nullptr;
         }
     };
 

@@ -1,5 +1,6 @@
 // port 2700: the game's own letters for text the PC port draws (see ps2x_game_font.h)
 #include "ps2x_game_font.h"
+#include "runtime/ps2_memory_constants.h" // port 9713: ps2xRamOff9711 / g_ps2xRamBytes9711
 
 #include <algorithm>
 #include <chrono>
@@ -60,7 +61,7 @@ namespace ps2xfont
                 at = bitmaps + off;
                 return true;
             }
-            const uint32_t a = off & 0x1FFFFFFu;
+            const uint32_t a = ps2xRamOff9711(off);
             if (off >= 0x100000u && a >= 0x1000u && static_cast<uint64_t>(a) + packed <= ramSize)
             {
                 at = a;
@@ -327,10 +328,10 @@ namespace ps2xfont
 
     void NoteFont(const uint8_t *ram, uint32_t ramSize, uint32_t font)
     {
-        font &= 0x1FFFFFFu;
+        font = ps2xRamOff9711(font);
         if (!ram || font < 0x1000u || static_cast<uint64_t>(font) + 0x5Cu > ramSize)
             return;
-        const uint32_t header = rd32(ram + font + 0x54u) & 0x1FFFFFFu, entries = rd32(ram + font + 0x58u) & 0x1FFFFFFu;
+        const uint32_t header = ps2xRamOff9711(rd32(ram + font + 0x54u)), entries = ps2xRamOff9711(rd32(ram + font + 0x58u));
         std::lock_guard<std::mutex> lock(g_mutex);
         if (g_ready || g_hintHeader != 0u) // (the first font drawn is FontEUR in every language but Japanese)
             return;
@@ -340,6 +341,33 @@ namespace ps2xfont
             g_hintEntries = entries;
             g_missed = false; // (look again at once)
         }
+    }
+
+    // port 10000: another font: everything read from the old one let go, the new one's letters found from its object
+    namespace
+    {
+        uint32_t g_switches10000 = 0;
+    }
+    void Forget10000(const uint8_t *ram, uint32_t ramSize, uint32_t font)
+    {
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            g_ready = false;
+            g_letters.clear();
+            g_kern.clear();
+            g_hintHeader = 0u;
+            g_hintEntries = 0u;
+            g_missed = false;
+            g_missLogs = 0;
+            ++g_switches10000;
+        }
+        NoteFont(ram, ramSize, font); // (where its letters are, for LoadFromRam to look first)
+        std::fprintf(stderr, "[font] port 10000: the game draws with another font (0x%X): its letters read again\n", font);
+    }
+    uint32_t Switches10000()
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        return g_switches10000;
     }
 
     bool Ready()
@@ -523,8 +551,8 @@ namespace ps2xfont
                   int &lineHeight)
     {
         out.clear();
-        header &= 0x1FFFFFFu;
-        entries &= 0x1FFFFFFu;
+        header = ps2xRamOff9711(header);
+        entries = ps2xRamOff9711(entries);
         if (!ram || header < 0x1000u || static_cast<uint64_t>(header) + 16u > ramSize)
             return false;
         Section s;

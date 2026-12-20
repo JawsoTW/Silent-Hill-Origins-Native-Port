@@ -11,7 +11,7 @@ namespace
         out.reserve(maxBytes);
         for (size_t i = 0; i < maxBytes; ++i)
         {
-            const char ch = static_cast<char>(rdram[(guestAddr + static_cast<uint32_t>(i)) & PS2_RAM_MASK]);
+            const char ch = static_cast<char>(rdram[ps2xRamOff9711(guestAddr + static_cast<uint32_t>(i))]);
             if (ch == '\0')
             {
                 break;
@@ -39,7 +39,7 @@ namespace
         uint64_t hash = kOffset;
         for (size_t i = 0; i < byteCount; ++i)
         {
-            const uint8_t b = rdram[(guestAddr + static_cast<uint32_t>(i)) & PS2_RAM_MASK];
+            const uint8_t b = rdram[ps2xRamOff9711(guestAddr + static_cast<uint32_t>(i))];
             hash ^= static_cast<uint64_t>(b);
             hash *= kPrime;
         }
@@ -356,8 +356,8 @@ namespace
             }
             else
             {
-                const uint32_t physAddr = runtime ? runtime->memory().translateAddress(ph.vaddr) : (ph.vaddr & PS2_RAM_MASK);
-                if (static_cast<uint64_t>(physAddr) + memSize64 > PS2_RAM_SIZE)
+                const uint32_t physAddr = runtime ? runtime->memory().translateAddress(ph.vaddr) : (ps2xRamOff9711(ph.vaddr));
+                if (static_cast<uint64_t>(physAddr) + memSize64 > g_ps2xRamBytes9711)
                 {
                     errorOut = "ELF RDRAM segment out of range";
                     return false;

@@ -1,10 +1,13 @@
 #include "ps2x_mem_5900.h" // sho port 5900
+#include "native/ps2x_mem_9700.h" // port 9700: the PS2 memories zeroed from the system
 #include "runtime/ps2_memory.h"
 #include "runtime/ps2_address.h"
 #include "runtime/gs/gs_frontend.h"
 #include "ps2_log.h"
 #include "ps2_runtime.h"
 #include <cstdio>
+#include <chrono>  // port 9610
+#include <cstdlib> // port 9610
 #include <array>
 #include <atomic>
 #include <cstring>
@@ -25,6 +28,61 @@ void ps2xGfxSync(int reason);
 extern thread_local uint32_t t_ps2xSyncAddr; // sho patch 0110
 void ps2xGsPost(std::function<void()> job, size_t bytes); // GS thread (sho patch 0027): GS register writes in order with drawing
 void ps2xUi2DDisplayFlip(int circuit, uint32_t fbp, uint64_t flipNo); // sho patch 0225: librw's 2D recorder told of the flip, in the GS's order (0295: with its number)
+
+// port 9610 (12-17, native graphics list step 5: the game's frame turn native). The game's GS list runner
+// RunGsCommandList 0x22D460 starts a VIF1 / GIF transfer, counts it "in flight" and returns; the DMA-end interrupt then
+// runs the same function again (mode 1 / 2) to count it off and start the next one. Here every transfer is already
+// finished inside the CHCR write, so with the GS front end off (5527/9605) that round trip through the emulated
+// interrupt is only waiting. Now, while the runner starts a transfer, a transfer that ends right there is marked: the
+// runner doesn't count it in flight and goes straight on to the next command, and the DMA-end interrupt for it skips
+// the runner (other handlers of that channel still get it). The list's own pauses (0x40 / 0x41, till the vblank) and
+// callbacks (0x4F) are unchanged, so the frame pacing stays the game's. A transfer that does NOT end in the write is
+// counted and handled as before. Plain C. PS2X_9610_OFF=1: as before.
+bool ps2xGsFrontOff5527(); // ps2_runtime.cpp
+thread_local uint32_t t_ps2xKick9610 = 0u; // 1 while the runner's CHCR write is under way
+thread_local uint32_t t_ps2xDone9610 = 0u; // bit per DMA cause (1 VIF1, 2 GIF) that ended inside that write
+static uint64_t s_native9610 = 0u, s_counted9610 = 0u;
+static int on9610(void)
+{
+    static int s_on = -1;
+    if (s_on < 0)
+    {
+        const char *e = std::getenv("PS2X_9610_OFF");
+        s_on = (e && e[0] == '1') ? 0 : 1;
+        std::fprintf(stderr, "[gs] port 9610: GS transfers finish in the game's own list turn when the GS front end is off (PS2X_9610_OFF=1: off)%s\n",
+                     s_on ? "" : " - OFF");
+    }
+    return s_on && ps2xGsFrontOff5527();
+}
+void ps2xKickBegin9610(void)
+{
+    t_ps2xDone9610 = 0u;
+    t_ps2xKick9610 = on9610() ? 1u : 0u;
+}
+uint32_t ps2xKickEnd9610(uint32_t causes) // causes = the bits the runner started; returns the ones that ended
+{
+    const uint32_t done = t_ps2xKick9610 ? (t_ps2xDone9610 & causes) : 0u;
+    t_ps2xKick9610 = 0u;
+    t_ps2xDone9610 = 0u;
+    for (uint32_t c = 1u; c <= 2u; ++c)
+        if (causes & (1u << c))
+        {
+            if (done & (1u << c))
+                ++s_native9610;
+            else
+                ++s_counted9610;
+        }
+    static auto s_from = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    if (now - s_from >= std::chrono::seconds(30))
+    {
+        std::fprintf(stderr, "[gs] port 9610: last 30 s: %llu GS transfers finished in the game's own turn, %llu left to the DMA-end handler\n",
+                     (unsigned long long)s_native9610, (unsigned long long)s_counted9610);
+        s_native9610 = s_counted9610 = 0u;
+        s_from = now;
+    }
+    return done;
+}
 
 namespace
 {
@@ -269,6 +327,14 @@ static inline uint32_t gs_vram_offset(uint32_t basePage, uint32_t x, uint32_t y,
     return basePage * 2048 + y * strideBytes + x * 4;
 }
 
+// port 9700: a PS2 memory block made by ps2xMemBlockAlloc9700 goes back to the system; one made with new[] (9700 off,
+// or the system said no) is deleted as before
+static void freeBlock9700(uint8_t *p)
+{
+    if (p && !ps2xMemBlockFree9700(p))
+        delete[] p;
+}
+
 PS2Memory::PS2Memory()
     : m_rdram(nullptr), m_scratchpad(nullptr), iop_ram(nullptr), m_seenGifCopy(false), m_gsVRAM(nullptr)
 {
@@ -279,7 +345,7 @@ PS2Memory::~PS2Memory()
 {
     if (m_rdram)
     {
-        delete[] m_rdram;
+        freeBlock9700(m_rdram); // port 9700
         m_rdram = nullptr;
     }
 
@@ -292,7 +358,7 @@ PS2Memory::~PS2Memory()
 
     if (m_gsVRAM)
     {
-        delete[] m_gsVRAM;
+        freeBlock9700(m_gsVRAM); // port 9700
         m_gsVRAM = nullptr;
     }
 
@@ -319,7 +385,7 @@ PS2Memory::~PS2Memory()
 
     if (iop_ram)
     {
-        delete[] iop_ram;
+        freeBlock9700(iop_ram); // port 9700
         iop_ram = nullptr;
     }
 }
@@ -328,10 +394,10 @@ bool PS2Memory::initialize(size_t ramSize)
 {
     auto cleanup = [this]()
     {
-        delete[] m_rdram;
+        freeBlock9700(m_rdram); // port 9700
         delete[] m_scratchpad;
-        delete[] iop_ram;
-        delete[] m_gsVRAM;
+        freeBlock9700(iop_ram); // port 9700
+        freeBlock9700(m_gsVRAM); // port 9700
         delete[] m_vu0Code;
         delete[] m_vu0Data;
         delete[] m_vu1Code;
@@ -368,8 +434,13 @@ bool PS2Memory::initialize(size_t ramSize)
     try
     {
         // Allocate main RAM
-        m_rdram = new uint8_t[ramSize];
-        std::memset(m_rdram, 0, ramSize);
+        // port 9700: zeroed straight from the system (RAM used only where the game writes); new[] + memset when off
+        m_rdram = static_cast<uint8_t *>(ps2xMemBlockAlloc9700(ramSize, "main RAM"));
+        if (!m_rdram)
+        {
+            m_rdram = new uint8_t[ramSize];
+            std::memset(m_rdram, 0, ramSize);
+        }
 
         // Allocate scratchpad
         m_scratchpad = new uint8_t[PS2_SCRATCHPAD_SIZE];
@@ -380,10 +451,14 @@ bool PS2Memory::initialize(size_t ramSize)
         m_tlbEntries.assign(48, TLBEntry{0, 0, 0, false});
 
         // Allocate IOP RAM
-        iop_ram = new uint8_t[2 * 1024 * 1024]; // 2MB
+        iop_ram = static_cast<uint8_t *>(ps2xMemBlockAlloc9700(2 * 1024 * 1024, "IOP RAM")); // port 9700
+        if (!iop_ram)
+        {
+            iop_ram = new uint8_t[2 * 1024 * 1024]; // 2MB
 
-        // Initialize IOP RAM with zeros
-        std::memset(iop_ram, 0, 2 * 1024 * 1024);
+            // Initialize IOP RAM with zeros
+            std::memset(iop_ram, 0, 2 * 1024 * 1024);
+        }
 
         // Initialize I/O registers
         m_ioRegisters.clear();
@@ -399,8 +474,12 @@ bool PS2Memory::initialize(size_t ramSize)
         gs_regs.display2 = gs_regs.display1;
 
         // Allocate GS VRAM (4MB)
-        m_gsVRAM = new uint8_t[PS2_GS_VRAM_SIZE];
-        std::memset(m_gsVRAM, 0, PS2_GS_VRAM_SIZE);
+        m_gsVRAM = static_cast<uint8_t *>(ps2xMemBlockAlloc9700(PS2_GS_VRAM_SIZE, "GS memory")); // port 9700
+        if (!m_gsVRAM)
+        {
+            m_gsVRAM = new uint8_t[PS2_GS_VRAM_SIZE];
+            std::memset(m_gsVRAM, 0, PS2_GS_VRAM_SIZE);
+        }
 
         m_vu0Code = new uint8_t[PS2_VU0_CODE_SIZE];
         m_vu0Data = new uint8_t[PS2_VU0_DATA_SIZE];
@@ -677,7 +756,7 @@ uint32_t PS2Memory::translateAddress(uint32_t virtualAddress)
     // This includes the accelerated window rooted at 0x30100000.
     if (Ps2IsUncachedRamMirrorAddress(virtualAddress))
     {
-        return virtualAddress & PS2_RAM_MASK;
+        return ps2xRamOff9711(virtualAddress);
     }
 
     // KSEG0/KSEG1 direct-mapped window.
@@ -778,7 +857,7 @@ uint8_t PS2Memory::read8(uint32_t address)
     {
         return m_scratchpad[physAddr];
     }
-    if (physAddr < PS2_RAM_SIZE)
+    if (physAddr < g_ps2xRamBytes9711)
     {
         return m_rdram[physAddr];
     }
@@ -814,9 +893,9 @@ uint16_t PS2Memory::read16(uint32_t address)
     {
         return loadScalar<uint16_t>(m_scratchpad, physAddr, PS2_SCRATCHPAD_SIZE, "read16 scratchpad", address);
     }
-    if (physAddr < PS2_RAM_SIZE)
+    if (physAddr < g_ps2xRamBytes9711)
     {
-        return loadScalar<uint16_t>(m_rdram, physAddr, PS2_RAM_SIZE, "read16 rdram", address);
+        return loadScalar<uint16_t>(m_rdram, physAddr, g_ps2xRamBytes9711, "read16 rdram", address);
     }
     uint32_t vuOffset = 0;
     uint32_t vuLimit = 0;
@@ -867,9 +946,9 @@ uint32_t PS2Memory::read32(uint32_t address)
     {
         return loadScalar<uint32_t>(m_scratchpad, physAddr, PS2_SCRATCHPAD_SIZE, "read32 scratchpad", address);
     }
-    if (physAddr < PS2_RAM_SIZE)
+    if (physAddr < g_ps2xRamBytes9711)
     {
-        return loadScalar<uint32_t>(m_rdram, physAddr, PS2_RAM_SIZE, "read32 rdram", address);
+        return loadScalar<uint32_t>(m_rdram, physAddr, g_ps2xRamBytes9711, "read32 rdram", address);
     }
     uint32_t vuOffset = 0;
     uint32_t vuLimit = 0;
@@ -912,9 +991,9 @@ uint64_t PS2Memory::read64(uint32_t address)
     {
         return loadScalar<uint64_t>(m_scratchpad, physAddr, PS2_SCRATCHPAD_SIZE, "read64 scratchpad", address);
     }
-    if (physAddr < PS2_RAM_SIZE)
+    if (physAddr < g_ps2xRamBytes9711)
     {
-        return loadScalar<uint64_t>(m_rdram, physAddr, PS2_RAM_SIZE, "read64 rdram", address);
+        return loadScalar<uint64_t>(m_rdram, physAddr, g_ps2xRamBytes9711, "read64 rdram", address);
     }
     uint32_t vuOffset = 0;
     uint32_t vuLimit = 0;
@@ -949,9 +1028,9 @@ __m128i PS2Memory::read128(uint32_t address)
         inRange(physAddr, sizeof(__m128i), PS2_SCRATCHPAD_SIZE, "read128 scratchpad", address);
         return _mm_loadu_si128(reinterpret_cast<__m128i *>(&m_scratchpad[physAddr]));
     }
-    if (physAddr < PS2_RAM_SIZE)
+    if (physAddr < g_ps2xRamBytes9711)
     {
-        inRange(physAddr, sizeof(__m128i), PS2_RAM_SIZE, "read128 rdram", address);
+        inRange(physAddr, sizeof(__m128i), g_ps2xRamBytes9711, "read128 rdram", address);
         return _mm_loadu_si128(reinterpret_cast<__m128i *>(&m_rdram[physAddr]));
     }
     uint32_t vuOffset = 0;
@@ -976,7 +1055,7 @@ void PS2Memory::write8(uint32_t address, uint8_t value)
     {
         m_scratchpad[physAddr] = value;
     }
-    else if (physAddr < PS2_RAM_SIZE)
+    else if (physAddr < g_ps2xRamBytes9711)
     {
         m_rdram[physAddr] = value;
     }
@@ -1020,9 +1099,9 @@ void PS2Memory::write16(uint32_t address, uint16_t value)
     {
         storeScalar<uint16_t>(m_scratchpad, physAddr, PS2_SCRATCHPAD_SIZE, value, "write16 scratchpad", address);
     }
-    else if (physAddr < PS2_RAM_SIZE)
+    else if (physAddr < g_ps2xRamBytes9711)
     {
-        storeScalar<uint16_t>(m_rdram, physAddr, PS2_RAM_SIZE, value, "write16 rdram", address);
+        storeScalar<uint16_t>(m_rdram, physAddr, g_ps2xRamBytes9711, value, "write16 rdram", address);
     }
     else
     {
@@ -1088,12 +1167,12 @@ void PS2Memory::write32(uint32_t address, uint32_t value)
     {
         storeScalar<uint32_t>(m_scratchpad, physAddr, PS2_SCRATCHPAD_SIZE, value, "write32 scratchpad", address);
     }
-    else if (physAddr < PS2_RAM_SIZE)
+    else if (physAddr < g_ps2xRamBytes9711)
     {
         // Check if this might be code modification
         markModified(address, 4);
 
-        storeScalar<uint32_t>(m_rdram, physAddr, PS2_RAM_SIZE, value, "write32 rdram", address);
+        storeScalar<uint32_t>(m_rdram, physAddr, g_ps2xRamBytes9711, value, "write32 rdram", address);
     }
     else
     {
@@ -1151,10 +1230,10 @@ void PS2Memory::write64(uint32_t address, uint64_t value)
     {
         storeScalar<uint64_t>(m_scratchpad, physAddr, PS2_SCRATCHPAD_SIZE, value, "write64 scratchpad", address);
     }
-    else if (physAddr < PS2_RAM_SIZE)
+    else if (physAddr < g_ps2xRamBytes9711)
     {
         markModified(address, 8);
-        storeScalar<uint64_t>(m_rdram, physAddr, PS2_RAM_SIZE, value, "write64 rdram", address);
+        storeScalar<uint64_t>(m_rdram, physAddr, g_ps2xRamBytes9711, value, "write64 rdram", address);
     }
     else
     {
@@ -1212,10 +1291,10 @@ void PS2Memory::write128(uint32_t address, __m128i value)
         inRange(physAddr, sizeof(__m128i), PS2_SCRATCHPAD_SIZE, "write128 scratchpad", address);
         _mm_storeu_si128(reinterpret_cast<__m128i *>(&m_scratchpad[physAddr]), value);
     }
-    else if (physAddr < PS2_RAM_SIZE)
+    else if (physAddr < g_ps2xRamBytes9711)
     {
         markModified(address, 16);
-        inRange(physAddr, sizeof(__m128i), PS2_RAM_SIZE, "write128 rdram", address);
+        inRange(physAddr, sizeof(__m128i), g_ps2xRamBytes9711, "write128 rdram", address);
         _mm_storeu_si128(reinterpret_cast<__m128i *>(&m_rdram[physAddr]), value);
     }
     else
@@ -1493,7 +1572,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                         else
                         {
                             base2 = m_rdram;
-                            maxSz2 = PS2_RAM_SIZE;
+                            maxSz2 = g_ps2xRamBytes9711;
                         }
 
                         while (bytes > 0)
@@ -1518,7 +1597,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                         tagPhys = translateAddress(localTagAddr);
 
                         const uint8_t *localBase = tagScratch ? m_scratchpad : m_rdram;
-                        const uint32_t localMax = tagScratch ? PS2_SCRATCHPAD_SIZE : PS2_RAM_SIZE;
+                        const uint32_t localMax = tagScratch ? PS2_SCRATCHPAD_SIZE : g_ps2xRamBytes9711;
                         if (tagPhys + 16u > localMax)
                             return;
 
@@ -1557,7 +1636,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                         else
                         {
                             tagBase = m_rdram;
-                            tagMax = PS2_RAM_SIZE;
+                            tagMax = g_ps2xRamBytes9711;
                         }
                         if (physTag + 16 > tagMax)
                             break;
@@ -1739,7 +1818,7 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
         return false;
     }
 
-    if (mainOffset > PS2_RAM_SIZE || byteCount > PS2_RAM_SIZE - mainOffset)
+    if (mainOffset > g_ps2xRamBytes9711 || byteCount > g_ps2xRamBytes9711 - mainOffset)
         return false;
 
     const bool fromScratchpad = channelBase == kSprFromChannel;
@@ -1836,7 +1915,7 @@ void PS2Memory::processPendingTransfers()
                 return 0u;
             }
             const uint8_t *base = p.fromScratchpad ? m_scratchpad : m_rdram;
-            const uint32_t limit = p.fromScratchpad ? PS2_SCRATCHPAD_SIZE : PS2_RAM_SIZE;
+            const uint32_t limit = p.fromScratchpad ? PS2_SCRATCHPAD_SIZE : g_ps2xRamBytes9711;
             p.chainData.reserve(bytesLeft);
             while (bytesLeft >= 16u)
             {
@@ -1927,11 +2006,11 @@ void PS2Memory::processPendingTransfers()
                 uint32_t bytesLeft = sizeBytes;
                 while (bytesLeft >= 16)
                 {
-                    if (srcPhys >= PS2_RAM_SIZE)
+                    if (srcPhys >= g_ps2xRamBytes9711)
                         srcPhys = 0;
                     uint32_t chunk = bytesLeft;
-                    if (srcPhys + chunk > PS2_RAM_SIZE)
-                        chunk = PS2_RAM_SIZE - srcPhys;
+                    if (srcPhys + chunk > g_ps2xRamBytes9711)
+                        chunk = g_ps2xRamBytes9711 - srcPhys;
                     if (chunk == 0)
                         break;
                     m_seenGifCopy = true;
@@ -1987,11 +2066,11 @@ void PS2Memory::processPendingTransfers()
                 uint32_t bytesLeft = sizeBytes;
                 while (bytesLeft > 0)
                 {
-                    if (srcPhys >= PS2_RAM_SIZE)
+                    if (srcPhys >= g_ps2xRamBytes9711)
                         srcPhys = 0;
                     uint32_t chunk = bytesLeft;
-                    if (srcPhys + chunk > PS2_RAM_SIZE)
-                        chunk = PS2_RAM_SIZE - srcPhys;
+                    if (srcPhys + chunk > g_ps2xRamBytes9711)
+                        chunk = g_ps2xRamBytes9711 - srcPhys;
                     if (chunk == 0)
                         break;
                     processVIF0Data(srcPhys, chunk);
@@ -2045,11 +2124,11 @@ void PS2Memory::processPendingTransfers()
                 uint32_t bytesLeft = sizeBytes;
                 while (bytesLeft > 0)
                 {
-                    if (srcPhys >= PS2_RAM_SIZE)
+                    if (srcPhys >= g_ps2xRamBytes9711)
                         srcPhys = 0;
                     uint32_t chunk = bytesLeft;
-                    if (srcPhys + chunk > PS2_RAM_SIZE)
-                        chunk = PS2_RAM_SIZE - srcPhys;
+                    if (srcPhys + chunk > g_ps2xRamBytes9711)
+                        chunk = g_ps2xRamBytes9711 - srcPhys;
                     if (chunk == 0)
                         break;
                     processVIF1Data(srcPhys, chunk);
@@ -2109,6 +2188,11 @@ void PS2Memory::processPendingTransfers()
 
 void PS2Memory::queueCompletedDmacCause(uint32_t cause)
 {
+    if (t_ps2xKick9610 && (cause == 1u || cause == 2u)) // port 9610: ended inside the GS list runner's own write
+    {
+        t_ps2xDone9610 |= 1u << cause;
+        cause |= 0x100u; // (drainCompletedDmacHandlers: skip the runner for this one)
+    }
     std::lock_guard<std::mutex> lock(m_completedDmacMutex);
     m_completedDmacCauses.push_back(cause);
 }
@@ -2251,11 +2335,11 @@ void PS2Memory::processGIFPacket(uint32_t srcPhysAddr, uint32_t qwCount)
     uint32_t bytesLeft = sizeBytes;
     while (bytesLeft >= 16)
     {
-        if (srcPhysAddr >= PS2_RAM_SIZE)
+        if (srcPhysAddr >= g_ps2xRamBytes9711)
             srcPhysAddr = 0;
         uint32_t chunk = bytesLeft;
-        if (srcPhysAddr + chunk > PS2_RAM_SIZE)
-            chunk = PS2_RAM_SIZE - srcPhysAddr;
+        if (srcPhysAddr + chunk > g_ps2xRamBytes9711)
+            chunk = g_ps2xRamBytes9711 - srcPhysAddr;
         if (chunk == 0)
             break;
 
@@ -2304,7 +2388,7 @@ bool PS2Memory::tryProcessNativeGifImageUploadChain(GS &gs, uint32_t tadr, uint3
             const bool scratch = isScratchpad(guestAddr);
             const uint32_t phys = translateAddress(guestAddr);
             const uint8_t *base = scratch ? m_scratchpad : m_rdram;
-            const uint32_t limit = scratch ? PS2_SCRATCHPAD_SIZE : PS2_RAM_SIZE;
+            const uint32_t limit = scratch ? PS2_SCRATCHPAD_SIZE : g_ps2xRamBytes9711;
             if (!base || phys > limit || bytes > limit - phys)
                 return false;
             out = base + phys;
@@ -2498,7 +2582,7 @@ bool PS2Memory::tryProcessNativeGifPackedChain(GS &gs, uint32_t tadr, uint32_t c
             const bool scratch = isScratchpad(guestAddr);
             const uint32_t phys = translateAddress(guestAddr);
             const uint8_t *base = scratch ? m_scratchpad : m_rdram;
-            const uint32_t limit = scratch ? PS2_SCRATCHPAD_SIZE : PS2_RAM_SIZE;
+            const uint32_t limit = scratch ? PS2_SCRATCHPAD_SIZE : g_ps2xRamBytes9711;
             if (!base || phys > limit || bytes > limit - phys)
                 return false;
             out = base + phys;
@@ -2721,6 +2805,8 @@ void PS2Memory::registerCodeRegion(uint32_t start, uint32_t end)
     region.modified.resize(sizeInWords, false);
 
     m_codeRegions.push_back(region);
+    if (m_rdram && end <= PS2_RAM_SIZE) // port 9701: for the code page check (PS2X_9701_GUARD=1 only)
+        ps2xMemCodeRegion9701(m_rdram + start, end - start);
     RUNTIME_LOG("Registered code region: " << std::hex << start << " - " << end << std::dec);
 }
 

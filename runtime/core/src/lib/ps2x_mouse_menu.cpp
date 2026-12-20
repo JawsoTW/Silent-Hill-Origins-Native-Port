@@ -16,6 +16,7 @@
 // ready weapon) are left out, so a click is only ever a menu click. The PC SETTINGS screen does its own (in
 // ps2_runtime.cpp, port 4201), with the same presses.
 #include "gfx/ps2x_gfx.h" // port 6610: all drawing goes through the drawing layer
+#include "runtime/ps2_memory_constants.h" // port 9713: ps2xRamOff9711 / g_ps2xRamBytes9711
 #include "platform/ps2x_app.h" // port 6610: window, input, clock and sound device (raylib is behind these two now)
 namespace gfx = ps2x::gfx;
 namespace app = ps2x::app;
@@ -73,13 +74,13 @@ namespace
     struct Guest
     {
         const uint8_t *ram;
-        bool ok(uint32_t a, uint32_t n) const { return ram && (a & 0x1FFFFFFFu) + n <= 0x2000000u && a >= 0x1000u; }
+        bool ok(uint32_t a, uint32_t n) const { return ram && (a & 0x1FFFFFFFu) + n <= g_ps2xRamBytes9711 && a >= 0x1000u; }
         uint32_t u32(uint32_t a) const
         {
             if (!ok(a, 4) || (a & 3u))
                 return 0;
             uint32_t v;
-            std::memcpy(&v, ram + (a & 0x1FFFFFFu), 4);
+            std::memcpy(&v, ram + (ps2xRamOff9711(a)), 4);
             return v;
         }
         float f32(uint32_t a) const
@@ -94,7 +95,7 @@ namespace
             std::string s;
             for (uint32_t i = 0; i < 96 && ok(a + i, 1); ++i)
             {
-                const char c = static_cast<char>(ram[(a + i) & 0x1FFFFFFu]);
+                const char c = static_cast<char>(ram[ps2xRamOff9711(a + i)]);
                 if (!c)
                     break;
                 s += static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
@@ -440,7 +441,7 @@ namespace
         const uint32_t ev = alloc12(user);
         if (!ev || !g.ok(ev, 12) || (ev & 3u))
             return false;
-        auto put32 = [&](uint32_t a, uint32_t v) { std::memcpy(rdram + (a & 0x1FFFFFFu), &v, 4); };
+        auto put32 = [&](uint32_t a, uint32_t v) { std::memcpy(rdram + (ps2xRamOff9711(a)), &v, 4); };
         uint32_t vbits;
         std::memcpy(&vbits, &k.value, 4);
         put32(ev, k.key);
@@ -476,7 +477,7 @@ void ps2xMenuDirectOnFeed(uint8_t *rdram, uint32_t (*alloc12)(void *), void *use
     auto put32 = [&](uint32_t a, uint32_t v)
     {
         if (g.ok(a, 4) && !(a & 3u))
-            std::memcpy(rdram + (a & 0x1FFFFFFu), &v, 4);
+            std::memcpy(rdram + (ps2xRamOff9711(a)), &v, 4);
     };
     struct Patch
     {
@@ -1534,8 +1535,8 @@ void ps2xWindowsOnUpdate8606(uint8_t *rdram)
     if (g.u32(w + 0xC0u) != static_cast<uint32_t>(row))
     {
         const uint32_t r = static_cast<uint32_t>(row), zero = 0;
-        std::memcpy(rdram + ((w + 0xC0u) & 0x1FFFFFFu), &r, 4);
-        std::memcpy(rdram + ((w + 0xCu) & 0x1FFFFFFu), &zero, 4);
+        std::memcpy(rdram + (ps2xRamOff9711(w + 0xC0u)), &r, 4);
+        std::memcpy(rdram + (ps2xRamOff9711(w + 0xCu)), &zero, 4);
     }
     if (g_winClick8606.exchange(false, std::memory_order_relaxed))
     {
@@ -2066,7 +2067,7 @@ void ps2xMouseMenuFrame(const uint8_t *rdram, float fx, float fy, float fw, floa
             if (it.addr == s_patch.elem)
                 still = true;
         if (still && g.u32(s_patch.at) == s_patch.now)
-            std::memcpy(const_cast<uint8_t *>(rdram) + (s_patch.at & 0x1FFFFFFu), &s_patch.was, 4);
+            std::memcpy(const_cast<uint8_t *>(rdram) + (ps2xRamOff9711(s_patch.at)), &s_patch.was, 4);
         s_patch = LinkPatch{};
     }
     const bool settled = !busy() && nowMs() >= s_settleUntil && s_patch.at == 0 && s_pressedMs == 0;
@@ -2102,7 +2103,7 @@ void ps2xMouseMenuFrame(const uint8_t *rdram, float fx, float fy, float fw, floa
                     s_patch.now = g.u32(items[to].addr + 0x48u);
                     s_patch.elem = items[focusAt].addr;
                     s_patch.ms = nowMs();
-                    std::memcpy(const_cast<uint8_t *>(rdram) + (at & 0x1FFFFFFu), &s_patch.now, 4);
+                    std::memcpy(const_cast<uint8_t *>(rdram) + (ps2xRamOff9711(at)), &s_patch.now, 4);
                     press(below ? kDown : kUp, "jump", want.c_str());
                     s_pressedMs = nowMs();
                     s_pressedFrom = focus;

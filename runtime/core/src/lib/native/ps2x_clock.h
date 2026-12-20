@@ -19,6 +19,9 @@ namespace ps2x::clock
     // (port 4842), so it can be set any time
     void setHostSource(HostNsFn fn);
     uint64_t hostNs();
+    // port 8153: the platform's time without 8153's pauses (the window marks its drawing with it); hostNs() is this
+    // with the time a stuck window took out (ps2x_stall_8153.h)
+    uint64_t rawHostNs();
 
     // PS2X_4840_OFF=1: the EE timers count emulated CPU cycles as before
     bool drivesTimers();

@@ -484,6 +484,7 @@ add_library(ps2_runtime STATIC
     src/lib/ps2_iso.cpp
     src/lib/ps2_pak_v2.cpp
     src/lib/ps2_runtime.cpp
+    src/lib/native/ps2x_lightpic_9990.c # port 9990: the torch light picture's depth first (plain C)
     src/lib/ps2x_crash.cpp
     src/lib/ps2x_names.cpp
     src/lib/ps2x_game_font.cpp
@@ -526,11 +527,28 @@ add_library(ps2_runtime STATIC
     src/lib/vu/ps2_vu1_blocks_15.cpp
     src/lib/vu/ps2_vu1_upper.cpp
     src/lib/vu/ps2_vu1_lower.cpp
-    src/lib/native/ps2x_clock.cpp # sho patch 4840: the game's own clock
+    src/lib/native/ps2x_mem_9700.c # port 9700: the PS2 memories zeroed from the system (+ 9701 code page check)
+    src/lib/native/ps2x_clock.cpp src/lib/native/ps2x_stall_8153.c # sho patch 4840: the game's own clock
+    src/lib/native/ps2x_split_8900.c # sho patch 8900: window frame split (log only)
+    src/lib/native/ps2x_snd_9500.c src/lib/ps2x_snd_glue_9500.cpp # port 9500: native sound (RWA / LIBSD / SDRDRV)
+    src/lib/native/ps2x_disc_9850.c # port 9850: disc reading fully native (RTFSSIOP / CDVDSTM not on the IOP)
+    src/lib/native/ps2x_draw_9600.c # port 9600: the game's 3D to the PC renderer only (PS2 pipe not run)
+    src/lib/native/ps2x_glstate_9602.c # port 9602: OpenGL state kept as it is set (not asked of the driver)
+    src/lib/native/ps2x_malloc_9715.c # port 9715: the game's malloc in plain C
+    src/lib/native/ps2x_calls_9900.c # port 9900: the game functions the PC watches (9901's fast lane)
+    src/lib/native/sho_libc_9903.c # port 9903: the game's C library and string helpers in plain C
+    src/lib/native/ps2x_jobs_9970.c # port 9970: worker threads with their own arenas (the job system)
+    src/lib/native/ps2x_cpu_9980.c # port 9980: CPU time by thread and by part (log + Tracy)
+    src/lib/native/ps2x_lang_10000.c # port 10000: LANGUAGE to and from Japanese while the game runs (plain C)
+    src/lib/native/ps2x_readback_10100.c # port 10100: pixel checks read back from the GPU without waiting (plain C)
+    src/lib/native/ps2x_rcalls_10500.c # port 10500: the universal drawing calls (no renderer's own functions above the renderers)
+    src/lib/native/ps2x_introfog_10300.c # port 10300: the intro road's fog sheets as the town's (plain C)
     src/lib/vu0native/vu0_native.cpp # sho patch 4839: the game's VU0 programs as C++
     src/lib/vu0native/vu0_programs_A.cpp
     src/lib/vu0native/vu0_programs_AR.cpp
     src/lib/vu0native/vu0_programs_B.cpp
+    src/lib/native/ps2x_seam_10801.c # port 10801: breakable pieces fitted into the level's hole (plain C)
+    src/lib/native/ps2x_weld_10808.c # port 10808: breakable floor welded as one piece (plain C)
     src/lib/games_database.cpp
 )
 if(PS2X_FFMPEG_VPX_STUBS) # sho patch 0113
@@ -869,9 +887,12 @@ if(PS2X_WINDOW_SDL3_ON) # port 6601: ps2x_gl_window.cpp on SDL3 (port 6613: the 
         target_link_libraries(ps2_runtime PRIVATE Vulkan::Headers)
         target_sources(ps2_runtime PRIVATE
             src/lib/gfx/ps2x_vk.cpp       # port 8501: the Vulkan device, window, frames, memory, pipeline cache
-            src/lib/gfx/ps2x_gfx_vk.cpp)  # port 8501: the drawing layer (ps2x_gfx.h) on Vulkan
+            src/lib/gfx/ps2x_gfx_vk.cpp   # port 8501: the drawing layer (ps2x_gfx.h) on Vulkan
+            src/lib/native/ps2x_render.c src/lib/native/ps2x_render_gl.c # port 8502: the shared renderer base (plain C)
+            src/lib/native/ps2x_render_glapi.c) # port 8503: librw's OpenGL answered on the base
     else()
-        target_sources(ps2_runtime PRIVATE src/lib/gfx/ps2x_gfx_vk_off.cpp) # port 8501: no Vulkan backend (never on)
+        target_sources(ps2_runtime PRIVATE src/lib/gfx/ps2x_gfx_vk_off.cpp # port 8501: no Vulkan backend (never on)
+            src/lib/native/ps2x_render.c src/lib/native/ps2x_render_gl.c src/lib/native/ps2x_render_glapi.c) # port 8502/8503
     endif()
     # port 6629: the Tracy profiler (a debug tool): PS2X_TRACY=ON (build_log.bat: set TRACY=1) builds its client into
     # the game, fetched once at a pinned release tag; it sends nothing until the Tracy viewer of the same version (0.13.1)
@@ -1004,6 +1025,9 @@ target_link_libraries(sho_game
     PRIVATE
     ps2_runtime
 )
+# port 8701: the arenas' file (port 8700) goes in the exe, not the runtime library: nothing calls it by name yet,
+# so from the library the linker left it out (no self-test, no "port 8700" in sho.exe)
+target_sources(sho_game PRIVATE src/lib/ps2x_arena_8700.cpp)
 
 # sho-decomp-clean base patch 0002: the project's hand-written (decompiled) game functions, one per file in
 # PS2X_DECOMP_DIR/src (the clean project's decomp/ folder), plus decomp/runtime/ps2x_decomp.cpp (installs them,
@@ -1508,12 +1532,16 @@ if(PS2X_BUILD_LAUNCHER AND TARGET ps2x_imgui AND TARGET ps2x_librw AND PS2X_LIBR
         src/lib/gfx/ps2x_gfx_ogl_core.cpp # port 6613: ps2x_isopick.cpp draws and reads keys through the two layers
         src/lib/gfx/ps2x_gfx_ogl.cpp
         src/lib/platform/ps2x_app_sdl3.cpp
+        src/lib/native/ps2x_split_8900.c # port 8900: ps2x_app_sdl3.cpp's frame split (log only)
+        src/lib/native/ps2x_glstate_9602.c # port 9602: ps2x_gfx_ogl_core.cpp wraps the state functions
         "${PS2X_LIBRW_GL3_DIR}/src/gl/glad/glad.c" # (librw's renamed OpenGL loader, alone)
         src/lib/platform/ps2x_gpu_list.cpp # port 6600: RENDERER and GPU lines
         src/lib/gfx/ps2x_gfx_vk_off.cpp # port 8501: the drawing layer's files ask gfxvk::on(); never on in the launcher
         src/launcher/sho_launcher_update.cpp # port 8801: the updater (GitHub's newest release, download, unzip, swap)
+        src/launcher/sho_update_check_10400.c # port 10400: the update check in a windowless copy of launcher.exe (plain C)
     )
     set_target_properties(sho_launcher PROPERTIES OUTPUT_NAME launcher)
+    target_compile_definitions(sho_launcher PRIVATE PS2X_LAUNCHER_9624=1) # port 9624: 9602's OpenGL wrappers stay off in the launcher
     # port 6629b: + core/include (ps2x_app_sdl3.cpp includes ps2x_profile.h since 6629; the game target already had it)
     target_include_directories(sho_launcher PRIVATE "${PS2X_LIBRW_GL3_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/include")
     target_link_libraries(sho_launcher PRIVATE ps2x_imgui imgui SDL3::SDL3-static ${CMAKE_DL_LIBS}) # port 6600: + dl (ps2x_gpu_list.cpp)
@@ -1621,7 +1649,8 @@ if(PS2X_SDL3 AND NOT PS2X_IS_VITA AND NOT PS2X_IS_ANDROID)
     FetchContent_MakeAvailable(ps2x_sdl3)
     add_library(ps2x_platform STATIC
         src/lib/platform/ps2x_platform_sdl3.cpp
-        src/lib/native/ps2x_clock.cpp)
+        src/lib/native/ps2x_clock.cpp src/lib/native/ps2x_stall_8153.c
+        src/lib/native/ps2x_split_8900.c)
     target_include_directories(ps2x_platform PUBLIC src/lib/platform src/lib)
     target_compile_features(ps2x_platform PUBLIC cxx_std_20)
     target_link_libraries(ps2x_platform PUBLIC SDL3::SDL3-static)

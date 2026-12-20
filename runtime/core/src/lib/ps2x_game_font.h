@@ -69,4 +69,10 @@ namespace ps2xfont
     // section there.
     bool GlyphsAt(const uint8_t *rdram, uint32_t ramSize, uint32_t header, uint32_t entries, std::vector<GlyphBits> &out,
                   int &lineHeight);
+
+    // port 10000 (LANGUAGE to and from Japanese while the game runs): the game draws with another font now (FontEUR
+    // <-> FontJAP, `font` = its object): the letters are let go and read again from that font (LoadFromRam)
+    void Forget10000(const uint8_t *rdram, uint32_t ramSize, uint32_t font);
+    // port 10000: how many times Forget10000 ran (HD FONTS lays its atlas on again after a change)
+    uint32_t Switches10000();
 } // namespace ps2xfont

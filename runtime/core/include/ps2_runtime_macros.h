@@ -700,23 +700,23 @@ inline __m128 ps2_vmul(__m128 a, __m128 b)
 
 static inline bool Ps2FastRangeIsContiguous(uint32_t offset, uint32_t bytes)
 {
-    return offset <= (PS2_RAM_SIZE - bytes);
+    return offset <= (g_ps2xRamBytes9711 - bytes); // port 9711
 }
 
 static inline uint8_t Ps2FastRead8(const uint8_t *rdram, uint32_t addr)
 {
-    return rdram[addr & PS2_RAM_MASK];
+    return rdram[ps2xRamOff9711(addr)];
 }
 
 static inline uint16_t Ps2FastRead16(const uint8_t *rdram, uint32_t addr)
 {
-    const uint32_t offset = addr & PS2_RAM_MASK;
+    const uint32_t offset = ps2xRamOff9711(addr); // port 9711
     if (!Ps2FastRangeIsContiguous(offset, sizeof(uint16_t)))
     {
         uint8_t wrapped[sizeof(uint16_t)];
         for (uint32_t i = 0; i < sizeof(uint16_t); ++i)
         {
-            wrapped[i] = rdram[(offset + i) & PS2_RAM_MASK];
+            wrapped[i] = rdram[ps2xRamOff9711(offset + i)];
         }
         uint16_t value;
         std::memcpy(&value, wrapped, sizeof(value));
@@ -730,13 +730,13 @@ static inline uint16_t Ps2FastRead16(const uint8_t *rdram, uint32_t addr)
 
 static inline uint32_t Ps2FastRead32(const uint8_t *rdram, uint32_t addr)
 {
-    const uint32_t offset = addr & PS2_RAM_MASK;
+    const uint32_t offset = ps2xRamOff9711(addr); // port 9711
     if (!Ps2FastRangeIsContiguous(offset, sizeof(uint32_t)))
     {
         uint8_t wrapped[sizeof(uint32_t)];
         for (uint32_t i = 0; i < sizeof(uint32_t); ++i)
         {
-            wrapped[i] = rdram[(offset + i) & PS2_RAM_MASK];
+            wrapped[i] = rdram[ps2xRamOff9711(offset + i)];
         }
         uint32_t value;
         std::memcpy(&value, wrapped, sizeof(value));
@@ -750,13 +750,13 @@ static inline uint32_t Ps2FastRead32(const uint8_t *rdram, uint32_t addr)
 
 static inline uint64_t Ps2FastRead64(const uint8_t *rdram, uint32_t addr)
 {
-    const uint32_t offset = addr & PS2_RAM_MASK;
+    const uint32_t offset = ps2xRamOff9711(addr); // port 9711
     if (!Ps2FastRangeIsContiguous(offset, sizeof(uint64_t)))
     {
         uint8_t wrapped[sizeof(uint64_t)];
         for (uint32_t i = 0; i < sizeof(uint64_t); ++i)
         {
-            wrapped[i] = rdram[(offset + i) & PS2_RAM_MASK];
+            wrapped[i] = rdram[ps2xRamOff9711(offset + i)];
         }
         uint64_t value;
         std::memcpy(&value, wrapped, sizeof(value));
@@ -770,13 +770,13 @@ static inline uint64_t Ps2FastRead64(const uint8_t *rdram, uint32_t addr)
 
 static inline __m128i Ps2FastRead128(const uint8_t *rdram, uint32_t addr)
 {
-    const uint32_t offset = addr & PS2_RAM_MASK;
+    const uint32_t offset = ps2xRamOff9711(addr); // port 9711
     if (!Ps2FastRangeIsContiguous(offset, sizeof(__m128i)))
     {
         alignas(16) uint8_t wrapped[sizeof(__m128i)];
         for (uint32_t i = 0; i < sizeof(__m128i); ++i)
         {
-            wrapped[i] = rdram[(offset + i) & PS2_RAM_MASK];
+            wrapped[i] = rdram[ps2xRamOff9711(offset + i)];
         }
         __m128i value;
         std::memcpy(&value, wrapped, sizeof(value));
@@ -790,19 +790,19 @@ static inline __m128i Ps2FastRead128(const uint8_t *rdram, uint32_t addr)
 
 static inline void Ps2FastWrite8(uint8_t *rdram, uint32_t addr, uint8_t value)
 {
-    rdram[addr & PS2_RAM_MASK] = value;
+    rdram[ps2xRamOff9711(addr)] = value;
 }
 
 static inline void Ps2FastWrite16(uint8_t *rdram, uint32_t addr, uint16_t value)
 {
-    const uint32_t offset = addr & PS2_RAM_MASK;
+    const uint32_t offset = ps2xRamOff9711(addr); // port 9711
     if (!Ps2FastRangeIsContiguous(offset, sizeof(uint16_t)))
     {
         uint8_t wrapped[sizeof(uint16_t)];
         std::memcpy(wrapped, &value, sizeof(value));
         for (uint32_t i = 0; i < sizeof(uint16_t); ++i)
         {
-            rdram[(offset + i) & PS2_RAM_MASK] = wrapped[i];
+            rdram[ps2xRamOff9711(offset + i)] = wrapped[i];
         }
         return;
     }
@@ -811,14 +811,14 @@ static inline void Ps2FastWrite16(uint8_t *rdram, uint32_t addr, uint16_t value)
 
 static inline void Ps2FastWrite32(uint8_t *rdram, uint32_t addr, uint32_t value)
 {
-    const uint32_t offset = addr & PS2_RAM_MASK;
+    const uint32_t offset = ps2xRamOff9711(addr); // port 9711
     if (!Ps2FastRangeIsContiguous(offset, sizeof(uint32_t)))
     {
         uint8_t wrapped[sizeof(uint32_t)];
         std::memcpy(wrapped, &value, sizeof(value));
         for (uint32_t i = 0; i < sizeof(uint32_t); ++i)
         {
-            rdram[(offset + i) & PS2_RAM_MASK] = wrapped[i];
+            rdram[ps2xRamOff9711(offset + i)] = wrapped[i];
         }
         return;
     }
@@ -827,14 +827,14 @@ static inline void Ps2FastWrite32(uint8_t *rdram, uint32_t addr, uint32_t value)
 
 static inline void Ps2FastWrite64(uint8_t *rdram, uint32_t addr, uint64_t value)
 {
-    const uint32_t offset = addr & PS2_RAM_MASK;
+    const uint32_t offset = ps2xRamOff9711(addr); // port 9711
     if (!Ps2FastRangeIsContiguous(offset, sizeof(uint64_t)))
     {
         uint8_t wrapped[sizeof(uint64_t)];
         std::memcpy(wrapped, &value, sizeof(value));
         for (uint32_t i = 0; i < sizeof(uint64_t); ++i)
         {
-            rdram[(offset + i) & PS2_RAM_MASK] = wrapped[i];
+            rdram[ps2xRamOff9711(offset + i)] = wrapped[i];
         }
         return;
     }
@@ -843,14 +843,14 @@ static inline void Ps2FastWrite64(uint8_t *rdram, uint32_t addr, uint64_t value)
 
 static inline void Ps2FastWrite128(uint8_t *rdram, uint32_t addr, __m128i value)
 {
-    const uint32_t offset = addr & PS2_RAM_MASK;
+    const uint32_t offset = ps2xRamOff9711(addr); // port 9711
     if (!Ps2FastRangeIsContiguous(offset, sizeof(__m128i)))
     {
         alignas(16) uint8_t wrapped[sizeof(__m128i)];
         std::memcpy(wrapped, &value, sizeof(value));
         for (uint32_t i = 0; i < sizeof(__m128i); ++i)
         {
-            rdram[(offset + i) & PS2_RAM_MASK] = wrapped[i];
+            rdram[ps2xRamOff9711(offset + i)] = wrapped[i];
         }
         return;
     }

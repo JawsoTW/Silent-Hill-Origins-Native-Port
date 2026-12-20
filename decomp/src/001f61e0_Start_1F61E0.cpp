@@ -52,6 +52,10 @@ PS2X_DECOMP(0x1F61E0, Start_1F61E0, ps2x_decomp::Calls)
     setReg(ctx, 3, 0x3Du);
     ctx->pc = 0x1F6370u;
     runtime->handleSyscall(rdram, ctx, 0u); // SetupHeap
+    // port 9713: SetupHeap put the heap in the memory window (guest 0x02000000 up): the heap end sbrk grows from
+    // (0x687544, newlib's, first set by the ELF to the BSS end) starts there. The game itself ignores the result.
+    if (reg(ctx, 2) >= 0x02000000u && reg(ctx, 2) < 0x10000000u)
+        g.st32(0x687544u, reg(ctx, 2));
     call(rdram, ctx, runtime, 0x327100u);
     call(rdram, ctx, runtime, 0x3215A0u, {0u}); // FlushCache(0)
     ctx->cop0_status |= 0x10000u;               // ei

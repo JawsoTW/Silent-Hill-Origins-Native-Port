@@ -48,7 +48,7 @@ bool framebufferComplete(unsigned fbo);
 void unloadFramebuffer(unsigned fbo); // (its depth too, as rlUnloadFramebuffer)
 void bindFramebuffer(int glTarget, unsigned fbo); // GL_FRAMEBUFFER / GL_READ_FRAMEBUFFER / GL_DRAW_FRAMEBUFFER
 unsigned boundFramebuffer();
-void blit(int sx0, int sy0, int sx1, int sy1, int dx0, int dy0, int dx1, int dy1, int glMask);
+void blit(int sx0, int sy0, int sx1, int sy1, int dx0, int dy0, int dx1, int dy1, int glMask, bool linear = false); // (port 8502: linear)
 
 // ---- state (GL enum values, as the drawing layer passes them) ----
 void viewport(int x, int y, int w, int h);

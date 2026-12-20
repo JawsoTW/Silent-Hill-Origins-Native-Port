@@ -12,7 +12,30 @@
 //   and counts it (byte 0x6B3EF8), or with none calls 0x22D460(-1).
 // The game reads the buffer byte 0x6B4130 also as gp - 0x6F40 on some paths (the same byte); the code keeps both.
 #include "ps2x_decomp.h"
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+
+// port 9612 (12-17 1:03 AM CT, native graphics list step 5: "let's continue with step 5"). The vblank's own GS
+// chain (the display flip's field registers, below) was counted in flight like 9610's list transfers, so the paused
+// list only went on once the emulated DMA-end interrupt ran the runner (0x22D460, mode 2). Our transfer ends inside
+// the CHCR write: with the GS front end off it is now not counted, and the list goes on at once the way the game
+// itself does when there is no chain (0x22D460(-1)). PS2X_9612_OFF=1: counted as before. Uses 9610's helpers
+// (ps2_memory.cpp), so it is also off with PS2X_9610_OFF=1 or the GS front end on.
+void ps2xKickBegin9610(void);
+uint32_t ps2xKickEnd9610(uint32_t causes);
+static int on9612(void)
+{
+    static int s_on = -1;
+    if (s_on < 0)
+    {
+        const char *e = std::getenv("PS2X_9612_OFF");
+        s_on = (e && e[0] == '1') ? 0 : 1;
+        std::fprintf(stderr, "[gs] port 9612: the vblank's GS chain finishes in its own turn, the list goes on at once (PS2X_9612_OFF=1: off)%s\n",
+                     s_on ? "" : " - OFF");
+    }
+    return s_on;
+}
 
 PS2X_DECOMP(0x22DA28, VblankHandler22DA28, ps2x_decomp::Calls)
 {
@@ -120,12 +143,20 @@ PS2X_DECOMP(0x22DA28, VblankHandler22DA28, ps2x_decomp::Calls)
     setReg(ctx, 3, chain);
     if (chain != 0)
     {
+        const bool native9612 = on9612() != 0;
+        if (native9612)
+            ps2xKickBegin9610(); // port 9612
         g.st32(0x1000A030u, chain); // D2_TADR
         g.st32(0x1000A020u, 0);     // D2_QWC
         g.st32(0x1000A000u, 0x104); // D2_CHCR: chain mode, start
-        g.st8(0x6B3EF8u, static_cast<uint8_t>(g.ld8(0x6B3EF8u) + 1u));
-        setReg(ctx, 4, 0x1000A020u);
-        setReg(ctx, 3, 0x1000A000u);
+        if (native9612 && ps2xKickEnd9610(4u) != 0u) // port 9612: it ended in the write: not in flight, the list goes on
+            call(rdram, ctx, runtime, 0x22D460u, {0xFFFFFFFFu});
+        else
+        {
+            g.st8(0x6B3EF8u, static_cast<uint8_t>(g.ld8(0x6B3EF8u) + 1u));
+            setReg(ctx, 4, 0x1000A020u);
+            setReg(ctx, 3, 0x1000A000u);
+        }
     }
     else
         call(rdram, ctx, runtime, 0x22D460u, {0xFFFFFFFFu});

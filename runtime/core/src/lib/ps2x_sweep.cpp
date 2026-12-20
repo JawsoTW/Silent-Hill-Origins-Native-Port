@@ -9,6 +9,7 @@
 // every 5 s; a heuristic, see roomNow()), the last script line reached and why it stopped. Without them nothing
 // here runs.
 #include <algorithm>
+#include "runtime/ps2_memory_constants.h" // port 9713: ps2xRamOff9711 / g_ps2xRamBytes9711
 #include "ps2x_debug_tools.h" // port 6404: debug / test switches need debug\sho_debug.dll
 #include <atomic>
 #include <cctype>
@@ -327,7 +328,7 @@ namespace
 
     std::string nameAt(const uint8_t *ram, uint32_t p)
     {
-        if (p < 0x100000u || p >= 0x2000000u - 64u)
+        if (p < 0x100000u || p >= g_ps2xRamBytes9711 - 64u)
             return std::string();
         std::string n;
         for (uint32_t i = 0; i < 48u; ++i)

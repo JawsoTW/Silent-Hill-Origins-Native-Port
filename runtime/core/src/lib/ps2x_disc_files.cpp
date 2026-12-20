@@ -39,6 +39,8 @@
 #include "ps2_runtime.h"
 #include "runtime/ps2_iso.h"
 #include "runtime/ps2_memory.h"
+#include "native/ps2x_disc_9850.h" // port 9850
+#include "native/ps2x_cpu_9980.h" // port 9980: file reads timed
 
 #include <algorithm>
 #include <atomic>
@@ -58,6 +60,7 @@
 
 std::string ps2xUserDir();                                                         // ps2_runtime.cpp (0112)
 std::string ps2xIniGet(const std::filesystem::path &ini, const std::string &key); // ps2x_isopick.cpp (0134)
+bool ps2xSndNative9500();                                                          // ps2x_snd_glue_9500.cpp (port 9500)
 extern std::atomic<uint64_t> g_ps2xEeCdSectors;                                   // Kernel/Stubs/CD.cpp: FAST LOADING counts it
 namespace ps2_stubs
 {
@@ -222,6 +225,14 @@ namespace
         return s.on;
     }
 
+    // port 9850: disc=iop in sho_pc.ini or PS2X_9850_OFF=1 keeps RTFSSIOP / CDVDSTM on the IOP
+    bool off9850()
+    {
+        if (const char *e = std::getenv("PS2X_9850_OFF"); e && e[0] == '1')
+            return true;
+        return lower(ps2xIniGet(fs::path(ps2xUserDir()) / "sho_pc.ini", "disc")) == "iop";
+    }
+
     uint32_t ld32(uint8_t *rdram, uint32_t addr)
     {
         uint32_t v = 0;
@@ -351,6 +362,16 @@ namespace
     }
 }
 
+// port 9850 (12-17: disc reading fully native): true when the game's files are native (3101), the sound is
+// native (9500, the only user of RTFSSIOP / CDVDSTM on the IOP) and PS2X_9850_OFF / disc=iop are not set. Then
+// RPC.cpp does not load RTFSSIOP.IRX / CDVDSTM.IRX, binds the RTF server without them and drops the EE's stop
+// command, and the calls below that 3101 still sent on are answered here (native/ps2x_disc_9850.c).
+bool ps2xDiscNative9850()
+{
+    static const bool s_on = [] { return ps2xDisc9850Setup(on() ? 1 : 0, ps2xSndNative9500() ? 1 : 0, off9850() ? 1 : 0) != 0; }();
+    return s_on;
+}
+
 // sho-decomp-clean port 3101: Kernel/Syscalls/RPC.cpp SifCallRpc asks this first for every call on the RTF server
 // (sid 0x525446). true: answered here (the reply is written), the call is done and the IOP never sees it. false:
 // send it on to the IOP as before.
@@ -359,21 +380,37 @@ bool ps2xDiscFilesRpc(uint8_t *rdram, PS2Runtime *runtime, uint32_t function, ui
 {
     if (!rdram || !on())
         return false;
+    const bool native9850 = ps2xDiscNative9850();
     State &s = state();
     std::lock_guard<std::mutex> lock(s.mutex);
+    // port 9850: the calls 3101 sent on are answered here instead (no RTFSSIOP on the IOP to send them to)
+    auto answer9850 = [&]() -> bool {
+        uint32_t out[8] = {};
+        uint32_t words = 0;
+        if (!ps2xDisc9850Answer(function, sendSize >= 4u ? ld32(rdram, send) : 0u, out, &words))
+            return false;
+        for (uint32_t i = 0; i < words && reply && (i + 1u) * 4u <= replySize; ++i)
+            st32(rdram, reply + i * 4u, out[i]);
+        return true;
+    };
+    // 3101: a file of another device (not the disc) went to the IOP; with 9850 there is no IOP module: native
+    const bool toIop = s.device != 2u && !native9850;
     switch (function)
     {
-    case 1: // set up {count, ...}: the IOP makes its table of count files; noted, then sent on
+    case 1: // set up {count, ...}: the IOP makes its table of count files; noted, then sent on (9850: answered)
         s.handles = std::min(ld32(rdram, send), kMaxHandles);
-        return false;
-    case 7: // device type: noted, then sent on (rtfssiop reads the TOC for RWA's streams)
+        return native9850 && answer9850();
+    case 7: // device type: noted, then sent on (rtfssiop reads the TOC for RWA's streams) (9850: answered)
+    {
+        const uint32_t was = s.device;
         s.device = ld32(rdram, send);
-        if (s.device != 2u)
+        if (s.device != 2u && s.device != was && !native9850)
             std::fprintf(stderr, "[files] the game set device %u (not the disc): those files go to the IOP (port 3101)\n", s.device);
-        return false;
+        return native9850 && answer9850();
+    }
     case 3:
     {
-        if (s.device != 2u)
+        if (toIop)
             return false;
         // the path as rtfssiop gets it: only the bytes sent (the game sends 0x40)
         const std::string path = guestString(rdram, send, std::max<uint32_t>(1u, std::min<uint32_t>(sendSize, 0x100u)));
@@ -395,14 +432,14 @@ bool ps2xDiscFilesRpc(uint8_t *rdram, PS2Runtime *runtime, uint32_t function, ui
             *f = File{};
             return true;
         }
-        return s.device != 2u ? false : true;
+        return !toIop;
     }
     case 5:
     {
         const uint32_t handle = ld32(rdram, send), sectors = ld32(rdram, send + 4u), ee = ld32(rdram, send + 8u);
         File *f = fileFor(handle);
         if (!f)
-            return s.device != 2u ? false : true;
+            return !toIop;
         const uint32_t left = f->sector < f->sectors ? f->sectors - f->sector : 0u;
         const uint32_t count = std::min(sectors, left);
         const uint32_t bytes = count * kSector;
@@ -412,6 +449,7 @@ bool ps2xDiscFilesRpc(uint8_t *rdram, PS2Runtime *runtime, uint32_t function, ui
         {
             // not one run of EE memory (crosses the end of RAM): through a buffer, byte by byte
             std::vector<uint8_t> buffer(bytes);
+            Ps2xCpuScope9980 cpu9980(PS2X_9980_G_FILES); // port 9980
             readSectors(*f, buffer.data(), count);
             for (uint32_t i = 0; i < bytes; ++i)
                 if (uint8_t *p = getMemPtr(rdram, ee + i))
@@ -419,6 +457,7 @@ bool ps2xDiscFilesRpc(uint8_t *rdram, PS2Runtime *runtime, uint32_t function, ui
         }
         else if (bytes)
         {
+            Ps2xCpuScope9980 cpu9980(PS2X_9980_G_FILES); // port 9980
             if (!readSectors(*f, first, count))
                 std::fprintf(stderr, "[files] read error: %s, sector %u (port 3101)\n", f->discPath.c_str(), f->sector);
             ps2TraceGuestRangeWrite(rdram, ee, bytes, "native file read (port 3101)", nullptr);
@@ -437,7 +476,7 @@ bool ps2xDiscFilesRpc(uint8_t *rdram, PS2Runtime *runtime, uint32_t function, ui
         const int32_t offset = static_cast<int32_t>(ld32(rdram, send + 4u));
         File *f = fileFor(handle);
         if (!f)
-            return s.device != 2u ? false : true;
+            return !toIop;
         int64_t target = 0; // rtfssiop's RwFSSeekEE: 0 from the start, 1 from here, 2 back from the end, else 0
         if (whence == 0u)
             target = offset;
@@ -452,15 +491,15 @@ bool ps2xDiscFilesRpc(uint8_t *rdram, PS2Runtime *runtime, uint32_t function, ui
         return true;
     }
     case 8: // read-ahead / async flags: the IOP's own business; a native file needs neither
-        return fileFor(ld32(rdram, send)) != nullptr || s.device == 2u;
+        return fileFor(ld32(rdram, send)) != nullptr || !toIop;
     case 13: // shutdown: the native files are closed; the IOP frees its table as before
         for (File &f : s.files)
             f = File{};
         std::fprintf(stderr, "[files] closed: %llu opens, %llu reads, %.1f MB read natively (port 3101)\n",
                      static_cast<unsigned long long>(s.opens), static_cast<unsigned long long>(s.reads),
                      static_cast<double>(s.bytes) / 1048576.0);
-        return false;
-    default:
-        return false;
+        return native9850 && answer9850();
+    default: // 9-12 (HDD): the IOP's (9850: answered with 0s)
+        return native9850 && answer9850();
     }
 }

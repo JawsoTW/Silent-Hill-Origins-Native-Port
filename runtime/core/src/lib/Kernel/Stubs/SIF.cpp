@@ -10,6 +10,8 @@
 #include <limits>
 #include <vector>
 
+bool ps2xSndSetDma9500(uint8_t *rdram, uint32_t eeSrc, uint32_t iopDst, uint32_t bytes); // ps2x_snd_glue_9500.cpp (port 9500)
+
 namespace ps2_stubs
 {
     void sceSifCmdIntrHdlr(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -395,7 +397,7 @@ namespace ps2_stubs
         }
 
         const uint32_t size = static_cast<uint32_t>(sizeSigned);
-        if (size > PS2_RAM_SIZE)
+        if (size > g_ps2xRamBytes9711)
         {
             static uint32_t warnCount = 0;
             if (warnCount < 32u)
@@ -684,9 +686,14 @@ namespace ps2_stubs
             {
                 continue;
             }
+            // port 9500: a music stream's block for the native sound (ps2x_snd_9500.c), not IOP memory
+            if (ps2xSndSetDma9500(rdram, xfer.src, xfer.dest, static_cast<uint32_t>(xfer.size)))
+            {
+                continue;
+            }
 
             const uint32_t sizeBytes = static_cast<uint32_t>(xfer.size);
-            if (sizeBytes > PS2_RAM_SIZE)
+            if (sizeBytes > g_ps2xRamBytes9711)
             {
                 ok = false;
                 break;

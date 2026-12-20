@@ -40,6 +40,12 @@ def renamed_5559(text):
 # for the parts that are not in runtime\ (ps2xRecomp, ps2xAnalyzer, ps2xStudio, ps2xTest) are left out; a patch that
 # only touches them is skipped with a line. Files in DIR that no longer come out of base + ports are moved (never
 # deleted) to build\old_port_files\, as 6406 does.
+# port 10000 (12-18): ports go on in NUMBER order (the digits a name starts with, then the name), not text order,
+# so 10000-... comes after 9999c-... (text order put it before 1000-...). Same order as before for 4-digit names.
+def port_order(name):
+    m = re.match(r'\d+', name)
+    return (int(m.group()) if m else 1 << 62, name)
+
 LEFT_OUT_5556 = ('ps2xRecomp/', 'ps2xAnalyzer/', 'ps2xStudio/', 'ps2xTest/', '.github/')
 def runtime_base(d):
     src = os.path.join(ROOT, 'runtime')
@@ -49,7 +55,7 @@ def runtime_base(d):
     for sub in (('base', 'patches'), ('ports',)):
         pdir = os.path.join(ROOT, *sub)
         if os.path.isdir(pdir):
-            patches += [os.path.join(pdir, p) for p in sorted(os.listdir(pdir)) if p.endswith('.patch')]
+            patches += [os.path.join(pdir, p) for p in sorted(os.listdir(pdir), key=port_order) if p.endswith('.patch')]
     h = hashlib.sha1(b'runtime 5559 ' + open(os.path.join(src, 'BASE_VERSION.txt'), 'rb').read())
     # port 5559b (12-04): runtime\ is plain source since 5558 and is edited directly (5561), so its files count too:
     # every file's path and contents (about 20 MB, a fraction of a second), else an edit never reached .tools\runtime

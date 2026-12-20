@@ -45,14 +45,14 @@ PS2X_DECOMP(0x295218, GsSyncStoreImage, ps2x_decomp::Calls)
         if (PS2Runtime::isSpecialAddress(addr))
             v = runtime->Load128(rdram, ctx, addr);
         else
-            std::memcpy(&v, rdram + ((addr & ~15u) & PS2_RAM_MASK), 16);
+            std::memcpy(&v, rdram + (ps2xRamOff9711(addr & ~15u)), 16);
         return v;
     };
     auto st128 = [&](uint32_t addr, const __m128i &v) {
         if (PS2Runtime::isSpecialAddress(addr))
             runtime->Store128(rdram, ctx, addr, v);
         else
-            std::memcpy(rdram + ((addr & ~15u) & PS2_RAM_MASK), &v, 16);
+            std::memcpy(rdram + (ps2xRamOff9711(addr & ~15u)), &v, 16);
     };
     const uint32_t kVif1Chcr = 0x10009000u, kVif1Madr = 0x10009010u, kVif1Qwc = 0x10009020u;
     const uint32_t kVif1Stat = 0x10003C00u, kVif1Fbrst = 0x10003C10u, kVif1Fifo = 0x10005000u, kGifCtrl = 0x10003000u;

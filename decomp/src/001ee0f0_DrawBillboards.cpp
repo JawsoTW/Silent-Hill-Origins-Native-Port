@@ -160,7 +160,7 @@ PS2X_DECOMP(0x1EE0F0, DrawBillboards, ps2x_decomp::Calls)
             return g.ld32(a);
         uint32_t v = 0;
         for (uint32_t b = 0; b < 4u; ++b)
-            v |= static_cast<uint32_t>(g.ld8((a & PS2_RAM_MASK) + b)) << (8u * b);
+            v |= static_cast<uint32_t>(g.ld8((ps2xRamOff9711(a)) + b)) << (8u * b);
         return v;
     };
     uint32_t handle = 0;

@@ -4,6 +4,7 @@
 // then the binblocks bitmap (av +4) leads to the smallest bin with a big enough chunk (split, the rest becoming the last
 // remainder); else the top (av +8) is split, grown first by malloc_extend_top 0x31CE70 when too small; 0 when it cannot
 #include "decomp_d.h"
+#include "ps2x_malloc_9715_glue.h" // port 9715
 
 PS2X_DECOMP(0x31D0D8, _malloc_r, ps2x_decomp::Calls)
 {
@@ -23,6 +24,11 @@ PS2X_DECOMP(0x31D0D8, _malloc_r, ps2x_decomp::Calls)
                 setReg64(ctx, r, left[r - 5]);
         leftSet = 0;
     };
+    if (ps2xMalloc9715On()) // port 9715: plain C (native/ps2x_malloc_9715.c)
+    {
+        ret(ctx, ps2x_malloc_9715::locked(rdram, ctx, runtime, reent, [&](Heap9715 *h) { return ps2xMalloc9715(h, bytes); }));
+        return;
+    }
     const uint32_t padded = bytes + 0x13;
     const uint32_t nb = padded < 0x1F ? 0x10u : padded & ~15u;
     setReg(ctx, 5, padded);

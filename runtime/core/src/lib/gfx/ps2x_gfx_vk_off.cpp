@@ -35,7 +35,7 @@ bool framebufferComplete(unsigned) { return false; }
 void unloadFramebuffer(unsigned) {}
 void bindFramebuffer(int, unsigned) {}
 unsigned boundFramebuffer() { return 0; }
-void blit(int, int, int, int, int, int, int, int, int) {}
+void blit(int, int, int, int, int, int, int, int, int, bool) {}
 void viewport(int, int, int, int) {}
 void blend(bool) {}
 void depthTest(bool) {}
@@ -56,3 +56,7 @@ void updateBuffer(unsigned, const void *, size_t, size_t) {}
 void deleteBuffer(unsigned) {}
 void drawMesh(const unsigned *, int, unsigned, int, const unsigned *, int) {}
 } // namespace ps2x::gfxvk
+
+// port 8502: the shared base's Vulkan side: none here
+#include "../native/ps2x_render.h"
+extern "C" const PxrBackend *pxrVulkan(void) { return nullptr; }

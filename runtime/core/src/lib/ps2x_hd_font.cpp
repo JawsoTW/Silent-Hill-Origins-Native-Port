@@ -1,5 +1,6 @@
 // port 2800: HD FONTS (see ps2x_hd_font.h)
 #include "ps2x_hd_font.h"
+#include "runtime/ps2_memory_constants.h" // port 9713: ps2xRamOff9711 / g_ps2xRamBytes9711
 #include "ps2x_debug_tools.h" // port 6405: repeated diagnostic lines only with debug\sho_debug.dll
 #include "ps2x_game_font.h"
 #include "runtime/ps2x_ui2d.h"
@@ -486,13 +487,16 @@ void ps2xHdFontOnFontDrawn(const uint8_t *rdram, uint32_t ramSize, uint32_t font
     if (s_mode.load(std::memory_order_relaxed) != 1 || !rdram)
         return;
     ps2xfont::LoadFromRam(rdram, ramSize); // (once found, kept; a miss looks again every 2 s)
-    font &= ramSize - 1u;
+    // port 10001: guest addresses through the memory window (9713: the game heap is at 0x2000000-0x3750000, so the
+    // old `& (ramSize - 1)` mask, made for a 32 MB power of two, cut FontJAP's letters' address to another place and
+    // FontJAP was never known: its HD letters never drawn)
+    font = ps2xRamOff9711(font);
     if (font < 0x1000u || font + 0x298u > ramSize)
         return;
     if (!s_tableReady.load(std::memory_order_acquire))
         buildTable();
     // which font this is: its letters' section (+0x54, FontInitGlyphCache's header) or entries (+0x58)
-    const uint32_t header = rd32(rdram, font + 0x54u) & (ramSize - 1u), entries = rd32(rdram, font + 0x58u) & (ramSize - 1u);
+    const uint32_t header = ps2xRamOff9711(rd32(rdram, font + 0x54u)), entries = ps2xRamOff9711(rd32(rdram, font + 0x58u)); // (port 10001)
     const uint32_t sec = s_sectionAt;
     bool eur = true;
     if (s_tableReady.load(std::memory_order_acquire) && sec != 0u)
@@ -512,7 +516,7 @@ void ps2xHdFontOnFontDrawn(const uint8_t *rdram, uint32_t ramSize, uint32_t font
     }
     if (!eur)
         s_otherFontMs = nowMs();
-    const uint32_t raster = rd32(rdram, font + 0x290u) & (ramSize - 1u);
+    const uint32_t raster = ps2xRamOff9711(rd32(rdram, font + 0x290u)); // (port 10001)
     if (raster < 0x1000u || raster + 0x1Cu > ramSize)
         return;
     std::lock_guard<std::mutex> lock(s_mutex);
@@ -528,7 +532,7 @@ void ps2xHdFontOnFontDrawn(const uint8_t *rdram, uint32_t ramSize, uint32_t font
     }
     f->font = font;
     f->raster = raster;
-    f->pixels = rd32(rdram, font + 0x294u) & (ramSize - 1u);
+    f->pixels = ps2xRamOff9711(rd32(rdram, font + 0x294u)); // (port 10001)
     f->stride = rd32(rdram, raster + 0x18u);
     f->w = rd32(rdram, raster + 0xCu);
     f->h = rd32(rdram, raster + 0x10u);
@@ -644,7 +648,7 @@ bool ps2xHdFontSwap(const uint8_t *rdram, uint32_t eeRaster, const float uv[4][2
     {
         std::lock_guard<std::mutex> lock(s_mutex);
         for (const FontSeen &s : s_fonts)
-            if (s.raster != 0u && s.raster == (eeRaster & (s_ramSize - 1u)))
+            if (s.raster != 0u && s.raster == ps2xRamOff9711(eeRaster)) // (port 10001)
             {
                 f = s;
                 found = true;
@@ -782,7 +786,22 @@ void ps2xHdFontSyncPcAtlas()
 {
     static bool s_swappedPc = false;
     static bool s_swappedJap7930 = false; // port 7930: FontJAP's HD letters in the overlay
-    const bool want = eurActive(); // (port 2801: FontEUR's only, the overlay's letters being FontEUR's)
+    // port 10000: the game switched fonts (FontEUR <-> FontJAP while it runs): ps2x_game_font read the other one's
+    // letters again (its own 1x atlas), so the HD atlas is laid on afresh, and the letter tables are looked at again
+    static uint32_t s_switches10000 = 0;
+    if (const uint32_t sw = ps2xfont::Switches10000(); sw != s_switches10000)
+    {
+        s_switches10000 = sw;
+        s_swappedPc = false;
+        s_swappedJap7930 = false;
+        s_nextTableTry = 0;
+        s_japNextTry = 0;
+    }
+    // port 10001: never FontEUR's HD letters while the game draws with FontJAP (line height 20): just after a switch to
+    // Japanese FontEUR was still "drawn in the last 2 s", so its 137 letters were laid on FontJAP's and PC SETTINGS went
+    // blank. PS2X_10001_OFF=1: as before.
+    static const bool k10001 = [] { const char *e = std::getenv("PS2X_10001_OFF"); return !(e && *e && std::atoi(e) != 0); }();
+    const bool want = eurActive() && !(k10001 && ps2xfont::Ready() && ps2xfont::LineHeight() == 20); // (port 2801: FontEUR's only)
     // port 7930 (Japanese as a game language): the game runs in Japanese, so the overlay's letters are FontJAP's
     // (ps2x_game_font found the font the game draws with: line height 20); with its HD atlas read (2801), the overlay
     // draws those, from the half-size copy. PS2X_7930_OFF=1: not done (the 1x letters, as before).
@@ -859,16 +878,16 @@ void ps2xHdFontSyncPcAtlas()
 // port 2135's side (see the header)
 uint16_t ps2xHdFontGlyphSnapUv(const uint8_t *rdram, uint32_t font, float u0, float v0)
 {
-    constexpr uint32_t kRam = 32u * 1024u * 1024u, kMask = kRam - 1u;
+    const uint32_t kRam = g_ps2xRamBytes9711; // port 9713: the window's part in use (was 32 MB, masked)
     if (!rdram)
         return 0xFFFFu;
-    font &= kMask;
+    font = ps2xRamOff9711(font);
     if (font < 0x1000u || font + 0x298u > kRam)
         return 0xFFFFu;
-    uint32_t slot = rd32(rdram, font + 0x28Cu) & kMask;
+    uint32_t slot = ps2xRamOff9711(rd32(rdram, font + 0x28Cu));
     for (int guard = 0; slot >= 0x1000u && slot + 0x14u <= kRam && guard < 4096; ++guard)
     {
-        const uint32_t cell = rd32(rdram, slot + 8u) & kMask;
+        const uint32_t cell = ps2xRamOff9711(rd32(rdram, slot + 8u));
         if (cell >= 0x1000u && cell + 0x18u <= kRam)
         {
             float cu, cv;
@@ -878,20 +897,20 @@ uint16_t ps2xHdFontGlyphSnapUv(const uint8_t *rdram, uint32_t font, float u0, fl
             {
                 const uint16_t code = rd16(rdram, cell);
                 // (the code map has this cell for that code: the slot isn't stale)
-                const uint32_t map = rd32(rdram, font + 0x28u) & kMask;
-                if (map >= 0x1000u && map + code * 4u + 4u <= kRam && (rd32(rdram, map + code * 4u) & kMask) == cell)
+                const uint32_t map = ps2xRamOff9711(rd32(rdram, font + 0x28u));
+                if (map >= 0x1000u && map + code * 4u + 4u <= kRam && (ps2xRamOff9711(rd32(rdram, map + code * 4u))) == cell)
                     return code;
                 return 0xFFFFu;
             }
         }
-        slot = rd32(rdram, slot + 0x10u) & kMask;
+        slot = ps2xRamOff9711(rd32(rdram, slot + 0x10u));
     }
     return 0xFFFFu;
 }
 
 bool ps2xHdFontIsJap(uint32_t fontHeader) // port 2801
 {
-    return s_japTableReady.load(std::memory_order_acquire) && s_japSectionAt != 0u && (fontHeader & 0x1FFFFFFu) == s_japSectionAt;
+    return s_japTableReady.load(std::memory_order_acquire) && s_japSectionAt != 0u && (ps2xRamOff9711(fontHeader)) == s_japSectionAt;
 }
 
 bool ps2xHdFontLookupJap(uint16_t code, float outUv[4]) // port 2801
@@ -911,7 +930,7 @@ bool ps2xHdFontLookupJap(uint16_t code, float outUv[4]) // port 2801
 
 bool ps2xHdFontIsEur(uint32_t fontHeader)
 {
-    return s_tableReady.load(std::memory_order_acquire) && s_sectionAt != 0u && (fontHeader & 0x1FFFFFFu) == s_sectionAt;
+    return s_tableReady.load(std::memory_order_acquire) && s_sectionAt != 0u && (ps2xRamOff9711(fontHeader)) == s_sectionAt;
 }
 
 bool ps2xHdFontLookup(uint16_t code, bool isEur, float outUv[4])
@@ -982,8 +1001,8 @@ namespace
 {
     uint16_t codeByMap7951(const uint8_t *rdram, uint32_t font, float u0, float v0, bool jap)
     {
-        constexpr uint32_t kRam = 32u * 1024u * 1024u, kMask = kRam - 1u;
-        const uint32_t map = rd32(rdram, font + 0x28u) & kMask;
+        const uint32_t kRam = g_ps2xRamBytes9711; // port 9713: the window's part in use (was 32 MB, masked)
+        const uint32_t map = ps2xRamOff9711(rd32(rdram, font + 0x28u));
         const uint32_t maxCode = rd16(rdram, font + 0x2Cu);
         if (map < 0x1000u || map >= kRam)
             return 0xFFFFu;
@@ -993,7 +1012,7 @@ namespace
             const uint32_t c = kv.first;
             if (c > maxCode || map + c * 4u + 4u > kRam)
                 continue;
-            const uint32_t glyph = rd32(rdram, map + c * 4u) & kMask;
+            const uint32_t glyph = ps2xRamOff9711(rd32(rdram, map + c * 4u));
             if (glyph < 0x1000u || glyph + 0x18u > kRam)
                 continue;
             float gu, gv;
@@ -1019,11 +1038,11 @@ namespace
     }
     int glyphBox7953(const uint8_t *rdram, uint32_t font, uint16_t c, const float uv[4][2], float g[4], float q[4])
     {
-        constexpr uint32_t kRam = 32u * 1024u * 1024u, kMask = kRam - 1u;
-        const uint32_t map = rd32(rdram, font + 0x28u) & kMask;
+        const uint32_t kRam = g_ps2xRamBytes9711; // port 9713: the window's part in use (was 32 MB, masked)
+        const uint32_t map = ps2xRamOff9711(rd32(rdram, font + 0x28u));
         if (map < 0x1000u || map + c * 4u + 4u > kRam)
             return false;
-        const uint32_t glyph = rd32(rdram, map + c * 4u) & kMask;
+        const uint32_t glyph = ps2xRamOff9711(rd32(rdram, map + c * 4u));
         if (glyph < 0x1000u || glyph + 0x18u > kRam)
             return 0;
         std::memcpy(g, rdram + glyph + 8u, 16); // u0 v0 u1 v1
@@ -1068,7 +1087,7 @@ bool ps2xHdFontPickBySlot7951(const uint8_t *rdram, uint32_t raster, const float
         return false;
     // the quad's first corner is the glyph's (u0, v0) as FontDrawLine wrote it
     const float u0 = uv[0][0], v0 = uv[0][1];
-    const uint32_t r = raster & (ramSize - 1u);
+    const uint32_t r = ps2xRamOff9711(raster); // (port 10001)
     static const bool k7952 = [] { const char *e = std::getenv("PS2X_7952_OFF"); return !(e && *e && std::atoi(e) != 0); }();
     // port 7952: the font whose glyph cache raster the call draws with first; another font only with the exact glyph
     // box (below), counted in the log
@@ -1216,7 +1235,7 @@ namespace
 
 namespace
 {
-std::shared_ptr<const Ps2xUi2DTexture> smallTexture7955(const uint32_t clut[16]); // port 7955
+std::shared_ptr<const Ps2xUi2DTexture> smallTexture7955(const uint32_t clut[16], bool colour9206 = false); // port 7955 (port 9206: colour)
 } // namespace
 
 std::shared_ptr<const Ps2xUi2DTexture> ps2xHdFontTextureSmall7954(const uint32_t clut[16], float quadScreenH)
@@ -1243,7 +1262,7 @@ std::shared_ptr<const Ps2xUi2DTexture> ps2xHdFontTextureSmall7954(const uint32_t
 namespace
 {
 // port 7955: the dark-ink atlas's texture (font_eur_new_small.png) in this palette
-std::shared_ptr<const Ps2xUi2DTexture> smallTexture7955(const uint32_t clut[16])
+std::shared_ptr<const Ps2xUi2DTexture> smallTexture7955(const uint32_t clut[16], bool colour9206)
 {
     int w = 0, h = 0;
     {
@@ -1273,14 +1292,15 @@ std::shared_ptr<const Ps2xUi2DTexture> smallTexture7955(const uint32_t clut[16])
         std::fprintf(stderr, "[hdfont] port 7956: dark-ink letters %s\n", on ? "black (coverage as alpha only)" : "off: 7955's grey letters");
         return on;
     }();
-    if (on7956)
+    const bool black7956 = on7956 && !colour9206; // port 9206: a coloured ink keeps 7955's letters (white x the ink)
+    if (black7956)
         key ^= 0x7956ull << 16; // (its own texture: low byte kept)
     auto it = s_smallTex7954.find(key);
     if (it != s_smallTex7954.end())
         return it->second;
     uint32_t lut[256];
     coverageLut(clut, lut);
-    if (on7956)
+    if (black7956)
     {
         for (int a = 0; a < 256; ++a)
         {
@@ -1337,6 +1357,16 @@ std::shared_ptr<const Ps2xUi2DTexture> ps2xHdFontTextureInk7955(const uint32_t c
     if (!(lum < limit))
         return nullptr;
     return smallTexture7955(clut);
+}
+
+// port 9206 (12-17, on 9205: "make sure the new text that has been colored remains the same font style, boldness
+// size"): 9205 put dark coloured letters on the Light atlas (font_eur_new.png, Spectral Light), but the text around
+// them on the same page is on the dark-ink atlas (font_eur_new_small.png, SemiBold, 18% wider), so the coloured words
+// came out thinner and narrower. Now they use the same dark-ink atlas as their neighbours, drawn as 7955 drew it
+// (white letters x the ink: the game's colour) instead of 7956's black
+std::shared_ptr<const Ps2xUi2DTexture> ps2xHdFontTextureInkColour9206(const uint32_t clut[16])
+{
+    return smallTexture7955(clut, true);
 }
 
 bool ps2xHdFontSwapQuad(uint16_t code, bool isEur, const float uv[4][2], float outUv[4][2])

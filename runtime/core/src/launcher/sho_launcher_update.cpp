@@ -22,6 +22,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib> // port 10400
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -55,6 +56,7 @@ extern char **environ;
 
 #include "sho_launcher_update.h"
 #include "../lib/ps2x_version_8800.h" // port 8804: the newest of the releases by their numbers
+#include "sho_update_check_10400.h" // port 10400: the check in a windowless copy of launcher.exe (plain C)
 
 namespace fs = std::filesystem;
 
@@ -744,12 +746,70 @@ namespace
 
 // ---------------------------------------------------------------- what sho_launcher.cpp calls
 
+// port 10400 (12-18: "the launcher still can lag when it's checking for updates"): on Windows the check runs in
+// a second, windowless copy of launcher.exe (sho_update_check_10400.c says why); this asks that copy and reads its
+// answer. -1: not used (PS2X_10400_OFF=1, this IS the copy, or the copy couldn't start): check here as before
+namespace
+{
+    bool g_child10400 = false; // this program is the check-only copy
+    std::string oneLine10400(std::string v)
+    {
+        for (char &c : v)
+            if (c == '\r' || c == '\n')
+                c = ' ';
+        return v;
+    }
+    int fetchInCopy10400(const std::string &repo, const std::string &assetName, ShoUpdateRelease &r, std::string &why)
+    {
+        if (g_child10400 || sho10400Off())
+            return -1;
+        std::vector<char> out(64 * 1024), w(512);
+        const std::string test = g_testSource8803.empty() ? std::string() : u8(g_testSource8803);
+        const auto t0 = std::chrono::steady_clock::now();
+        if (!sho10400Run(repo.c_str(), assetName.c_str(), test.c_str(), 60000, out.data(), out.size(), w.data(), w.size()))
+        {
+            std::fprintf(stderr, "launcher: port 10400: no check copy (%s), checking inside the launcher\n", w.data());
+            return -1;
+        }
+        const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        std::fprintf(stderr, "launcher: port 10400: checked in a windowless copy of the launcher (%lld ms)\n", ms);
+        auto get = [&](const char *key)
+        {
+            std::vector<char> v(16 * 1024);
+            return sho10400Get(out.data(), key, v.data(), v.size()) ? std::string(v.data()) : std::string();
+        };
+        if (get("done") != "1")
+        {
+            why = w[0] ? std::string(w.data()) : std::string("the update check stopped early");
+            return 0;
+        }
+        if (get("ok") != "1")
+        {
+            why = get("why");
+            if (why.empty())
+                why = "the update check found nothing";
+            return 0;
+        }
+        r = ShoUpdateRelease{};
+        r.tag = get("tag");
+        r.title = get("title");
+        r.page = get("page");
+        r.assetUrl = get("url");
+        r.assetDigest = get("digest");
+        r.assetSize = std::strtoll(get("size").c_str(), nullptr, 10);
+        return 1;
+    }
+}
+
 // GitHub's newest release of repo ("owner/name") and its asset named assetName (case ignored).
 // port 8804 (12-12: his releases are all marked pre-release, and GitHub's releases/latest skips those, so the
 // launcher found nothing): the repository's last 30 releases are read and the one with the highest number in its tag
 // (else its title) is taken, pre-release or not; drafts never count
 bool shoUpdateFetchLatest(const std::string &repo, const std::string &assetName, ShoUpdateRelease &r, std::string &why)
 {
+    const int copy10400 = fetchInCopy10400(repo, assetName, r, why); // port 10400: in a windowless copy (Windows)
+    if (copy10400 >= 0)
+        return copy10400 == 1;
     std::string body;
     const std::string url = "https://api.github.com/repos/" + repo + "/releases?per_page=30";
     if (!g_testSource8803.empty()) // port 8803: the test folder's latest.json instead of GitHub
@@ -1071,3 +1131,31 @@ void shoUpdateOpenPage(const std::string &url)
     posix_spawnp(&pid, "xdg-open", nullptr, nullptr, argv, environ);
 #endif
 }
+
+#if defined(_WIN32)
+// port 10400: the check-only copy. This runs while launcher.exe starts, before main (no window, no SDL, no settings or
+// fonts): when started with SHO10400_SWITCH it checks, prints the answer for the launcher that started it and quits.
+// It sits at the end of this file so everything above (the test folder setting too) is set up first
+namespace
+{
+    int childMain10400()
+    {
+        static char repo[512], asset[512], test[4096];
+        if (!sho10400IsChild(repo, sizeof repo, asset, sizeof asset, test, sizeof test))
+            return 0;
+        g_child10400 = true;
+        if (test[0])
+            g_testSource8803 = fromU8(test);
+        ShoUpdateRelease r;
+        std::string why;
+        const bool ok = shoUpdateFetchLatest(repo, asset, r, why);
+        const std::string out = "ok=" + std::string(ok ? "1" : "0") + "\ntag=" + oneLine10400(r.tag) + "\ntitle=" + oneLine10400(r.title) +
+                                "\npage=" + oneLine10400(r.page) + "\nurl=" + oneLine10400(r.assetUrl) + "\ndigest=" + oneLine10400(r.assetDigest) +
+                                "\nsize=" + std::to_string(r.assetSize) + "\nwhy=" + oneLine10400(why) + "\ndone=1\n";
+        sho10400Write(out.data(), out.size());
+        ExitProcess(ok ? 0 : 1);
+        return 1;
+    }
+    [[maybe_unused]] const int g_childRan10400 = childMain10400();
+}
+#endif

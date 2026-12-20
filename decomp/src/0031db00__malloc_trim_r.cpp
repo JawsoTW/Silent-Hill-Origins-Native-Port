@@ -4,6 +4,7 @@
 // or sbrk fails (then the top is resized to the real break when at least 16 bytes, and sbrked_mem 0x6874F8 set from
 // 0x6874E0); else the top shrinks by extra, sbrked_mem too, and 1
 #include "decomp_d.h"
+#include "ps2x_malloc_9715_glue.h" // port 9715
 
 PS2X_DECOMP(0x31DB00, _malloc_trim_r, ps2x_decomp::Calls)
 {
@@ -13,6 +14,12 @@ PS2X_DECOMP(0x31DB00, _malloc_trim_r, ps2x_decomp::Calls)
     const Frame frame(ctx, 0x60);
     const uint32_t reent = arg(ctx, 0);
     const uint64_t pad = reg64(ctx, 5) & 0xFFFFFFFFull;
+    if (ps2xMalloc9715On()) // port 9715: plain C (native/ps2x_malloc_9715.c)
+    {
+        const uint32_t pad32 = static_cast<uint32_t>(pad);
+        ret(ctx, ps2x_malloc_9715::locked(rdram, ctx, runtime, reent, [&](Heap9715 *h) { return ps2xMallocTrim9715(h, pad32); }));
+        return;
+    }
     const uint32_t topAt = 0x6870D0u, sbrkedAt = 0x6874F8u;
     jal(rdram, ctx, runtime, 0x3155B0u);
     const uint64_t topSize = g.ld32(g.ld32(topAt) + 4) & 0xFFFFFFFCu;

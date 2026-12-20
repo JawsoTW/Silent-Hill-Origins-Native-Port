@@ -19,6 +19,7 @@
 #include "../gfx/ps2x_gfx_vk.h" // port 8501: RENDERER VULKAN drawn with Vulkan itself
 #endif
 #include <SDL3/SDL.h>
+#include "../native/ps2x_split_8900.h" // port 8900: where each window frame's time goes (log only)
 #include <string>
 #include <vector>
 #include <cctype>
@@ -597,15 +598,35 @@ void setSwapInterval(int on) // port 6622: OpenGL's swap interval, or the SDL_GP
 
 char g_gpuDriver[32] = {}; // port 6622: app::SetGraphicsDriver ("" = OpenGL)
 
+// port 8900 (12-12: CPU-bound, GPU-bound or waiting?): its GPU timestamps on the OpenGL renderer only
+bool gl8900()
+{
+    if (C.gpu || C.vkNative || !ps2xSplit8900On())
+        return false;
+    static bool s_gl = false;
+    if (!s_gl)
+    {
+        s_gl = true;
+        ps2xSplit8900Gl(reinterpret_cast<void *>(SDL_GL_GetProcAddress("glGenQueries")), reinterpret_cast<void *>(SDL_GL_GetProcAddress("glQueryCounter")),
+                        reinterpret_cast<void *>(SDL_GL_GetProcAddress("glGetQueryObjectiv")),
+                        reinterpret_cast<void *>(SDL_GL_GetProcAddress("glGetQueryObjectui64v")));
+    }
+    return true;
+}
+
 void beginFrame() // (BeginDrawing's timing)
 {
     C.timeCurrent = app::GetTime();
     C.timeUpdate = C.timeCurrent - C.timePrevious;
     C.timePrevious = C.timeCurrent;
+    if (gl8900()) // port 8900
+        ps2xSplit8900Mark(0);
 }
 
 void endFrame() // (EndDrawing after the batch is drawn: swap, frame wait, events)
 {
+    if (gl8900()) // port 8900: the frame's drawing is all sent
+        ps2xSplit8900Mark(1);
     const double t7600a = app::GetTime(); // port 7600: parts of a slow window frame
     {
         PS2X_ZONE("swap"); // port 6629 (Tracy)
@@ -670,6 +691,12 @@ void endFrame() // (EndDrawing after the batch is drawn: swap, frame wait, event
             else
                 ++s_quiet;
         }
+    }
+    if (ps2xSplit8900On()) // port 8900 (log only): this frame's parts, as 7600 splits a slow one
+    {
+        const double t8900 = app::GetTime(), swap8900 = (t7600s - t7600a) * 1000.0;
+        ps2xSplit8900Frame(C.timeUpdate * 1000.0, C.timeDraw * 1000.0 - swap8900, swap8900, (t7600b - t7600s) * 1000.0,
+                           (t8900 - t7600b) * 1000.0, SDL_GetNumLogicalCPUCores());
     }
     if (app::IsKeyPressed(app::KEY_F12) && !app::IsKeyDown(app::KEY_LEFT_CONTROL))
         takeScreenshot();

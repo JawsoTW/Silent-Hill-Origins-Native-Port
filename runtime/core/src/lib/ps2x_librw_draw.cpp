@@ -26,6 +26,8 @@
 #include "runtime/ps2x_librw_kept_6000.h" // port 6000
 #include "runtime/ps2x_librw_preview.h"
 #include "runtime/ps2x_ui2d.h" // (port 2108: ps2xGsBlendGl)
+#include "native/ps2x_glstate_9602.h" // port 9602
+#include "native/ps2x_render.h" // port 9999b (the shared renderer base's VRAM count and budget)
 
 #include <algorithm>
 #include <chrono>
@@ -37,6 +39,7 @@
 #include <deque> // (port 8138)
 #include <filesystem>   // (port 4438)
 #include <iostream>
+#include <set> // (port 9607)
 #include <map>
 #include <memory>
 #include <string>
@@ -49,10 +52,23 @@ bool ps2xLibrwGl3Started(); // (ps2x_librw_bridge.cpp, port 2101)
 // with PS2X_SDL3_WINDOW off), no longer GLFW's own functions
 #include "platform/ps2x_gl_window.h"
 namespace ps2x::glgpu { bool running(); const char *driverName(); } // port 8111/8112: gfx/ps2x_glgpu.h's
+#include "native/ps2x_clock.h"          // port 8153
+#include "native/ps2x_stall_8153.h"    // port 8153
+#include "native/ps2x_seam_10801.h" // port 10801
+#include "native/ps2x_weld_10808.h" // port 10808
+// port 8153: the window's drawing marked for ps2x_stall_8153 (a stretch stuck past 100 ms pauses the game's time)
+struct Draw8153
+{
+    Draw8153() { ps2x_stall8153_draw_begin(ps2x::clock::rawHostNs()); }
+    ~Draw8153() { ps2x_stall8153_draw_end(ps2x::clock::rawHostNs()); }
+    Draw8153(const Draw8153 &) = delete;
+    Draw8153 &operator=(const Draw8153 &) = delete;
+};
 #include <atomic>  // (port 5301)
 #include <thread>  // (port 5301)
 #include "ps2x_hd_font.h"      // port 2800: ps2xHdFontRwTexture
 #include "runtime/ps2x_ui2d.h"
+#include "ps2x_arena_8700.h" // port 8702: the frame arena
 
 // port 5600: the palette lookup every textured shader gets (texture(texture0, ...) -> ps2xTex5600(texture0, ...)).
 // uPs2xPalInfo5600: x 0 = a plain texture (texture0 as it is), 4 / 8 = indices on unit 14 (uPs2xIdx5600, GL_R8UI;
@@ -198,9 +214,32 @@ struct RasterEntry
     Raster *raster = nullptr;
     Raster *base5601 = nullptr; // port 5601: an opaque twin's raster it shares the GPU texture of
     std::chrono::steady_clock::time_point used5603{}; // port 5603: last asked for
+    std::string name9601; // port 9601: its texture's name (without "#opaque"), for a mesh's handle to check
 };
 std::unordered_map<std::string, RasterEntry> g_rasters; // name, or name + "#opaque"
 uint64_t g_serial = ~0ull;
+// port 9601 (12-16: the native graphics list, step 1): A DRAW FINDS ITS TEXTURE BY HANDLE, NOT BY NAME. Every
+// mesh drawn looked its texture up by name each frame (rasterFor: a string hash, for an opaque twin a new string, a
+// clock read), and each level mesh took the bridge's lock for its GS blend (2108). Now each mesh keeps a handle to its
+// texture's record (Ps2xLibrwPreviewMesh::entry9601), checked by name and by g_gen9601 (moved on when a record is
+// freed, 5603 / 5613), and used while the bridge's serial hasn't moved (a new load: looked up again as before). The
+// records, their pictures and every rule on them (5600 palettes, 5601 twins, 5603 / 5609 / 5612 / 5613 freeing) are
+// unchanged. PS2X_9601_OFF=1: by name as before
+uint64_t g_gen9601 = 1u;
+uint64_t g_fast9601 = 0u, g_slow9601 = 0u; // (the log's)
+std::chrono::steady_clock::time_point g_now9601{}; // (the scene's start: a handle's draw marks its record used then)
+bool on9601()
+{
+    static const bool on = []
+    {
+        const char *e = std::getenv("PS2X_9601_OFF");
+        const bool v = !(e && *e == '1');
+        std::fprintf(stderr, "[librw draw] port 9601: %s\n",
+                     v ? "meshes find their textures by handle (PS2X_9601_OFF=1: by name)" : "off: textures by name as before");
+        return v;
+    }();
+    return on;
+}
 
 // port 5600: PALETTE TEXTURES KEPT AS PALETTES (12-02 8:50-8:57 AM CT: "Are you reading these as pal4 and pal8
 // textures and not RGBA32?" ... "I would like it to be read in pal4 and pal8": OpenGL integer textures, the palette
@@ -515,6 +554,8 @@ Raster *rasterFor(const std::string &name, bool opaque, int &made, bool rgbaOnly
     const std::string key = opaque ? name + "#opaque" : name;
     RasterEntry &e = g_rasters[key];
     e.used5603 = std::chrono::steady_clock::now();
+    if (e.name9601.empty())
+        e.name9601 = name; // (port 9601)
     std::shared_ptr<const Ps2xLibrwPreviewTexture> now = e.src;
     if (!e.src || g_serial != ps2xLibrwPreviewSerial())
         now = ps2xLibrwPreviewTexture(name);
@@ -576,6 +617,35 @@ Raster *rasterFor(const std::string &name, bool opaque, int &made, bool rgbaOnly
     return rgbaOnly ? drawable5600(e.raster, false) : e.raster;
 }
 
+// port 9601: a mesh's texture (slot 0), its opaque twin (1: an env-map mask's) or its env map (2, RGBA), by the mesh's
+// handle when it is still good, else by name as before (and the handle kept)
+Raster *rasterForMesh9601(const Ps2xLibrwPreviewMesh &m, int slot, int &made)
+{
+    const std::string &name = slot == 2 ? m.envTexture : m.texture;
+    const bool opaque = slot == 1, rgbaOnly = slot == 2;
+    // (an opaque twin shares its base's texture (5601): asking for it marks the base used too, so it isn't cached)
+    const bool cache = on9601() && !name.empty() && !(opaque && share5601On());
+    if (cache && m.gen9601[slot] == g_gen9601 && g_serial == ps2xLibrwPreviewSerial())
+    {
+        RasterEntry *e = static_cast<RasterEntry *>(m.entry9601[slot]);
+        if (e && e->name9601 == name && e->src)
+        {
+            e->used5603 = g_now9601;
+            ++g_fast9601;
+            return rgbaOnly ? drawable5600(e->raster, false) : e->raster;
+        }
+    }
+    Raster *r = rasterFor(name, opaque, made, rgbaOnly);
+    if (cache)
+    {
+        ++g_slow9601;
+        auto it = g_rasters.find(opaque ? name + "#opaque" : name);
+        m.entry9601[slot] = it != g_rasters.end() ? &it->second : nullptr;
+        m.gen9601[slot] = g_gen9601;
+    }
+    return r;
+}
+
 // port 5603: TEXTURES NOT DRAWN FOR A WHILE LEAVE THE GPU (texture streaming, 12-02 9:06 AM CT's list, medium).
 // A level's or model's textures stayed on the GPU for the whole run once drawn, every room's, though the game had
 // long freed them. Now one not asked for in 60 seconds is taken off the GPU (its picture stays with the bridge, in
@@ -630,6 +700,7 @@ int trim5603()
                 ++freed;
             }
             it = g_rasters.erase(it);
+            ++g_gen9601; // port 9601: every mesh's handle is looked up again
         }
     // a twin whose base just went: it is made again from the new base when next asked for (rasterFor)
     return freed;
@@ -709,12 +780,52 @@ uniform vec3 uTorchPos;
 uniform vec3 uTorch2Pos;
 uniform float uTorchScale;
 out vec2 vPspTorch4420;
+#ifdef PS2X_ARR_8147
+#ifndef PS2X_RUNS
+#define PS2X_RUNS 16            // port 9952: runs a joined draw holds (DIRECTX 9: 8, its 256 vertex registers)
+#endif
+uniform int uArr8147;           // port 8147: 1 = this draw's texture is layers of uArrTex8147, one layer per run of corners
+uniform ivec2 uRuns8147[PS2X_RUNS]; // (first corner of the run in this draw, its layer)
+uniform int uRunCount8147;
+#ifdef PS2X_RUN_ATTR_9952
+out float vLayer8147;           // port 9952: (shader model 3 has no flat values: a whole number, the same at every corner)
+#else
+flat out int vLayer8147;
+#endif
+uniform int uVals8149;          // port 8149: 1 = each run of corners has its own moving UVs and material colour
+uniform ivec2 uRunOn8149[PS2X_RUNS]; // (that run's uvOn, matOn)
+uniform vec3 uRunUvU8149[PS2X_RUNS];
+uniform vec3 uRunUvV8149[PS2X_RUNS];
+uniform vec4 uRunMat8149[PS2X_RUNS];
+uniform int uWorlds8150;        // port 8150: 1 = each run of corners has its own model matrix (3 rows each)
+uniform vec4 uRunW8150[PS2X_RUNS * 3];
+#endif
 #ifdef PS2X_SKIN_8111
 uniform int uSkin8111;          // port 8111: 1 = pose this draw by uBones8111 (bind-pose vertices + in_weights / in_indices)
 uniform vec4 uBones8111[195];   // 65 bones (the last: the LTM), 3 rows each
 #endif
 void main()
 {
+#ifdef PS2X_ARR_8147
+    vLayer8147 = 0; // port 8147: this corner's layer
+    int run8149 = 0; // port 8149: this corner's run (its own mesh in a joined draw)
+#ifdef PS2X_RUN_ATTR_9952
+    if (uArr8147 != 0 || uVals8149 != 0 || uWorlds8150 != 0) // port 9952: DIRECTX 9 has no vertex number: each corner's run is given with it
+        run8149 = clamp(int(in_weights.x + 0.5), 0, PS2X_RUNS - 1);
+#else
+    if (uArr8147 != 0 || uVals8149 != 0 || uWorlds8150 != 0)
+        for (int i = 0; i < PS2X_RUNS; ++i)
+            if (i < uRunCount8147 && gl_VertexID >= uRuns8147[i].x)
+                run8149 = i;
+#endif
+    if (uArr8147 != 0)
+        vLayer8147 = uRuns8147[run8149].y;
+    mat4 W8150 = u_world; // port 8150: this corner's own mesh's matrix (the same numbers u_world had for it alone)
+    if (uWorlds8150 != 0)
+        W8150 = transpose(mat4(uRunW8150[run8149 * 3], uRunW8150[run8149 * 3 + 1], uRunW8150[run8149 * 3 + 2], vec4(0.0, 0.0, 0.0, 1.0)));
+#else
+    mat4 W8150 = u_world;
+#endif
     vec3 P8111 = in_pos; // port 8111: the vertex as drawn (posed here on the GPU for a skinned character)
     vec3 N8111 = in_normal;
 #ifdef PS2X_SKIN_8111
@@ -738,13 +849,13 @@ void main()
     }
 #endif
     {
-        vec3 wp = (u_world * vec4(P8111, 1.0)).xyz;
+        vec3 wp = (W8150 * vec4(P8111, 1.0)).xyz;
         vFogF = clamp((uFog.y - dot(wp - uCamPos, uCamAt)) / max(uFog.y - uFog.z, 1e-3), 0.0, 1.0); // (port 4409)
         float zc = uDepthChordScale > 0.0 ? max(dot(wp - uApex, uDepthDir), 0.0) / uDepthChordScale : 0.0;
         vMapHeld4 = 256.0 * zc / (zc + 1.0);
     }
     {
-        vec3 wn = mat3(u_world) * N8111;
+        vec3 wn = mat3(W8150) * N8111;
         float ln = length(wn);
         vec3 nn = ln > 1e-6 ? wn / ln : vec3(0.0, 0.0, 1.0);
         float l1 = length(uTorchDir), l2 = length(uTorch2Dir);
@@ -752,18 +863,26 @@ void main()
                           l2 > 1e-6 ? clamp(2.0 * dot(nn, -uTorch2Dir / l2), 0.0, 1.0) : 0.0);
     }
     vec2 t = uUvOn != 0 ? vec2(dot(uUvU, vec3(in_tex0, 1.0)), dot(uUvV, vec3(in_tex0, 1.0))) : in_tex0;
+#ifdef PS2X_ARR_8147
+    if (uVals8149 != 0) // port 8149: this corner's own mesh's moving UVs (the same sum as above with its values)
+        t = uRunOn8149[run8149].x != 0 ? vec2(dot(uRunUvU8149[run8149], vec3(in_tex0, 1.0)), dot(uRunUvV8149[run8149], vec3(in_tex0, 1.0))) : in_tex0;
+#endif
     uv = uPs2xRawTex != 0 ? t : vec2(t.x, 1.0 - t.y);
     col = uMatOn != 0 ? in_color * uMatColor : in_color;
-    vec4 w = u_world * vec4(P8111, 1.0);
+#ifdef PS2X_ARR_8147
+    if (uVals8149 != 0) // port 8149: and its own material colour (the fade)
+        col = uRunOn8149[run8149].y != 0 ? in_color * uRunMat8149[run8149] : in_color;
+#endif
+    vec4 w = W8150 * vec4(P8111, 1.0);
     wpos = w.xyz;
-    wnrm = mat3(u_world) * N8111;
+    wnrm = mat3(W8150) * N8111;
     opos = P8111;
     onrm = N8111;
-    mat3 inv = inverse(mat3(u_world));
+    mat3 inv = inverse(mat3(W8150));
     oinv0 = inv[0];
     oinv1 = inv[1];
     oinv2 = inv[2];
-    otrans = u_world[3].xyz;
+    otrans = W8150[3].xyz;
     { // port 4410: the lights at this corner (the fragment shader's old per-pixel loop, run here)
         vec3 n = length(wnrm) > 1e-6 ? normalize(wnrm) : vec3(0.0, 0.0, 1.0);
         vec3 L = vec3(0.0);
@@ -914,6 +1033,12 @@ struct LitShader
     GLint uPspLights4427 = -1; // port 4427
     GLint uSpotBoth7209 = -1; // port 7209
     GLint uSkin8111 = -1, uBones8111 = -1; // port 8111 (OpenGL only)
+    GLint uArr8147 = -1, uRuns8147 = -1, uRunCount8147 = -1; // port 8147 (OpenGL only)
+    GLint uVals8149 = -1, uRunOn8149 = -1, uRunUvU8149 = -1, uRunUvV8149 = -1, uRunMat8149 = -1; // port 8149 (OpenGL only)
+    GLint uWorlds8150 = -1, uRunW8150 = -1; // port 8150 (OpenGL only)
+    GLint uAtlasTile9952 = -1, uAtlasTex9952 = -1, uAtlasWrap9952 = -1; // port 9952 (DIRECTX 9's atlas)
+    GLint uFx8148 = -1; // port 8148 (test only)
+    GLint uDepth8158 = -1; // port 8158 (OpenGL only)
     // port 2104: the values the preview sets on its program (SetShaderValue in ps2_runtime.cpp), kept for ours
     struct Slot
     {
@@ -934,6 +1059,7 @@ struct LitShader
 };
 std::unordered_map<GLuint, LitShader> g_progs; // by the preview's program: its shaders made again on librw
 std::unordered_map<GLuint, LitShader> g_progs4413; // port 4413: the same with PS2X_ENV_PASS_4413 (the shine pass)
+std::unordered_map<GLuint, LitShader> g_progs8151; // port 8151: the same with the depth test before the shading
 LitShader *g_cur = nullptr;                    // the levels' and models' (port 2103)
 
 // port 2106: a raylib-style vertex shader (the screen passes') on librw's attributes: its #version line and its own
@@ -1232,7 +1358,7 @@ struct Build5301
 };
 struct Builds5301
 {
-    std::map<std::pair<GLuint, bool>, Build5301> jobs; // (host program, 4413 shine variant)
+    std::map<std::pair<GLuint, int>, Build5301> jobs; // (host program, kind: 0 lit, 1 the 4413 shine, 2 port 8152: 8151's early one)
     std::thread thread;
     std::atomic<bool> done{false};
     bool started = false, joined = false;
@@ -1249,12 +1375,12 @@ Builds5301 &builds5301()
     return b;
 }
 // the helper thread's result for (host, env4413), waited for if it's still running; nullptr: none (build it here)
-gl3::Shader *take5301(GLuint host, bool env4413)
+gl3::Shader *take5301(GLuint host, int kind)
 {
     Builds5301 &b = builds5301();
     if (!b.started)
         return nullptr;
-    const auto it = b.jobs.find({host, env4413});
+    const auto it = b.jobs.find({host, kind});
     if (it == b.jobs.end())
         return nullptr;
     if (!b.joined)
@@ -1268,7 +1394,7 @@ gl3::Shader *take5301(GLuint host, bool env4413)
                          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     }
     const GLuint p = it->second.prog;
-    std::fprintf(stderr, "[librw draw] port 5301: program %u%s from the helper thread (%s there in %.0f ms)\n", host, env4413 ? " (4413 shine)" : "",
+    std::fprintf(stderr, "[librw draw] port 5301: program %u%s from the helper thread (%s there in %.0f ms)\n", host, kind == 1 ? " (4413 shine)" : kind == 2 ? " (8151 early)" : "",
                  p ? "made" : "FAILED", it->second.ms);
     b.jobs.erase(it);
     return p ? wrapProgram4438(p) : nullptr;
@@ -1329,21 +1455,248 @@ const char *skinDefine8111()
     return s_ok == 1 ? "#define PS2X_SKIN_8111\n" : "";
 }
 
+// port 9951 (12-17: joining on every renderer): VULKAN (OpenGL on SDL_GPU) now has texture arrays, uniform
+// arrays read by gl_VertexIndex and GPU posing (8112), so 8147 / 8149 / 8150 / 8166 / 9950's joined draws run there
+// too. Not DIRECTX 9 (shader model 3 has neither texture arrays nor a vertex number; it draws one mesh a draw as
+// before). PS2X_9951_OFF=1: OpenGL only, as before
+} // namespace (port 9999l: out of it for one line)
+namespace ps2x::gfxvk { bool on(); } // port 9999l: gfx/ps2x_gfx_vk.h's (native VULKAN)
+namespace
+{
+bool joinRenderer9951()
+{
+    static const int ok = [] {
+        // port 9999l (12-18, first native VULKAN run with the 3D showing: Travis's textures wrong): native VULKAN
+        // (vulkan_native=1) has no SDL_GPU either, so it was taken for OpenGL here and got the joined draws, texture
+        // arrays and joined posed pieces that 9953 turned off on VULKAN (the same wrong textures there). Off on native
+        // VULKAN too, until they are fixed on Vulkan. PS2X_9999L_OFF=1: as before (joined draws on native VULKAN)
+        if (!ps2x::glgpu::running() && ps2x::gfxvk::on())
+        {
+            const char *e9999l = std::getenv("PS2X_9999L_OFF");
+            const bool off9999l = e9999l && e9999l[0] && e9999l[0] != '0';
+            std::fprintf(stderr, "[librw draw] port 9951: joined draws and texture arrays %s on native VULKAN\n",
+                         off9999l ? "on (PS2X_9999L_OFF=1)" : "off (port 9999l: PS2X_9999L_OFF=1 to try them)");
+            return off9999l ? 1 : 0;
+        }
+        if (!ps2x::glgpu::running())
+            return 1;
+        const char *drv = ps2x::glgpu::driverName();
+        const char *e = std::getenv("PS2X_9951_OFF");
+        const bool off = e && e[0] && e[0] != '0';
+        const bool vk = drv && std::strcmp(drv, "vulkan") == 0;
+        // port 9953 (12-17, first VULKAN run with 9951: Travis drawn as his head only, a T-pose with wrong textures
+        // in the middle of the room): VULKAN (OpenGL on SDL_GPU) draws one mesh a draw again, as before 9951, until the
+        // joined draws are fixed there. OpenGL keeps them. PS2X_9953_OFF=1: 9951 as built (joined draws on VULKAN)
+        const char *e9953 = std::getenv("PS2X_9953_OFF");
+        const bool off9953 = !(e9953 && e9953[0] && e9953[0] != '0');
+        std::fprintf(stderr, "[librw draw] port 9951: joined draws and texture arrays %s on %s\n",
+                     vk && !off && !off9953 ? "on" : off ? "off (PS2X_9951_OFF=1)" : vk ? "off (port 9953: PS2X_9953_OFF=1 to try them)" : "off (not on this renderer)",
+                     drv ? drv : "?");
+        return vk && !off && !off9953 ? 1 : 0;
+    }();
+    return ok == 1;
+}
+// port 9952 (12-17: "a custom texture array for DX9"): DIRECTX 9 (shader model 3) has no texture arrays and no
+// vertex number, so 9950 / 9951's joined draws were off there. Now: (1) each corner of a joined draw carries its run
+// number as vertex data (in_weights.x, free there: no GPU posing on DIRECTX 9), and a joined draw holds 8 runs (the
+// 256 vertex registers); (2) textures of one size are copied into tiles of one atlas texture, and the lit shader reads
+// a tile itself: the texel(s) found by the draw's own repeat / clamp / mirror and nearest / smooth, smoothing done by
+// hand from the 4 nearest texels (the atlas is read unsmoothed, so a tile never bleeds into the next). The same
+// texels; a smoothed pixel can differ by 1/255 from the GPU's own smoothing (its weights are rounded to 8 bits).
+// Turns 8149 / 8150 / 8166 / 9950 on for DIRECTX 9. PS2X_9952_OFF=1: one mesh a draw on DIRECTX 9, as before
+bool dx9Join9952()
+{
+    static const int ok = [] {
+        const char *drv = ps2x::glgpu::driverName();
+        if (!ps2x::glgpu::running() || !drv || std::strcmp(drv, "direct3d9") != 0)
+            return 0;
+        const char *e = std::getenv("PS2X_9952_OFF");
+        const bool off = e && e[0] && e[0] != '0';
+        std::fprintf(stderr, "[librw draw] port 9952: DIRECTX 9 joined draws (run numbers as vertex data, texture atlas) %s\n",
+                     off ? "off (PS2X_9952_OFF=1)" : "on");
+        return off ? 0 : 1;
+    }();
+    return ok == 1;
+}
+int runCap9952() { return dx9Join9952() ? 8 : 16; } // (runs a joined draw holds: PS2X_RUNS in the vertex shader)
+// port 9952 (12-17: the 3DS can't spend 64 MB of VRAM on this): the most video memory the joined draws' texture
+// arrays / atlases may take, per platform: PS2X_JOIN_VRAM_MB_DEFAULT at build time (PC 64; a small machine sets a few
+// MB, or 0), sho_pc.ini-free override PS2X_JOIN_VRAM_MB=<MB>. 0 = none: joins only neighbours with the same texture
+// (8166 as it was), no copies at all. The 3DS path later: 0, or a small atlas of only the room's small prop textures
+#ifndef PS2X_JOIN_VRAM_MB_DEFAULT
+#define PS2X_JOIN_VRAM_MB_DEFAULT 64
+#endif
+size_t joinVramCap9952()
+{
+    static const size_t cap = [] {
+        long mb = PS2X_JOIN_VRAM_MB_DEFAULT;
+        if (const char *e = std::getenv("PS2X_JOIN_VRAM_MB"); e && *e)
+            mb = std::strtol(e, nullptr, 10);
+        mb = std::max(0L, std::min(mb, 1024L));
+        std::fprintf(stderr, "[librw draw] port 9952: joined draws may use up to %ld MB of video memory for texture arrays / atlases%s\n", mb,
+                     mb == 0 ? " (none: only neighbours with the same texture join)" : "");
+        return static_cast<size_t>(mb) << 20;
+    }();
+    return cap;
+}
+std::string atlasFs9952(std::string fs)
+{
+    const std::string from = "texture(texture0,", to = "ps2xTex9952(texture0,";
+    for (size_t at = fs.find(from); at != std::string::npos; at = fs.find(from, at + to.size()))
+        fs.replace(at, from.size(), to);
+    return "uniform int uArr8147;\n"
+           "uniform sampler2D uAtlas9952;\n"
+           "uniform vec4 uAtlasTile9952;\n" // tile width / atlas width, tile height / atlas height, tiles a row, 0
+           "uniform vec4 uAtlasTex9952;\n"  // texture width, height, 1 = smoothed, 0
+           "uniform vec4 uAtlasWrap9952;\n" // u, v: 0 repeat, 1 clamp, 2 mirror
+           "in float vLayer8147;\n"
+           "float ps2xWrap9952(float i, float n, float m)\n"
+           "{\n"
+           "    if (m > 1.5) { float r = i - 2.0 * n * floor(i / (2.0 * n)); return r < n ? r : 2.0 * n - 1.0 - r; }\n"
+           "    if (m > 0.5) return clamp(i, 0.0, n - 1.0);\n"
+           "    return i - n * floor(i / n);\n"
+           "}\n"
+           "vec4 ps2xTexel9952(vec2 i, vec2 o)\n"
+           "{\n"
+           "    vec2 w = vec2(ps2xWrap9952(i.x, uAtlasTex9952.x, uAtlasWrap9952.x), ps2xWrap9952(i.y, uAtlasTex9952.y, uAtlasWrap9952.y));\n"
+           "    return textureLod(uAtlas9952, o + (w + 0.5) / uAtlasTex9952.xy * uAtlasTile9952.xy, 0.0);\n"
+           "}\n"
+           "vec4 ps2xTex9952(sampler2D t, vec2 p)\n"
+           "{\n"
+           "    if (uArr8147 == 0)\n"
+           "        return texture(t, p);\n"
+           "    float L = floor(vLayer8147 + 0.5);\n"
+           "    float row = floor((L + 0.5) / uAtlasTile9952.z);\n"
+           "    vec2 o = vec2(L - row * uAtlasTile9952.z, row) * uAtlasTile9952.xy;\n"
+           "    if (uAtlasTex9952.z < 0.5)\n"
+           "        return ps2xTexel9952(floor(p * uAtlasTex9952.xy), o);\n"
+           "    vec2 q = p * uAtlasTex9952.xy - 0.5;\n"
+           "    vec2 i = floor(q);\n"
+           "    vec2 f = q - i;\n"
+           "    return mix(mix(ps2xTexel9952(i, o), ps2xTexel9952(i + vec2(1.0, 0.0), o), f.x),\n"
+           "               mix(ps2xTexel9952(i + vec2(0.0, 1.0), o), ps2xTexel9952(i + vec2(1.0, 1.0), o), f.x), f.y);\n"
+           "}\n" +
+           fs;
+}
+// port 8147: fire texture atlas (below, by drawList); the lit programs read texture0 through ps2xTex8147
+bool arrShader8147();
+bool runShader8149();
+// port 8148 (TEST ONLY, 12-11: "it shouldn't be as bad as it is"; 6004: the burning house's cutscene spends ~0.9 ms
+// of GPU a frame on 95 models / 9,000 triangles): PS2X_8148_FX_PLAIN=1 (play_8148_fxplain.bat) draws every fire / smoke /
+// spark mesh (fx_*) as its texture x its colour only -- no lights, torch, fog or light picture -- so one run shows how
+// much of that time is the lit shader's work on those pixels and how much is the pixels themselves. The fire looks
+// wrong in that test (flat, no fog); never on by default
+bool test8148()
+{
+    static const bool on = [] {
+        const char *e = std::getenv("PS2X_8148_FX_PLAIN");
+        const bool v = e && e[0] == '1';
+        if (v)
+            std::fprintf(stderr, "[librw draw] port 8148: TEST: fire / smoke / spark meshes drawn as texture x colour only (PS2X_8148_FX_PLAIN=1)\n");
+        return v;
+    }();
+    return on;
+}
+constexpr int kArrUnit8147 = 13; // (units 0-3: the preview's; 14 / 15: 5600's)
+std::string arrFs8147(std::string fs)
+{
+    const std::string from = "texture(texture0,", to = "ps2xTex8147(texture0,";
+    for (size_t at = fs.find(from); at != std::string::npos; at = fs.find(from, at + to.size()))
+        fs.replace(at, from.size(), to);
+    return "uniform int uArr8147;\n"
+           "uniform sampler2DArray uArrTex8147;\n"
+           "flat in int vLayer8147;\n"
+           "vec4 ps2xTex8147(sampler2D t, vec2 p) { return uArr8147 != 0 ? texture(uArrTex8147, vec3(p, float(vLayer8147))) : texture(t, p); }\n" +
+           fs;
+}
+
 // one of the preview's programs on librw: its fragment shader (the text without its #version line: librw's
 // declaration comes first) over the vertex shader above; made once
 Build5301 *g_capture5301 = nullptr; // port 5301: set while the warm-up asks progReady for a program's texts only
-LitShader *progReady(GLuint host, const char *fsText, bool flat = false, const char *vsRaylib = nullptr, bool env4413 = false)
+// port 8158 (12-12: "how do we fix the shading? that's definitely on our side"): a draw with cut-out pixels
+// (grass, leaves, branches, fences: its texture's alpha can fall under the cut) can't use 8151's depth-first program
+// (a thrown-away pixel would have written depth), so the GPU lights every layer of grass in full and then drops the
+// hidden ones. Such a solid lit draw is now drawn twice from the same vertices: first into depth only by the scene's
+// own program with uDepth8158 = 1 (main() starts with only the cut: texture alpha x corner alpha against the same
+// cut as below, nothing else), then by 8151's twin (depth test first) with depth writes off and LEQUAL, so only the
+// pixel that wins is lit: the same pixels, the same colours. Only when depth test and writes are on, the depth test
+// is LEQUAL, the draw isn't blended and the twin is already built (8152: at boot). OpenGL only (as 8151).
+// "[librw draw] port 8158:" every 30 s. PS2X_8158_OFF=1: as before
+bool on8158()
+{
+    static const bool on = []
+    {
+        // port 8160 (12-12 run on 8158: burning-house cutscene no faster, IGC3 models GPU 1.10-1.16 ms vs 1.02
+        // before -- the extra depth pass cost more than it saved): 8158 OFF by default; PS2X_8158_ON=1 for tests
+        const char *on8160 = std::getenv("PS2X_8158_ON");
+        const char *e = std::getenv("PS2X_8158_OFF");
+        const bool off = !(on8160 && on8160[0] == '1') || (e && e[0] && e[0] != '0');
+        const bool v = !off && !ps2x::glgpu::running() && !(std::getenv("PS2X_8151_OFF") && std::getenv("PS2X_8151_OFF")[0] &&
+                                                         std::getenv("PS2X_8151_OFF")[0] != '0');
+        std::fprintf(stderr, "[librw draw] port 8158: cut-out draws (grass, leaves) given depth first, then lit once %s\n",
+                     v ? "(on)" : off ? "(off: PS2X_8158_OFF=1)" : "(off: 8151 is off or not this renderer)");
+        return v;
+    }();
+    return on;
+}
+uint64_t g_pre8158 = 0, g_cand8158 = 0, g_notLequal8158 = 0;
+int64_t g_at8158 = 0;
+void fs8158(std::string &fs) // (port 8158: the depth-only start of main(), for the scene's lit program only)
+{
+    const char *need[] = {"uEnvMask", "uSeeThrough", "uAlphaRef", "uCutPart4424", "uCutRange4424", "vColAffine", "in vec4 col;", "in vec2 uv;"};
+    for (const char *n : need)
+        if (fs.find(n) == std::string::npos)
+            return;
+    const size_t at = fs.find("void main()\n{\n");
+    if (at == std::string::npos || fs.find("void main()\n{\n", at + 1) != std::string::npos)
+        return;
+    fs.insert(at + std::strlen("void main()\n{\n"),
+              "    if (uDepth8158 != 0) // port 8158: depth only, the same cut as below\n"
+              "    {\n"
+              "#ifndef PS2X_4410_OFF\n"
+              "        float a8158 = (uEnvMask != 0 ? 1.0 : texture(texture0, uv).a) * vColAffine.a;\n"
+              "#else\n"
+              "        float a8158 = (uEnvMask != 0 ? 1.0 : texture(texture0, uv).a) * col.a;\n"
+              "#endif\n"
+              "#ifndef PS2X_4424_OFF\n"
+              "        if (uCutPart4424 != 0) { if (a8158 < uCutRange4424.x || a8158 >= uCutRange4424.y) discard; } else\n"
+              "#endif\n"
+              "        if (a8158 < (uSeeThrough != 0 ? 1.0 / 255.0 : uAlphaRef >= 0.0 ? uAlphaRef : 0.125)) discard;\n"
+              "        finalColor = vec4(0.0);\n"
+              "        return;\n"
+              "    }\n");
+    fs.insert(at, "uniform int uDepth8158;\n");
+}
+
+LitShader *progReady(GLuint host, const char *fsText, bool flat = false, const char *vsRaylib = nullptr, bool env4413 = false,
+                     bool early8151 = false)
 {
     if (plainOnly() || !fsText || !host)
         return nullptr;
-    LitShader &L = env4413 ? g_progs4413[host] : g_progs[host];
+    LitShader &L = early8151 ? g_progs8151[host] : env4413 ? g_progs4413[host] : g_progs[host];
     if (!L.shader && !L.failed)
     {
         std::string fs = fsText;
         if (fs.compare(0, 8, "#version") == 0)
             fs.erase(0, fs.find('\n') == std::string::npos ? fs.size() : fs.find('\n') + 1);
+        if (!flat && !env4413 && on8158()) // port 8158 (before 5600's / 8147's texture0 rewrites, so its read is the same)
+            fs8158(fs);
         if (pal5600On()) // port 5600: the palette lookup in its texture0 reads
             fs = ps2xPalShader5600(fs.c_str());
+        const bool arr8147 = !flat && arrShader8147(); // port 8147: the lit vertex shader's programs (kLitVs)
+        if (arr8147)
+            fs = arrFs8147(fs);
+        const bool run8149 = !flat && runShader8149(); // port 8149: (the vertex shader's runs, without the array too)
+        const bool dx9 = !flat && run8149 && dx9Join9952(); // port 9952: DIRECTX 9's atlas reads and run numbers
+        if (dx9 && !arr8147)
+            fs = atlasFs9952(fs);
+        if (!flat && test8148()) // port 8148 (test only): fire / smoke / sparks drawn as texture x colour, nothing else
+            if (const size_t at8148 = fs.find("void main()\n{\n"); at8148 != std::string::npos)
+            {
+                fs.insert(at8148 + std::strlen("void main()\n{\n"),
+                          "    if (uFx8148 != 0) { vec4 t8148 = texture(texture0, uv) * col; if (t8148.a < 1.0 / 255.0) discard; finalColor = t8148; return; }\n");
+                fs.insert(at8148, "uniform int uFx8148;\n");
+            }
         if (const char *off4409 = std::getenv("PS2X_4409_OFF"); off4409 && *off4409 == '1' && !flat) // (port 4409)
             fs.insert(0, "#define PS2X_4409_OFF\n");
         if (const char *off4410 = std::getenv("PS2X_4410_OFF"); off4410 && *off4410 == '1' && !flat) // (port 4410)
@@ -1360,13 +1713,19 @@ LitShader *progReady(GLuint host, const char *fsText, bool flat = false, const c
             fs.insert(0, "#define PS2X_8139_OFF\n");
         if (env4413 && !flat) // (port 4413)
             fs.insert(0, "#define PS2X_ENV_PASS_4413\n");
+        if (early8151 && !flat) // (port 8151: only used for draws none of whose pixels can be thrown away)
+            fs.insert(0, "#extension GL_ARB_shader_image_load_store : enable\n#ifdef GL_ARB_shader_image_load_store\nlayout(early_fragment_tests) in;\n#endif\n");
         if (flat && vsRaylib) // (port 2106)
             L.vsText = adaptRaylibVs(vsRaylib);
         const char *e4426 = std::getenv("PS2X_4426_OFF"); // (port 4426: in the vertex shader too)
         const char *e4427 = std::getenv("PS2X_4427_OFF"); // (port 4427)
         const char *vs[] = {gl3::shaderDecl, (e4426 && *e4426 == '1') ? "#define PS2X_4426_OFF\n" : "",
                             (e4427 && *e4427 == '1') ? "#define PS2X_4427_OFF\n" : "", skinDefine8111(), // (port 8111)
-                            gl3::header_vert_src, !L.vsText.empty() ? L.vsText.c_str() : flat ? kFlatVs : kLitVs, nullptr};
+                            (arr8147 || run8149) ? "#define PS2X_ARR_8147\n" : "", // (port 8147, 8149)
+                            dx9 ? "#define PS2X_RUNS 8\n#define PS2X_RUN_ATTR_9952\n" : "", // (port 9952)
+                            gl3::header_vert_src,
+                            !flat && on8158() ? "invariant gl_Position; // port 8158: both passes put each corner at the same depth\n" : "",
+                            !L.vsText.empty() ? L.vsText.c_str() : flat ? kFlatVs : kLitVs, nullptr};
         const char *fsv[] = {gl3::shaderDecl, fs.c_str(), nullptr};
         if (g_capture5301) // port 5301: the warm-up only wants the texts, for the helper thread
         {
@@ -1377,7 +1736,7 @@ LitShader *progReady(GLuint host, const char *fsText, bool flat = false, const c
             return nullptr;
         }
         const auto t2174 = std::chrono::steady_clock::now(); // port 2174: how long each one takes to build
-        L.shader = take5301(host, env4413); // (port 5301: made on the helper thread at boot)
+        L.shader = take5301(host, early8151 ? 2 : env4413 ? 1 : 0); // (port 5301: made on the helper thread at boot; 8152: 8151's too)
         if (!L.shader)
             L.shader = createShader4438(vs, fsv); // (port 4438: from the disk cache when it can)
         L.failed = L.shader == nullptr;
@@ -1402,6 +1761,25 @@ LitShader *progReady(GLuint host, const char *fsText, bool flat = false, const c
         L.uEnvMask = loc("uEnvMask");
         L.uMask = loc("uMask");
         L.uSkin8111 = loc("uSkin8111"); // port 8111
+        L.uArr8147 = loc("uArr8147"); // port 8147
+        L.uFx8148 = loc("uFx8148"); // port 8148 (test only)
+        L.uDepth8158 = loc("uDepth8158"); // port 8158
+        L.uRuns8147 = loc("uRuns8147[0]");
+        L.uRunCount8147 = loc("uRunCount8147");
+        L.uVals8149 = loc("uVals8149"); // port 8149
+        L.uRunOn8149 = loc("uRunOn8149[0]");
+        L.uRunUvU8149 = loc("uRunUvU8149[0]");
+        L.uRunUvV8149 = loc("uRunUvV8149[0]");
+        L.uRunMat8149 = loc("uRunMat8149[0]");
+        L.uWorlds8150 = loc("uWorlds8150"); // port 8150
+        L.uRunW8150 = loc("uRunW8150[0]");
+        if (const GLint l = loc("uArrTex8147"); l >= 0)
+            glUniform1i(l, kArrUnit8147);
+        if (const GLint l = loc("uAtlas9952"); l >= 0) // port 9952: the atlas on 8147's unit (DIRECTX 9 has no arrays)
+            glUniform1i(l, kArrUnit8147);
+        L.uAtlasTile9952 = loc("uAtlasTile9952");
+        L.uAtlasTex9952 = loc("uAtlasTex9952");
+        L.uAtlasWrap9952 = loc("uAtlasWrap9952");
         L.uBones8111 = loc("uBones8111");
         L.uSelf = loc("uTorchSelf");
         L.uLightPic = loc("uLightPic");
@@ -1468,10 +1846,18 @@ LitShader *progReady(GLuint host, const char *fsText, bool flat = false, const c
     return &L;
 }
 
+GLuint g_host8151 = 0; // port 8151: this scene's preview program and its fragment shader's text
+const char *g_fs8151 = nullptr;
+uint64_t g_scene8151 = 0;
+LitShader *g_litProg8154 = nullptr; // port 8154: this scene's own lit program (the only one 8151 may stand in for)
 bool litReady(const Ps2xLibrwDrawScene &scene)
 {
     static bool said = false;
+    g_host8151 = scene.hostProgram;
+    g_fs8151 = scene.fragmentShader;
+    ++g_scene8151;
     g_cur = progReady(scene.hostProgram, scene.fragmentShader);
+    g_litProg8154 = g_cur; // port 8154
     if (g_cur && !said)
     {
         said = true;
@@ -2207,6 +2593,7 @@ struct Gpu8137Sum
 {
     double ns = 0.0;
     uint64_t draws = 0, tris = 0;
+    double worst = 0.0; // port 8167: the costliest single draw (ns)
 };
 using QueryCounter8137 = void(PS2X_GLAPI *)(GLuint, GLenum);
 using GenQueries8137 = void(PS2X_GLAPI *)(GLsizei, GLuint *);
@@ -2270,6 +2657,7 @@ struct Gpu8137
             getu64(r.q1, 0x8866, &t1);
             Gpu8137Sum &s = sums[(r.blend ? "see-through " : "solid ") + (r.name.empty() ? std::string("(no texture)") : r.name)];
             s.ns += t1 > t0 ? static_cast<double>(t1 - t0) : 0.0;
+            s.worst = std::max(s.worst, t1 > t0 ? static_cast<double>(t1 - t0) : 0.0); // (port 8167)
             ++s.draws;
             s.tris += r.tris;
             freeQ.push_back(r.q0);
@@ -2302,9 +2690,9 @@ struct Gpu8137
         std::fprintf(stderr, "[librw draw] port 8137: GPU time by texture, last %.0f s: all mesh draws %.1f ms a second; costliest:", secs,
                      total / 1e6 / secs);
         for (size_t i = 0; i < v.size() && i < 10u; ++i)
-            std::fprintf(stderr, "%s %s %.2f ms/s (%.0f draws/s, %.0f triangles/s)", i ? ";" : "", v[i].first.c_str(),
+            std::fprintf(stderr, "%s %s %.2f ms/s (%.0f draws/s, %.0f triangles/s, costliest draw %.2f ms)", i ? ";" : "", v[i].first.c_str(),
                          v[i].second.ns / 1e6 / secs, static_cast<double>(v[i].second.draws) / secs,
-                         static_cast<double>(v[i].second.tris) / secs);
+                         static_cast<double>(v[i].second.tris) / secs, v[i].second.worst / 1e6); // (port 8167: costliest draw)
         std::fprintf(stderr, "\n");
     }
 };
@@ -2340,6 +2728,46 @@ struct Time8137 // (one mesh draw: a timestamp before, one after)
         g->counter(rec.q1, 0x8E28);
         g->pending.push_back(std::move(rec));
     }
+};
+
+// port 8167 (12-12, the burning house's stairs cutscene drops a lot; 8165: its fog fx_fog2_alpha covers ~75-85
+// screens a frame in one draw; log only): 8137's GPU timestamps also around each host draw (effects, 2D, light
+// picture passes), named by the effect's texture when the effects loop gives one ("effect <texture>"), else "host
+// draw", so the fog's real GPU cost shows; 8137's line also gives each name's costliest single draw. Same switch as
+// 8137 (off by default since 8140; PS2X_8137_ON=1 / play_8137_on.bat to measure). PS2X_8167_OFF=1: host draws untimed
+thread_local std::string g_name8167; // (set by ps2xLibrwHostName8167, outside this file's unnamed namespace)
+struct Time8167
+{
+    Gpu8137 *g = nullptr;
+    Gpu8137Rec rec;
+    Time8167(size_t tris)
+    {
+        static const bool off = [] { const char *e = std::getenv("PS2X_8167_OFF"); return e && e[0] && e[0] != '0'; }();
+        std::string name;
+        name.swap(g_name8167);
+        Gpu8137 &gg = gpu8137();
+        if (off || !gg.on)
+            return;
+        gg.poll();
+        if (gg.pending.size() - gg.head > 8192u)
+            return;
+        g = &gg;
+        rec.q0 = gg.take();
+        rec.q1 = gg.take();
+        rec.name = name.empty() ? std::string("host draw") : "effect " + name;
+        rec.blend = true;
+        rec.tris = tris;
+        gg.counter(rec.q0, 0x8E28 /* GL_TIMESTAMP */);
+    }
+    void end()
+    {
+        if (!g)
+            return;
+        g->counter(rec.q1, 0x8E28);
+        g->pending.push_back(std::move(rec));
+        g = nullptr;
+    }
+    ~Time8167() { end(); }
 };
 
 // port 8141 (12-11, his batching plan: "Before changing anything, I'd collect these numbers"; log only, no GL
@@ -2441,6 +2869,843 @@ void pass8141()
     c.at = now;
 }
 
+// port 8147 (12-11: "do the fire atlas"; 8141/8142: in the burning house ~80,000 draws a second, nearly every one
+// a texture change; with one texture for the fire most of the fire's draws could join the one before them in the
+// same order): the fire's / smoke's / sparks' textures (fx_*) of one size are copied (GPU to GPU, glCopyImageSubData)
+// into the layers of one array texture, once a window frame each, and neighbours in the see-through list that differ
+// only by such a texture go into one draw (8138's joining, same order): each corner reads its own texture's layer
+// (the runs of corners and their layers as uniforms, by gl_VertexID). Each layer is its texture as it is (same size,
+// same smoothing and repeat / clamp, set from the draw's own settings), so the picture is the same.
+// OpenGL only (not VULKAN / DIRECTX, not with palette textures on). PS2X_8147_OFF=1: one texture per draw as before
+using CopyImage8147 = void(PS2X_GLAPI *)(GLuint, GLenum, GLint, GLint, GLint, GLint, GLuint, GLenum, GLint, GLint, GLint, GLint,
+                                         GLsizei, GLsizei, GLsizei);
+CopyImage8147 g_copy8147 = nullptr;
+bool g_failed8147 = false;
+bool arrShader8147()
+{
+    static int s_ok = -1; // (asked on the window thread when the first lit program is made)
+    if (s_ok < 0)
+    {
+        const char *e = std::getenv("PS2X_8147_OFF");
+        // port 8148 (12-11: "the fire speedup you may need to check still"): the 8147 run joined no fire draw at all
+        // (every flame has its own moving UVs, fade colour and scale) and copied ~3,000 layers a second for nothing, so
+        // 8147 is off by default now: PS2X_8147_ON=1 (or PS2X_8148_OFF=1) for it
+        const char *on8148 = std::getenv("PS2X_8147_ON"), *off8148 = std::getenv("PS2X_8148_OFF");
+        // port 8149: on again with 8149 (each flame's own moving UVs / fade colour per run, so fire draws can join)
+        const bool want8148 = (on8148 && on8148[0] == '1') || (off8148 && off8148[0] && off8148[0] != '0') || runShader8149();
+        const bool off = (e && e[0] && e[0] != '0') || !want8148;
+        s_ok = 0;
+        if (!off && joinRenderer9951() && !pal5600On()) // (port 9951: VULKAN too)
+        {
+            g_copy8147 = reinterpret_cast<CopyImage8147>(ps2x::glw::proc("glCopyImageSubData"));
+            s_ok = g_copy8147 ? 1 : 0;
+        }
+        std::fprintf(stderr, "[librw draw] port 8147: fire texture atlas %s\n",
+                     s_ok ? (ps2x::glgpu::running() ? "on (VULKAN, port 9951)" : "on (OpenGL)") : off ? "off (port 8148: PS2X_8147_ON=1 for it; PS2X_8147_OFF=1 / PS2X_8149_OFF=1 off)" : ps2x::glgpu::running() ? "off (not on this renderer)"
+                         : pal5600On() ? "off (palette textures on)" : "off (no glCopyImageSubData)");
+    }
+    return s_ok == 1 && !g_failed8147;
+}
+struct Arr8147
+{
+    GLuint tex = 0;
+    int w = 0, h = 0;
+    uint64_t frame = 0;
+    int used = 0;
+    std::unordered_map<GLuint, int> layerOf; // source texture -> layer, this window frame
+};
+constexpr int kLayers8147 = 16;
+std::vector<Arr8147> g_arrs8147;
+uint64_t g_copies8147 = 0;
+// the layer raster r has this window frame (copied in when first asked), in the array *arr; -1 when it can't have one
+int layerFor8147(Raster *r, Arr8147 **arr)
+{
+    if (!r || !arrShader8147() || r->width <= 0 || r->height <= 0)
+        return -1;
+    gl3::Gl3Raster *n = PLUGINOFFSET(gl3::Gl3Raster, r, gl3::nativeRasterOffset);
+    if (!n->texid || n->isCompressed || n->numLevels > 1 || n->autogenMipmap || n->fbo ||
+        (n->internalFormat != GL_RGBA8 && n->internalFormat != GL_RGBA))
+        return -1;
+    Arr8147 *a = nullptr;
+    for (Arr8147 &x : g_arrs8147)
+        if (x.w == r->width && x.h == r->height)
+            a = &x;
+    if (!a)
+    {
+        if (g_arrs8147.size() >= 16u)
+            return -1;
+        g_arrs8147.emplace_back();
+        a = &g_arrs8147.back();
+        a->w = r->width;
+        a->h = r->height;
+        GLint active = GL_TEXTURE0;
+        glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+        glActiveTexture(GL_TEXTURE0 + kArrUnit8147);
+        glGenTextures(1, &a->tex);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, a->tex);
+        glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, a->w, a->h, kLayers8147, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, 0);
+        glActiveTexture(static_cast<GLenum>(active));
+        std::fprintf(stderr, "[librw draw] port 8147: texture array %dx%d made (%d layers)\n", a->w, a->h, kLayers8147);
+    }
+    if (a->frame != g_frame6000)
+    {
+        a->frame = g_frame6000;
+        a->used = 0;
+        a->layerOf.clear();
+    }
+    *arr = a;
+    if (auto it = a->layerOf.find(n->texid); it != a->layerOf.end())
+        return it->second;
+    if (a->used >= kLayers8147)
+        return -1;
+    g_copy8147(n->texid, GL_TEXTURE_2D, 0, 0, 0, 0, a->tex, GL_TEXTURE_2D_ARRAY, 0, 0, 0, a->used, a->w, a->h, 1);
+    ++g_copies8147;
+    static int s_checks = 0;
+    if (s_checks < 3) // (the first copies: an OpenGL error turns it off for good, one texture per draw as before)
+    {
+        ++s_checks;
+        if (const GLenum err = glGetError(); err != GL_NO_ERROR)
+        {
+            g_failed8147 = true;
+            std::fprintf(stderr, "[librw draw] port 8147: copying a texture into the array failed (OpenGL error 0x%X): atlas off\n", static_cast<unsigned>(err));
+            return -1;
+        }
+    }
+    a->layerOf[n->texid] = a->used;
+    return a->used++;
+}
+// port 8149 (12-11: "I know that cutscene is heavy, but it shouldn't be as bad as it is"; the 8148 test: the lit
+// shader on the fire's pixels is NOT the cost -- models 0.95-1.03 ms of GPU a frame with the fire drawn plain vs
+// 0.8-0.96 with it lit; 8137: fx_fire_dahlia alone ~14,400 draws a second of ~5 triangles, ~5.7 us of GPU each; 8145:
+// neighbouring fire meshes differ by their moving UVs and material colour (the fade), which 8138 / 8147 can't join):
+// a run of neighbours in the see-through list that differ only by moving UVs, material colour and (with 8147's array)
+// their fire textures go into one draw, each mesh's corners with its own values (uniform arrays by run of corners,
+// the vertex shader picks them by gl_VertexID: the same sums with the same numbers, so the same picture), in the same
+// order. Turns 8147's array on again with it. OpenGL only. "[librw draw] port 8149:" every 30 s. PS2X_8149_OFF=1: as
+// 8148 (one draw each unless alike in everything)
+bool runShader8149()
+{
+    static int s_ok = -1; // (asked on the window thread when the first lit program is made)
+    if (s_ok < 0)
+    {
+        const char *e = std::getenv("PS2X_8149_OFF");
+        const bool off = e && e[0] && e[0] != '0';
+        s_ok = (!off && (joinRenderer9951() || dx9Join9952())) ? 1 : 0; // (port 9951: VULKAN too; port 9952: DIRECTX 9)
+        std::fprintf(stderr, "[librw draw] port 8149: see-through neighbours with their own moving UVs / fade colour drawn together %s\n",
+                     s_ok ? "(on)" : off ? "(off: PS2X_8149_OFF=1)" : "(off: not on this renderer)");
+    }
+    return s_ok == 1;
+}
+struct Val8149 // port 8149: one run's own moving UVs and material colour (DrawParams' values for that mesh and pass)
+{
+    int uvOn = 0, matOn = 0;
+    float uvU[3] = {1, 0, 0}, uvV[3] = {0, 1, 0};
+    float mat[4] = {1, 1, 1, 1};
+    float w8150[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0}; // port 8150: its model matrix's 3 rows (none: as is)
+};
+// port 8150 (12-11 on 8149: "The fire is better, but not the best"; 8149 run: 8138/8147/8149 joined ~2,000 of
+// 676,000 fire meshes in 30 s, because most fire meshes have a scaled matrix (8145: "corners"), which 8138 couldn't take
+// into the world on the CPU without changing 2109's spot light test in the model's own space): a joined run with its own
+// values (8147 / 8149) now keeps every mesh's corners in its own space and gives each run its own model matrix (3 rows,
+// uniforms, picked by gl_VertexID as 8149's values), which the vertex shader uses wherever it used u_world: the same
+// numbers as drawn alone, so the same picture, scaled or not. OpenGL only. PS2X_8150_OFF=1: as 8149
+bool on8150()
+{
+    static const bool on = [] {
+        const char *e = std::getenv("PS2X_8150_OFF");
+        const bool v = !(e && e[0] && e[0] != '0');
+        std::fprintf(stderr, "[librw draw] port 8150: joined fire draws keep each mesh's own (scaled) matrix %s\n", v ? "(on)" : "(off: PS2X_8150_OFF=1)");
+        return v;
+    }();
+    return on;
+}
+struct Runs8147
+{
+    const Ps2xLibrwPreviewMesh *mesh = nullptr; // the joined mesh drawn with them (set around its drawList call)
+    GLuint tex = 0;
+    std::vector<std::pair<int, int>> runs; // (first corner, layer)
+    std::vector<Val8149> vals; // port 8149: each run's own values (empty: the draw's own for all)
+    bool worlds8150 = false;   // port 8150: the corners are in their own spaces, each run's matrix in vals
+    float atlas9952[4] = {0, 0, 0, 0}; // port 9952: tex is an atlas: tile width / atlas width, tile height / atlas height, tiles a row
+    int texW9952 = 0, texH9952 = 0;
+};
+Runs8147 g_runs8147;
+GLuint g_runVbo9952 = 0; // port 9952: each corner's run number (DIRECTX 9), filled for each joined draw
+// in drawList, before its draw: the array and the runs as this chunk's (corners counted from start)
+// (1: the array is on for this draw; 2: port 8149's per-run values are)
+int arrApply8147(const Ps2xLibrwPreviewMesh &m, size_t start, size_t count)
+{
+    if (g_runs8147.mesh != &m || !g_cur || g_cur->uRuns8147 < 0 || g_cur->uRunCount8147 < 0 || g_runs8147.runs.empty())
+        return 0;
+    GLint iv[32];
+    int k = 0;
+    for (const auto &r : g_runs8147.runs)
+    {
+        if (k >= runCap9952()) // (port 9952: 8 on DIRECTX 9)
+            break;
+        iv[k * 2] = r.first - static_cast<int>(start);
+        iv[k * 2 + 1] = r.second;
+        ++k;
+    }
+    glUniform2iv(g_cur->uRuns8147, k, iv);
+    glUniform1i(g_cur->uRunCount8147, k);
+    int out = 0;
+    if (dx9Join9952()) // port 9952: each corner's run number (DIRECTX 9 has no gl_VertexID), as in_weights.x
+    {
+        static std::vector<float> s_run;
+        s_run.assign(count, 0.0f);
+        for (int i = 0; i < k; ++i)
+        {
+            const long from = std::max(0L, static_cast<long>(iv[i * 2]));
+            for (size_t c = static_cast<size_t>(from); c < count; ++c)
+                s_run[c] = static_cast<float>(i);
+        }
+        GLint before = 0;
+        glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &before);
+        if (!g_runVbo9952)
+            glGenBuffers(1, &g_runVbo9952);
+        glBindBuffer(GL_ARRAY_BUFFER, g_runVbo9952);
+        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(count * sizeof(float)), s_run.data(), GL_STREAM_DRAW);
+        glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, sizeof(float), nullptr); // in_weights
+        glEnableVertexAttribArray(3);
+        glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(before));
+        out |= 8;
+    }
+    if (!g_runs8147.vals.empty() && g_runs8147.vals.size() >= static_cast<size_t>(k) && g_cur->uVals8149 >= 0 && g_cur->uRunOn8149 >= 0 &&
+        g_cur->uRunUvU8149 >= 0 && g_cur->uRunUvV8149 >= 0 && g_cur->uRunMat8149 >= 0) // port 8149
+    {
+        GLint on[32];
+        float u[48], v[48], mc[64];
+        for (int i = 0; i < k; ++i)
+        {
+            const Val8149 &x = g_runs8147.vals[static_cast<size_t>(i)];
+            on[i * 2] = x.uvOn;
+            on[i * 2 + 1] = x.matOn;
+            std::memcpy(u + i * 3, x.uvU, sizeof x.uvU);
+            std::memcpy(v + i * 3, x.uvV, sizeof x.uvV);
+            std::memcpy(mc + i * 4, x.mat, sizeof x.mat);
+        }
+        glUniform2iv(g_cur->uRunOn8149, k, on);
+        glUniform3fv(g_cur->uRunUvU8149, k, u);
+        glUniform3fv(g_cur->uRunUvV8149, k, v);
+        glUniform4fv(g_cur->uRunMat8149, k, mc);
+        glUniform1i(g_cur->uVals8149, 1);
+        out |= 2;
+        if (g_runs8147.worlds8150 && g_cur->uWorlds8150 >= 0 && g_cur->uRunW8150 >= 0) // port 8150
+        {
+            float w[192];
+            for (int i = 0; i < k; ++i)
+                std::memcpy(w + i * 12, g_runs8147.vals[static_cast<size_t>(i)].w8150, sizeof(float) * 12u);
+            glUniform4fv(g_cur->uRunW8150, k * 3, w);
+            glUniform1i(g_cur->uWorlds8150, 1);
+            out |= 4;
+        }
+    }
+    if (!g_runs8147.tex || g_cur->uArr8147 < 0)
+        return out;
+    glUniform1i(g_cur->uArr8147, 1);
+    out |= 1;
+    if (g_runs8147.atlas9952[0] > 0.0f) // port 9952: an atlas (DIRECTX 9): read unsmoothed, the shader does the rest
+    {
+        const uint32_t f9 = GetRenderState(TEXTUREFILTER);
+        auto mode = [](uint32_t a) { return a == Texture::CLAMP || a == Texture::BORDER ? 1.0f : a == Texture::MIRROR ? 2.0f : 0.0f; };
+        const float tex[4] = {static_cast<float>(g_runs8147.texW9952), static_cast<float>(g_runs8147.texH9952),
+                              (f9 == Texture::NEAREST || f9 == Texture::MIPNEAREST || f9 == Texture::LINEARMIPNEAREST) ? 0.0f : 1.0f, 0.0f};
+        const float wrap[4] = {mode(GetRenderState(TEXTUREADDRESSU)), mode(GetRenderState(TEXTUREADDRESSV)), 0.0f, 0.0f};
+        if (g_cur->uAtlasTile9952 >= 0)
+            glUniform4fv(g_cur->uAtlasTile9952, 1, g_runs8147.atlas9952);
+        if (g_cur->uAtlasTex9952 >= 0)
+            glUniform4fv(g_cur->uAtlasTex9952, 1, tex);
+        if (g_cur->uAtlasWrap9952 >= 0)
+            glUniform4fv(g_cur->uAtlasWrap9952, 1, wrap);
+        glActiveTexture(GL_TEXTURE0 + kArrUnit8147);
+        glBindTexture(GL_TEXTURE_2D, g_runs8147.tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glActiveTexture(GL_TEXTURE0);
+        return out;
+    }
+    const uint32_t f = GetRenderState(TEXTUREFILTER);
+    const GLint filt = (f == Texture::NEAREST || f == Texture::MIPNEAREST || f == Texture::LINEARMIPNEAREST) ? GL_NEAREST : GL_LINEAR;
+    auto wrap = [](uint32_t a) -> GLint
+    {
+        return a == Texture::CLAMP ? GL_CLAMP_TO_EDGE : a == Texture::BORDER ? GL_CLAMP_TO_BORDER : a == Texture::MIRROR ? GL_MIRRORED_REPEAT : GL_REPEAT;
+    };
+    glActiveTexture(GL_TEXTURE0 + kArrUnit8147);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, g_runs8147.tex);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, filt);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, filt);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, wrap(GetRenderState(TEXTUREADDRESSU)));
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, wrap(GetRenderState(TEXTUREADDRESSV)));
+    glActiveTexture(GL_TEXTURE0);
+    return out;
+}
+
+// port 9950 (12-17, the per-draw rework: "fewer draw calls by joining still props"; 8167's 12-12 run: of
+// 56,162 still-model meshes 8166 could have joined, 49,345 were cut off because the next one had another texture).
+// Every still model's texture is now also copied once, on the GPU, into a layer of a texture array of its size (32
+// layers each, up to 64 MB in all), and kept there until the room changes or a texture leaves the GPU (9601's
+// handle number moves on). 8166 then joins neighbours with different textures when theirs share an array: each run
+// of corners reads its own layer, with the same smoothing and repeat as its own texture, so the same texels and the
+// same picture, in the same order. Not for env-map masks or palette stand-ins (their own sampling). OpenGL (and
+// VULKAN with 9953). "[librw draw] port 9950:" every 30 s. PS2X_9950_OFF=1: one texture per joined draw, as 8166
+bool on9950()
+{
+    static const bool on = [] {
+        const char *e = std::getenv("PS2X_9950_OFF");
+        const bool v = !(e && e[0] && e[0] != '0');
+        std::fprintf(stderr, "[librw draw] port 9950: still models' textures kept in texture arrays, so neighbours with other textures join %s\n",
+                     v ? "(on)" : "(off: PS2X_9950_OFF=1)");
+        return v;
+    }();
+    if (!on || !runShader8149() || !on8150() || joinVramCap9952() == 0u) // (port 9952: no video memory for it here)
+        return false;
+    if (dx9Join9952() && !g_copy8147 && !g_failed8147) // port 9952: DIRECTX 9's atlas copies (8147's arrays are off there)
+        g_copy8147 = reinterpret_cast<CopyImage8147>(ps2x::glw::proc("glCopyImageSubData"));
+    return (arrShader8147() || dx9Join9952()) && g_copy8147 != nullptr && !g_failed8147;
+}
+struct Arr9950
+{
+    GLuint tex = 0;
+    int w = 0, h = 0, used = 0;
+    int cap = 32;             // port 9952: layers it holds (an atlas: its tiles)
+    int atlasW = 0, atlasH = 0; // port 9952: an atlas (DIRECTX 9): its size, tiles in rows of atlasW / w (0: an array)
+};
+struct Layer9950
+{
+    Raster *r = nullptr;
+    int arr = -1, layer = -1;
+};
+constexpr int kLayers9950 = 32;
+constexpr size_t kBytesCap9950 = static_cast<size_t>(64) << 20;
+std::vector<Arr9950> g_arrs9950;
+std::unordered_map<GLuint, Layer9950> g_layer9950; // a texture -> its array and layer (kept across frames)
+uint64_t g_gen9950 = 0, g_serial9950 = ~0ull;
+size_t g_bytes9950 = 0;
+uint64_t g_copies9950 = 0, g_full9950 = 0, g_asked9950 = 0;
+// port 9999b (12-17: one VRAM budget per platform, the 3DS under 6 MB): the joining arrays / atlases ask the
+// shared renderer base (9999) before they make more: none while the whole count plus the new one would pass its
+// budget (pxrVramBudget, 0 = none on PC). Their bytes go into its count as textures, unless the base made them itself
+// (native VULKAN: its own texture calls counted them already). PS2X_9999B_OFF=1: 9952's own cap only, as before
+size_t g_added9999b = 0; // (what this file added to the base's count: taken off again when the arrays go)
+bool on9999b()
+{
+    static const bool on = [] {
+        const char *e = std::getenv("PS2X_9999B_OFF");
+        const bool v = !(e && e[0] && e[0] != '0');
+        std::fprintf(stderr, "[librw draw] port 9999b: joining arrays keep to the platform's VRAM budget %s\n", v ? "(on)" : "(off: PS2X_9999B_OFF=1)");
+        return v;
+    }();
+    return on;
+}
+bool baseSees9999b() { return pxr() != nullptr; } // (a backend in use = native VULKAN with 8503: our texture calls go through it and are counted there)
+bool fits9999b(size_t bytes)
+{
+    if (!on9999b())
+        return true;
+    const size_t budget = pxrVramBudget();
+    return budget == 0u || pxrVramUsed(-1) + bytes <= budget;
+}
+void made9999b(size_t bytes)
+{
+    if (on9999b() && !baseSees9999b())
+    {
+        pxrVramAdd(PXR_VRAM_TEXTURES, static_cast<long long>(bytes));
+        g_added9999b += bytes;
+    }
+}
+int64_t g_usedMs9950 = 0, g_logMs9950 = 0;
+void forget9950(bool free)
+{
+    g_layer9950.clear();
+    for (Arr9950 &a : g_arrs9950)
+        a.used = 0;
+    if (!free)
+        return;
+    for (Arr9950 &a : g_arrs9950)
+        if (a.tex)
+            glDeleteTextures(1, &a.tex);
+    g_arrs9950.clear();
+    g_bytes9950 = 0;
+    if (g_added9999b != 0u) // (port 9999b)
+    {
+        pxrVramAdd(PXR_VRAM_TEXTURES, -static_cast<long long>(g_added9999b));
+        g_added9999b = 0u;
+    }
+}
+// once a window frame: the arrays given back when no still model has asked for 30 s; the log line
+void tidy9950()
+{
+    const int64_t now = nowMs6000();
+    if (!g_arrs9950.empty() && g_usedMs9950 != 0 && now - g_usedMs9950 > 30000)
+    {
+        forget9950(true);
+        std::fprintf(stderr, "[librw draw] port 9950: texture arrays given back (not used for 30 s)\n");
+    }
+    if (g_logMs9950 == 0)
+        g_logMs9950 = now;
+    else if (now - g_logMs9950 >= 30000 && g_asked9950 != 0)
+    {
+        std::fprintf(stderr, "[librw draw] port 9950: last 30 s: %llu textures copied into %zu arrays (%.1f MB), %llu asks, %llu not taken (full)\n",
+                     static_cast<unsigned long long>(g_copies9950), g_arrs9950.size(), static_cast<double>(g_bytes9950) / 1048576.0,
+                     static_cast<unsigned long long>(g_asked9950), static_cast<unsigned long long>(g_full9950));
+        g_copies9950 = g_full9950 = g_asked9950 = 0;
+        g_logMs9950 = now;
+    }
+}
+// the array (*tex) and layer that raster r's texture has (copied in when first asked); -1: none (drawn alone)
+int layerFor9950(Raster *r, GLuint *tex)
+{
+    *tex = 0;
+    if (!r || !on9950() || r->width <= 0 || r->height <= 0 || g_pal5600.count(r) != 0u)
+        return -1;
+    ++g_asked9950;
+    if (g_gen9950 != g_gen9601 || g_serial9950 != g_serial) // (a texture may have left the GPU, or a new room)
+    {
+        forget9950(false);
+        g_gen9950 = g_gen9601;
+        g_serial9950 = g_serial;
+    }
+    gl3::Gl3Raster *n = PLUGINOFFSET(gl3::Gl3Raster, r, gl3::nativeRasterOffset);
+    if (!n->texid || n->isCompressed || n->numLevels > 1 || n->autogenMipmap || n->fbo ||
+        (n->internalFormat != GL_RGBA8 && n->internalFormat != GL_RGBA))
+        return -1;
+    g_usedMs9950 = nowMs6000();
+    if (auto it = g_layer9950.find(n->texid); it != g_layer9950.end())
+    {
+        if (it->second.r == r)
+        {
+            *tex = g_arrs9950[static_cast<size_t>(it->second.arr)].tex;
+            return it->second.layer;
+        }
+        return -1; // (another raster on the same texture: drawn alone)
+    }
+    int ai = -1;
+    for (size_t i = 0; i < g_arrs9950.size() && ai < 0; ++i)
+        if (g_arrs9950[i].w == r->width && g_arrs9950[i].h == r->height && g_arrs9950[i].used < g_arrs9950[i].cap)
+            ai = static_cast<int>(i);
+    if (ai < 0 && dx9Join9952()) // port 9952: an atlas of tiles of this size (DIRECTX 9), at least 4 tiles, at most 2048 a side
+    {
+        const int side = std::max(512, std::min(2048, std::max(r->width, r->height) * 4));
+        const int cols = side / r->width, rows = side / r->height;
+        const size_t bytes = static_cast<size_t>(side) * static_cast<size_t>(side) * 4u;
+        if (cols * rows < 2 || g_bytes9950 + bytes > std::min(kBytesCap9950, joinVramCap9952()) || g_arrs9950.size() >= 256u ||
+            !fits9999b(bytes)) // (port 9999b)
+        {
+            ++g_full9950;
+            return -1;
+        }
+        Arr9950 a;
+        a.w = r->width;
+        a.h = r->height;
+        a.atlasW = a.atlasH = side;
+        a.cap = cols * rows;
+        GLint active = GL_TEXTURE0;
+        glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+        glActiveTexture(GL_TEXTURE0 + kArrUnit8147);
+        GLint was = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &was);
+        glGenTextures(1, &a.tex);
+        glBindTexture(GL_TEXTURE_2D, a.tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, side, side, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(was));
+        glActiveTexture(static_cast<GLenum>(active));
+        if (!a.tex)
+            return -1;
+        g_bytes9950 += bytes;
+        made9999b(bytes); // (port 9999b)
+        g_arrs9950.push_back(a);
+        ai = static_cast<int>(g_arrs9950.size() - 1u);
+    }
+    if (ai < 0)
+    {
+        const size_t bytes = static_cast<size_t>(r->width) * static_cast<size_t>(r->height) * 4u * kLayers9950;
+        if (g_bytes9950 + bytes > std::min(kBytesCap9950, joinVramCap9952()) || g_arrs9950.size() >= 256u || // (port 9952: the platform's cap)
+            !fits9999b(bytes)) // (port 9999b)
+        {
+            ++g_full9950;
+            return -1;
+        }
+        Arr9950 a;
+        a.w = r->width;
+        a.h = r->height;
+        GLint active = GL_TEXTURE0;
+        glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+        glActiveTexture(GL_TEXTURE0 + kArrUnit8147);
+        GLint was = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D_ARRAY, &was);
+        glGenTextures(1, &a.tex);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, a.tex);
+        glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, a.w, a.h, kLayers9950, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, 0);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, static_cast<GLuint>(was));
+        glActiveTexture(static_cast<GLenum>(active));
+        if (!a.tex)
+            return -1;
+        g_bytes9950 += bytes;
+        made9999b(bytes); // (port 9999b)
+        g_arrs9950.push_back(a);
+        ai = static_cast<int>(g_arrs9950.size() - 1u);
+    }
+    Arr9950 &a = g_arrs9950[static_cast<size_t>(ai)];
+    if (a.atlasW > 0) // port 9952: into its tile
+    {
+        const int cols = a.atlasW / a.w;
+        g_copy8147(n->texid, GL_TEXTURE_2D, 0, 0, 0, 0, a.tex, GL_TEXTURE_2D, 0, (a.used % cols) * a.w, (a.used / cols) * a.h, 0, a.w, a.h, 1);
+    }
+    else
+        g_copy8147(n->texid, GL_TEXTURE_2D, 0, 0, 0, 0, a.tex, GL_TEXTURE_2D_ARRAY, 0, 0, 0, a.used, a.w, a.h, 1);
+    ++g_copies9950;
+    static int s_checks = 0;
+    if (s_checks < 3) // (the first copies: an OpenGL error turns arrays off for good, as 8147's)
+    {
+        ++s_checks;
+        if (const GLenum err = glGetError(); err != GL_NO_ERROR)
+        {
+            g_failed8147 = true;
+            std::fprintf(stderr, "[librw draw] port 9950: copying a texture into an array failed (OpenGL error 0x%X): arrays off\n", static_cast<unsigned>(err));
+            return -1;
+        }
+    }
+    g_layer9950[n->texid] = Layer9950{r, ai, a.used};
+    *tex = a.tex;
+    return a.used++;
+}
+
+// port 9950, posed (12-17: "posed characters joined"; 8167's run: 116,295 posed meshes never joined, enemies ~35
+// draws a frame outside): a character posed on the GPU (8111 / 8112) drew each of its pieces alone, each with the same
+// bones. Neighbouring pieces of one character that 8166 would draw alike are now one draw: their bind-pose corners,
+// bones + weights one after the other, the character's bones once, each piece's own material colour, moving UVs and
+// (9950) texture layer picked per run of corners: the same sums, the same order, the same picture. PS2X_9950_POSED_OFF=1:
+// each piece alone, as before
+bool onPosed9950()
+{
+    static const bool on = [] {
+        const char *e = std::getenv("PS2X_9950_POSED_OFF");
+        const bool v = !(e && e[0] && e[0] != '0');
+        std::fprintf(stderr, "[librw draw] port 9950 (posed): a posed character's pieces drawn alike put into one draw %s\n", v ? "(on)" : "(off: PS2X_9950_POSED_OFF=1)");
+        return v;
+    }();
+    return on;
+}
+// port 9950, grouped (12-17: "draw repeated props in one call"): 8166 only joined neighbours, so two of the same chair or
+// crate with another prop drawn between them stayed apart. Within a stretch of still props (nothing else drawn
+// between), a prop may now join an earlier group drawn alike when its box in the world can't touch any prop it would
+// be drawn before instead of after. Solid draws with the depth test and depth writes on give the same picture in any
+// order when they never share a point in space (a pixel's nearest surface wins either way; an exact tie needs a
+// shared point), so the picture is the same. Posed pieces and props without a box never move. PS2X_9950_MOVE_OFF=1: only
+// neighbours, as 8166
+bool onMove9950()
+{
+    static const bool on = [] {
+        const char *e = std::getenv("PS2X_9950_MOVE_OFF");
+        const bool v = !(e && e[0] && e[0] != '0');
+        std::fprintf(stderr, "[librw draw] port 9950 (grouped): repeated still props drawn alike grouped when their boxes can't touch %s\n", v ? "(on)" : "(off: PS2X_9950_MOVE_OFF=1)");
+        return v;
+    }();
+    return on;
+}
+struct Bounds9952
+{
+    const float *data = nullptr;
+    size_t n = 0;
+    float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};
+};
+std::unordered_map<const void *, Bounds9952> g_bounds9952; // a still mesh's own box (forgotten with the room)
+uint64_t g_boundsSerial9952 = ~0ull;
+// the world box of a still mesh drawn with model matrix r (column-major 4x4, as Ps2xLibrwPreviewModel::m), padded;
+// false: none
+bool worldBox9952(const Ps2xLibrwPreviewMesh &m, const float *r, float out[6])
+{
+    if (g_boundsSerial9952 != g_serial)
+    {
+        g_bounds9952.clear();
+        g_boundsSerial9952 = g_serial;
+    }
+    if (m.pos.size() < 3u)
+        return false;
+    Bounds9952 &b = g_bounds9952[&m];
+    if (b.data != m.pos.data() || b.n != m.pos.size())
+    {
+        b.data = m.pos.data();
+        b.n = m.pos.size();
+        for (int k = 0; k < 3; ++k)
+            b.lo[k] = b.hi[k] = m.pos[static_cast<size_t>(k)];
+        for (size_t i = 3; i + 2 < m.pos.size(); i += 3)
+            for (int k = 0; k < 3; ++k)
+            {
+                b.lo[k] = std::min(b.lo[k], m.pos[i + static_cast<size_t>(k)]);
+                b.hi[k] = std::max(b.hi[k], m.pos[i + static_cast<size_t>(k)]);
+            }
+    }
+    for (int k = 0; k < 3; ++k)
+    {
+        out[k] = 3.0e38f;
+        out[3 + k] = -3.0e38f;
+    }
+    for (int c = 0; c < 8; ++c)
+    {
+        const float x = (c & 1) ? b.hi[0] : b.lo[0], y = (c & 2) ? b.hi[1] : b.lo[1], z = (c & 4) ? b.hi[2] : b.lo[2];
+        for (int k = 0; k < 3; ++k)
+        {
+            const float v = x * r[k] + y * r[4 + k] + z * r[8 + k] + r[12 + k];
+            out[k] = std::min(out[k], v);
+            out[3 + k] = std::max(out[3 + k], v);
+        }
+    }
+    for (int k = 0; k < 3; ++k)
+    {
+        if (!std::isfinite(out[k]) || !std::isfinite(out[3 + k]))
+            return false;
+        const float pad = 0.01f + 1.0e-4f * std::max(std::fabs(out[k]), std::fabs(out[3 + k])); // (the GPU's own rounding)
+        out[k] -= pad;
+        out[3 + k] += pad;
+    }
+    return true;
+}
+bool apart9952(const float a[6], const float b[6])
+{
+    for (int k = 0; k < 3; ++k)
+        if (a[3 + k] < b[k] || b[3 + k] < a[k])
+            return true;
+    return false;
+}
+
+// port 8151 (12-11: "Yeah build it"; room 205's run: the level near the mirror 0.8-1.0 ms of GPU a frame, big
+// solid surfaces like ho_metal01 ~0.07 ms each): the lit fragment shader can throw a pixel away (its cut-out test), and
+// a shader that can do that keeps the GPU from testing depth before it shades, so every pixel of a wall or a model
+// hidden behind another is shaded in full (torch, its shadow lookups, fog, light picture) and then dropped. A solid
+// draw whose pixels can never be thrown away -- its texture's lowest alpha x its corners' lowest alpha x its material
+// alpha at or over the cut, no 4424 part, not the light picture's pass -- and every draw that writes no depth (the
+// see-through ones: fire, smoke, sparks, Alessa's particles; a pixel they throw away would write nothing either way)
+// is drawn with the same program built with
+// the depth test first (layout(early_fragment_tests)): the same pixels kept, the same colours, the hidden ones never
+// shaded. Its values are copied from the scene's program when first used in a scene. OpenGL only. "[librw draw] port
+// 8151:" every 30 s. PS2X_8151_OFF=1: one program as before
+bool on8151()
+{
+    static const bool on = [] {
+        const char *e = std::getenv("PS2X_8151_OFF");
+        const bool v = !(e && e[0] && e[0] != '0') && !ps2x::glgpu::running();
+        std::fprintf(stderr, "[librw draw] port 8151: solid draws that never cut a pixel tested for depth before shading %s\n",
+                     v ? "(on)" : (e && e[0] && e[0] != '0') ? "(off: PS2X_8151_OFF=1)" : "(off: not on this renderer)");
+        return v;
+    }();
+    return on;
+}
+int minAlpha8151(const std::string &name) // the texture's lowest texel alpha (0-255), -1 when not known
+{
+    static std::unordered_map<std::string, std::pair<const void *, int>> cache;
+    auto img = ps2xLibrwPreviewTexture(name);
+    if (!img || !ps2xPvHasPixels5605(*img))
+        return -1;
+    auto &c = cache[name];
+    if (c.first != img.get())
+    {
+        int lo = 255;
+        const size_t n = ps2xPvTexels5605(*img);
+        for (size_t i = 0; i < n && lo > 0; ++i)
+            lo = std::min(lo, static_cast<int>(ps2xPvAlpha5605(*img, i)));
+        c = {img.get(), n ? lo : -1};
+    }
+    return c.second;
+}
+int minVertAlpha8151(const Ps2xLibrwPreviewMesh &m, size_t n) // its corners' lowest alpha (0-255)
+{
+    struct E { const uint8_t *data = nullptr; size_t size = 0; int lo = 255; };
+    static std::unordered_map<const Ps2xLibrwPreviewMesh *, E> cache;
+    if (m.rgba.size() < n * 4u)
+        return 255;
+    E &e = cache[&m];
+    if (e.data != m.rgba.data() || e.size != m.rgba.size())
+    {
+        e.data = m.rgba.data();
+        e.size = m.rgba.size();
+        e.lo = 255;
+        for (size_t v = 0; v < m.rgba.size() / 4u && e.lo > 0; ++v)
+            e.lo = std::min(e.lo, static_cast<int>(m.rgba[v * 4u + 3u]));
+    }
+    return e.lo;
+}
+bool canEarly8151(const Ps2xLibrwPreviewMesh &m, size_t n, const DrawParams &d, Raster *raster)
+{
+    if (!raster || d.seeThrough != 0 || d.cutPart4424 != 0 || d.lightPic == 1 || test8148())
+        return false;
+    const int t = d.envMask != 0 ? 255 : minAlpha8151(m.texture);
+    if (t < 0)
+        return false;
+    const float cut = d.alphaRef >= 0.0f ? d.alphaRef : 0.125f;
+    const float matA = d.matOn != 0 ? d.mat[3] : 1.0f;
+    const float lowest = (static_cast<float>(t) / 255.0f) * (static_cast<float>(minVertAlpha8151(m, n)) / 255.0f) * matA;
+    return lowest >= cut + 1.0f / 255.0f; // (a step of margin: the shader's sums round)
+}
+struct Sync8151
+{
+    GLint src, dst;
+    GLenum type;
+};
+std::vector<Sync8151> g_sync8151;
+GLuint g_syncFrom8151 = 0, g_syncTo8151 = 0;
+uint64_t g_syncedScene8151 = ~0ull;
+uint64_t g_early8151 = 0, g_solid8151 = 0, g_seeEarly8151 = 0, g_see8151 = 0;
+int64_t g_at8151 = 0;
+// port 8162 (12-12: with 8157 on, "the screen goes black" each time the torch shines into the mirror; his
+// three runs: play_8157_on.bat black, play_8158_on.bat fine): the light picture's draws took 8151's twin as it was
+// left by the scene's draws, and some of the program's values are set only by the scene's own draws, never by the
+// preview's (material colour uMatOn / uMatColor, moving UVs uUvOn / uUvU / uUvV, 7209's spot, 8147-8150's runs...).
+// The preview's own program keeps whatever its last scene draw set there, the twin whatever ITS last draw set -- in
+// the mirror rooms the twin's last draw could be one with a black material colour, and the light picture's colour is
+// the corner colour x that: a black light picture, so the whole screen multiplied by black. Now, before the twin draws
+// the light picture, every value the preview's program doesn't have (so no copy of it ever reaches the twin) is taken
+// from the program the light picture would have used (the same values as before 8157), and after any scene draw with
+// the twin all the preview's values are copied again: the same values, so the same picture
+bool g_scene8162 = false;
+struct Sync8162
+{
+    GLint src, dst;
+    GLenum type;
+};
+void sync8162(LitShader &from, LitShader &to, GLuint host)
+{
+    struct List
+    {
+        GLuint from = 0, to = 0;
+        std::vector<Sync8162> v;
+    };
+    static List list;
+    const GLuint fp = from.shader->program, tp = to.shader->program;
+    if (list.from != fp || list.to != tp)
+    {
+        list.from = fp;
+        list.to = tp;
+        list.v.clear();
+        GLint count = 0;
+        glGetProgramiv(tp, GL_ACTIVE_UNIFORMS, &count);
+        for (GLint i = 0; i < count; ++i)
+        {
+            char name[128];
+            GLint size = 0;
+            GLenum type = 0;
+            glGetActiveUniform(tp, static_cast<GLuint>(i), sizeof name, nullptr, &size, &type, name);
+            std::string base = name;
+            if (base.size() > 3 && base.compare(base.size() - 3, 3, "[0]") == 0)
+                base.erase(base.size() - 3);
+            if (size > 4 || base.compare(0, 3, "gl_") == 0) // (big arrays: bones and runs, only read when the draw sets their switch)
+                continue;
+            for (GLint k = 0; k < size; ++k)
+            {
+                const std::string nm = size > 1 ? base + "[" + std::to_string(k) + "]" : base;
+                if (glGetUniformLocation(host, nm.c_str()) >= 0)
+                    continue; // (the preview has it: copyAll / the slots give it)
+                const GLint sl = glGetUniformLocation(fp, nm.c_str()), dl = glGetUniformLocation(tp, nm.c_str());
+                if (sl >= 0 && dl >= 0)
+                    list.v.push_back({sl, dl, type});
+            }
+        }
+        std::fprintf(stderr, "[librw draw] port 8162: the light picture's twin %u takes %zu values only the scene sets from program %u\n",
+                     tp, list.v.size(), fp);
+    }
+    to.shader->use();
+    for (const Sync8162 &c : list.v)
+    {
+        float f[16];
+        GLint iv[4];
+        switch (c.type)
+        {
+        case GL_FLOAT: glGetUniformfv(fp, c.src, f); glUniform1fv(c.dst, 1, f); break;
+        case GL_FLOAT_VEC2: glGetUniformfv(fp, c.src, f); glUniform2fv(c.dst, 1, f); break;
+        case GL_FLOAT_VEC3: glGetUniformfv(fp, c.src, f); glUniform3fv(c.dst, 1, f); break;
+        case GL_FLOAT_VEC4: glGetUniformfv(fp, c.src, f); glUniform4fv(c.dst, 1, f); break;
+        case GL_FLOAT_MAT3: glGetUniformfv(fp, c.src, f); glUniformMatrix3fv(c.dst, 1, GL_FALSE, f); break;
+        case GL_FLOAT_MAT4: glGetUniformfv(fp, c.src, f); glUniformMatrix4fv(c.dst, 1, GL_FALSE, f); break;
+        case GL_INT: case GL_BOOL: case GL_SAMPLER_2D: case GL_SAMPLER_2D_ARRAY: case GL_UNSIGNED_INT_SAMPLER_2D:
+            glGetUniformiv(fp, c.src, iv); glUniform1iv(c.dst, 1, iv); break;
+        case GL_INT_VEC2: case GL_BOOL_VEC2: glGetUniformiv(fp, c.src, iv); glUniform2iv(c.dst, 1, iv); break;
+        case GL_INT_VEC3: case GL_BOOL_VEC3: glGetUniformiv(fp, c.src, iv); glUniform3iv(c.dst, 1, iv); break;
+        case GL_INT_VEC4: case GL_BOOL_VEC4: glGetUniformiv(fp, c.src, iv); glUniform4iv(c.dst, 1, iv); break;
+        default: break;
+        }
+    }
+}
+
+// the early program, with every value the scene's program holds now (once a scene)
+LitShader *early8151()
+{
+    if (!on8151() || !g_cur || !g_cur->shader || !g_host8151 || !g_fs8151)
+        return nullptr;
+    // port 8154 (12-12, mirror rooms slower on 8151, the Otherworld one most): 8151 also stood in for 4413's
+    // shine program (its pass writes no depth), so every shine pass (metal, mirrors, env-mapped models) was drawn
+    // with the plain lit program -- its base colour added again instead of the shine -- and each switch between the
+    // two programs rebuilt the value list (480 names looked up) and logged a line: 62,817 lines in his run. Now only
+    // the scene's own lit program gets its early twin; any other program draws as before 8151. PS2X_8154_OFF=1: as 8151
+    static const bool off8154 = [] { const char *e = std::getenv("PS2X_8154_OFF"); return e && e[0] && e[0] != '0'; }();
+    if (!off8154 && g_cur != g_litProg8154)
+        return nullptr;
+    LitShader *E = progReady(g_host8151, g_fs8151, false, nullptr, false, true);
+    if (!E || !E->shader || E == g_cur)
+        return nullptr;
+    g_scene8162 = true; // port 8162: the scene's per-mesh values go into the twin from here
+    const GLuint from = g_cur->shader->program, to = E->shader->program;
+    if (from != g_syncFrom8151 || to != g_syncTo8151)
+    {
+        g_syncFrom8151 = from;
+        g_syncTo8151 = to;
+        g_sync8151.clear();
+        GLint count = 0;
+        glGetProgramiv(to, GL_ACTIVE_UNIFORMS, &count);
+        for (GLint i = 0; i < count; ++i)
+        {
+            char name[128];
+            GLint size = 0;
+            GLenum type = 0;
+            glGetActiveUniform(to, static_cast<GLuint>(i), sizeof name, nullptr, &size, &type, name);
+            std::string base = name;
+            if (base.size() > 3 && base.compare(base.size() - 3, 3, "[0]") == 0)
+                base.erase(base.size() - 3);
+            for (GLint k = 0; k < size; ++k)
+            {
+                const std::string nm = size > 1 ? base + "[" + std::to_string(k) + "]" : base;
+                const GLint sl = glGetUniformLocation(from, nm.c_str()), dl = glGetUniformLocation(to, nm.c_str());
+                if (sl >= 0 && dl >= 0)
+                    g_sync8151.push_back({sl, dl, type});
+            }
+        }
+        std::fprintf(stderr, "[librw draw] port 8151: early program %u for program %u: %zu values follow it\n", to, from, g_sync8151.size());
+    }
+    if (g_syncedScene8151 != g_scene8151)
+    {
+        g_syncedScene8151 = g_scene8151;
+        E->fullCopy = true; // (port 8157: its values aren't the preview's now; a light picture draw copies them all again)
+        E->shader->use();
+        for (const Sync8151 &c : g_sync8151)
+        {
+            float f[16];
+            GLint iv[4];
+            switch (c.type)
+            {
+            case GL_FLOAT: glGetUniformfv(from, c.src, f); glUniform1fv(c.dst, 1, f); break;
+            case GL_FLOAT_VEC2: glGetUniformfv(from, c.src, f); glUniform2fv(c.dst, 1, f); break;
+            case GL_FLOAT_VEC3: glGetUniformfv(from, c.src, f); glUniform3fv(c.dst, 1, f); break;
+            case GL_FLOAT_VEC4: glGetUniformfv(from, c.src, f); glUniform4fv(c.dst, 1, f); break;
+            case GL_FLOAT_MAT3: glGetUniformfv(from, c.src, f); glUniformMatrix3fv(c.dst, 1, GL_FALSE, f); break;
+            case GL_FLOAT_MAT4: glGetUniformfv(from, c.src, f); glUniformMatrix4fv(c.dst, 1, GL_FALSE, f); break;
+            case GL_INT: case GL_BOOL: case GL_SAMPLER_2D: case GL_SAMPLER_2D_ARRAY: case GL_UNSIGNED_INT_SAMPLER_2D:
+                glGetUniformiv(from, c.src, iv); glUniform1iv(c.dst, 1, iv); break;
+            case GL_INT_VEC2: case GL_BOOL_VEC2: glGetUniformiv(from, c.src, iv); glUniform2iv(c.dst, 1, iv); break;
+            case GL_INT_VEC3: case GL_BOOL_VEC3: glGetUniformiv(from, c.src, iv); glUniform3iv(c.dst, 1, iv); break;
+            case GL_INT_VEC4: case GL_BOOL_VEC4: glGetUniformiv(from, c.src, iv); glUniform4iv(c.dst, 1, iv); break;
+            default: break;
+            }
+        }
+        g_cur->shader->use();
+    }
+    return E;
+}
+
 // blend: see-through (blended by its alpha); else solid, as raylib's preview draws it (alpha out 1: only cut, never
 // blended -- librw would blend any raster with alpha)
 // lit (port 2103): drawn with the game's shader and these values; the material colour then goes to it, not into the
@@ -2509,6 +3774,64 @@ void drawList(const Ps2xLibrwPreviewMesh &m, const std::vector<float> *posed, Ma
         SetRenderState(TEXTUREFILTER, m.filter == Texture::NEAREST ? Texture::NEAREST : Texture::LINEAR);
     }
     gl3::setAlphaBlend(blend);
+    LitShader *keep8151 = nullptr; // port 8151: a solid draw that never cuts a pixel: the early program
+    if (lit && on8151())
+    {
+        // (a draw that doesn't write depth -- the see-through ones: fire, smoke, sparks, glass -- may throw pixels
+        // away after an early depth test with the same result, as nothing it throws away would have written depth)
+        const bool noDepthWrite = GetRenderState(ZWRITEENABLE) == 0 && !test8148();
+        ++(noDepthWrite ? g_see8151 : g_solid8151);
+        if (noDepthWrite || (!blend && canEarly8151(m, n, *lit, raster)))
+            if (LitShader *E = early8151())
+            {
+                keep8151 = g_cur;
+                g_cur = E;
+                gl3::im3dOverrideShader = E->shader;
+                E->shader->use();
+                ++(noDepthWrite ? g_seeEarly8151 : g_early8151);
+            }
+        const int64_t now8151 = nowMs6000();
+        if (g_at8151 == 0)
+            g_at8151 = now8151;
+        else if (now8151 - g_at8151 >= 30000)
+        {
+            std::fprintf(stderr, "[librw draw] port 8151: last 30 s: %llu of %llu solid lit draws and %llu of %llu that write no depth (see-through) shaded after the depth test\n",
+                         static_cast<unsigned long long>(g_early8151), static_cast<unsigned long long>(g_solid8151),
+                         static_cast<unsigned long long>(g_seeEarly8151), static_cast<unsigned long long>(g_see8151));
+            g_early8151 = g_solid8151 = g_seeEarly8151 = g_see8151 = 0u;
+            g_at8151 = now8151;
+        }
+    }
+    LitShader *pre8158 = nullptr; // port 8158: the twin for the lit pass after a depth-only pass by the scene's program
+    if (lit && !keep8151 && !blend && on8158() && g_cur && g_cur->uDepth8158 >= 0 && lit->lightPic != 1 && !test8148() &&
+        GetRenderState(ZWRITEENABLE) != 0 && GetRenderState(ZTESTENABLE) != 0)
+    {
+        ++g_cand8158;
+        GLint func = 0;
+        glGetIntegerv(GL_DEPTH_FUNC, &func);
+        if (func != GL_LEQUAL)
+            ++g_notLequal8158;
+        else if (LitShader *E = early8151(); E && E->uDepth8158 >= 0)
+        {
+            pre8158 = E;
+            keep8151 = g_cur; // (8151's put-back below makes the scene's program current again)
+            ++g_pre8158;
+        }
+        const int64_t now8158 = nowMs6000();
+        if (g_at8158 == 0)
+            g_at8158 = now8158;
+        else if (now8158 - g_at8158 >= 30000)
+        {
+            std::fprintf(stderr, "[librw draw] port 8158: last 30 s: %llu of %llu cut-out solid lit draws given depth first (%llu not LEQUAL)\n",
+                         static_cast<unsigned long long>(g_pre8158), static_cast<unsigned long long>(g_cand8158),
+                         static_cast<unsigned long long>(g_notLequal8158));
+            g_pre8158 = g_cand8158 = g_notLequal8158 = 0u;
+            g_at8158 = now8158;
+        }
+    }
+    GLboolean mask8158[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
+    if (pre8158)
+        glGetBooleanv(GL_COLOR_WRITEMASK, mask8158);
     const uint32 flags = im3d::VERTEXXYZ | im3d::VERTEXRGBA | (raster && uvOk ? im3d::VERTEXUV : 0u);
     for (size_t start = 0; start + 3u <= n; start += kChunk)
     {
@@ -2556,20 +3879,63 @@ void drawList(const Ps2xLibrwPreviewMesh &m, const std::vector<float> *posed, Ma
             o.setU(uvOk ? m.uv[v * 2] : 0.0f);
             o.setV(uvOk ? m.uv[v * 2 + 1] : 0.0f);
         }
-        if (kept.kept) // port 6000
-            draw6000(kept, count, world, flags);
-        else
-            im3d::Transform(g_verts.data(), static_cast<int32>(count), world, flags);
-        if (lit)
-            litSet(*lit);
-        const bool skinned8111 = lit && g_skinAttr8111 && skinChunk8111(start, count); // port 8111
-        palApply5600(raster); // port 5600 (after the filter and addressing above are set)
-        note8141(false, raster, &m.texture, lit ? static_cast<const void *>(&g_count8141.passes) : static_cast<const void *>(&g_count8141.draws)); // port 8141/8142 (log only; two stand-ins: lit / plain model program)
-        im3d::RenderPrimitive(PRIMTYPETRILIST);
-        if (skinned8111)
-            skinDone8111();
-        im3d::End();
+        for (int pass8158 = pre8158 ? 0 : 1; pass8158 < 2; ++pass8158) // port 8158: 0 = depth only, 1 = lit
+        {
+            if (pre8158) // (port 8158)
+            {
+                LitShader *P = pass8158 == 0 ? keep8151 : pre8158;
+                g_cur = P;
+                gl3::im3dOverrideShader = P->shader;
+                P->shader->use();
+                if (pass8158 == 0)
+                    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+                else
+                {
+                    glColorMask(mask8158[0], mask8158[1], mask8158[2], mask8158[3]);
+                    glDepthMask(GL_FALSE);
+                }
+            }
+            if (kept.kept) // port 6000
+                draw6000(kept, count, world, flags);
+            else
+                im3d::Transform(g_verts.data(), static_cast<int32>(count), world, flags);
+            if (lit)
+                litSet(*lit);
+            const bool skinned8111 = lit && g_skinAttr8111 && skinChunk8111(start, count); // port 8111
+            palApply5600(raster); // port 5600 (after the filter and addressing above are set)
+            note8141(false, raster, &m.texture, lit ? static_cast<const void *>(&g_count8141.passes) : static_cast<const void *>(&g_count8141.draws)); // port 8141/8142 (log only; two stand-ins: lit / plain model program)
+            const bool fx8148 = lit && g_cur && g_cur->uFx8148 >= 0 && m.texture.compare(0, 3, "fx_") == 0; // port 8148 (test only)
+            if (fx8148)
+                glUniform1i(g_cur->uFx8148, 1);
+            const int arr8147 = arrApply8147(m, start, count); // port 8147 / 8149: (after litSet: our program is current)
+            if (pre8158 && pass8158 == 0)
+                glUniform1i(g_cur->uDepth8158, 1); // (port 8158)
+            im3d::RenderPrimitive(PRIMTYPETRILIST);
+            if (pre8158 && pass8158 == 0)
+                glUniform1i(g_cur->uDepth8158, 0);
+            if (arr8147 & 1)
+                glUniform1i(g_cur->uArr8147, 0);
+            if (arr8147 & 2)
+                glUniform1i(g_cur->uVals8149, 0);
+            if (arr8147 & 4)
+                glUniform1i(g_cur->uWorlds8150, 0); // (port 8150)
+            if (arr8147 & 8)
+                glDisableVertexAttribArray(3); // (port 9952)
+            if (fx8148)
+                glUniform1i(g_cur->uFx8148, 0);
+            if (skinned8111)
+                skinDone8111();
+            im3d::End();
+            if (pre8158 && pass8158 == 1)
+                glDepthMask(GL_TRUE); // (port 8158: as librw's state has it)
+        }
         stats.triangles += static_cast<int>(count / 3u);
+    }
+    if (keep8151) // (port 8151: the scene's program again)
+    {
+        g_cur = keep8151;
+        gl3::im3dOverrideShader = keep8151->shader;
+        keep8151->shader->use();
     }
     stats.meshes++;
     if (own4411) // (port 4411: put back as the rest expects)
@@ -2714,6 +4080,423 @@ const LevelGrid4406 &levelGrid4406(const std::vector<uint32_t> &guests)
     return g;
 }
 
+// port 10801 (PS2 BUG FIXES, 12-18: "gaps inside of the house floorboards where the falling through cutscene
+// happens", PS2 and PSP, plus the off colour): the original data's floor piece (dh_2_shrine's breaking floor, and any
+// other 4406 piece) has cracks of 1-5 mm between its own planks and up to a few cm at the hole's edge, and some
+// planks sit 11.7 mm below the floor (asset-index/checks/FLOOR_GAPS_DH.md). Where 4406 bakes a piece (where it
+// rests), its outline corners are moved onto the level's edge (taking the level's own colour there, so the two
+// meet with no crack and no colour step) or onto the next plank's edge, and corners just below the floor are lifted to
+// it (native/ps2x_seam_10801.c, plain C). Its shape then follows the game as before when it moves.
+// PS2X_10801_OFF=1, or PS2 BUG FIXES off: as before. PS2X_10801_SNAP_CM (default 5): how far onto the level's edge.
+// port 10808 (PS2 BUG FIXES, 12-19 after 10801: "we need to find a new method to hide the seams in the floor it's
+// not big seams but they're noticeable"; he chose welding the edges, nothing under the planks, as the floor breaks in
+// the cutscene). The breaking floor is one RpAtomic per plank (dh_2_shrine: 20 with floor, 1-9 triangles each), and
+// 4406 / 10801 bake each atomic alone: 10801's fit never saw the planks next to it, so the cracks between planks
+// stayed, and corners in the middle of a neighbour's edge (T-junctions) leave hairlines the card fills differently.
+// Now, where 10801 bakes a piece, the whole group (the frame's still models whose mesh has the same texture, touching
+// each other within 2 cm, in atomic order so every plank works out the same answer) is fitted at once, then welded
+// (native/ps2x_weld_10808.c): corners up to 3 mm off a neighbour's edge go onto it and each edge is split where a
+// corner sits on it. Each plank keeps only its own (split) triangles, so it still falls on its own in the cutscene;
+// while it rests where it was welded it is drawn from its world-space corners (no per-plank matrix rounding, so
+// shared corners land on the same pixel). PS2X_10808_OFF=1 (or 10801 off): as 10801.
+static const std::vector<Ps2xLibrwPreviewModel> *g_models10808 = nullptr;
+struct World10808
+{
+    float m[16] = {};
+    std::shared_ptr<Ps2xLibrwPreviewMesh> mesh;
+};
+static std::unordered_map<const Ps2xLibrwPreviewMesh *, World10808> g_world10808;
+
+static bool weld10808On()
+{
+    static const bool on = []
+    {
+        const char *e = std::getenv("PS2X_10808_OFF");
+        const bool o = !(e && e[0] == '1');
+        std::fprintf(stderr, "[fixes] port 10808: breakable floor welded as one piece (planks fitted together, edges split at corners)%s\n", o ? "" : " - OFF");
+        return o;
+    }();
+    return on;
+}
+
+// the welded world-space copy of a baked piece, while the piece is where it was welded
+static const World10808 *world10808(const Ps2xLibrwPreviewMesh *baked, const float *mat)
+{
+    auto it = g_world10808.find(baked);
+    if (it == g_world10808.end() || !it->second.mesh || std::memcmp(it->second.m, mat, sizeof it->second.m) != 0)
+        return nullptr;
+    return &it->second;
+}
+
+static Matrix *identity10808()
+{
+    static Matrix id = []
+    {
+        Matrix w{};
+        w.right = V3d{1.0f, 0.0f, 0.0f};
+        w.up = V3d{0.0f, 1.0f, 0.0f};
+        w.at = V3d{0.0f, 0.0f, 1.0f};
+        w.pos = V3d{0.0f, 0.0f, 0.0f};
+        w.flags = 0;
+        return w;
+    }();
+    return &id;
+}
+
+// port 10809 (PS2 BUG FIXES, 12-19 after 10808: "There is a single seam left in the floor ... between the normal
+// board geometry and the boards that fall down"): (1) 10808 looked for the drawn plank in its group only after dropping
+// repeats of the same model, and could drop the drawn one itself, so most planks fell back to 10801 alone (the run:
+// 3 of the 20 shrine planks welded); now the drawn one is always kept and each fall-back says why. (2) where the boards
+// meet the door threshold's upright front, the threshold's edge runs past a board corner (the level can't be split
+// there): that corner goes 3 mm under the threshold, after the boards are split at the level's corners, so the front
+// hides the join (native/ps2x_weld_10808.c tuckUnderWalls). PS2X_10809_OFF=1: no tuck (as 10808 with the fixed lookup).
+static bool tuck10809On()
+{
+    static const bool on = []
+    {
+        const char *e = std::getenv("PS2X_10809_OFF");
+        const bool o = e && e[0] == '1';
+        std::fprintf(stderr, "[fixes] port 10809: breakable floor edges tucked under the door threshold (and every plank welded)%s\n", o ? " - OFF" : "");
+        return !o;
+    }();
+    return on;
+}
+static bool skip10809(const char *why, const std::string &tex)
+{
+    static int lines = 0;
+    if (lines < 64)
+    {
+        ++lines;
+        std::fprintf(stderr, "[fixes] port 10809: piece texture %s not welded (%s), 10801 alone\n", tex.c_str(), why);
+    }
+    return false;
+}
+
+static bool group10808(Ps2xLibrwPreviewMesh &out, const Ps2xLibrwPreviewMesh &src, const float *mat, const std::vector<uint32_t> &guests, float snap)
+{
+    if (!weld10808On() || !g_models10808)
+        return false;
+    const std::string want = name8302(src.texture);
+    struct Part
+    {
+        uint32_t atomic;
+        size_t mi;
+        const Ps2xLibrwPreviewMesh *m;
+        const float *mat;
+        float lo[3], hi[3];
+        bool in;
+        bool self; // port 10809: the one being drawn
+    };
+    std::vector<Part> parts;
+    for (const Ps2xLibrwPreviewModel &pm : *g_models10808)
+    {
+        if (!pm.mesh)
+            continue;
+        const bool other = !pm.posed.empty() || pm.character || pm.offscreen || pm.liveVerts;
+        for (size_t mi = 0; mi < pm.mesh->meshes.size(); ++mi)
+        {
+            const Ps2xLibrwPreviewMesh &m = pm.mesh->meshes[mi];
+            const bool isSelf = &m == &src && pm.m == mat; // port 10809: always kept
+            if (other && !isSelf)
+                continue;
+            const size_t mn = m.pos.size() / 3u;
+            if (!isSelf && (m.seeThrough || mn < 3u || name8302(m.texture) != want))
+                continue;
+            Part p{pm.atomic, mi, &m, pm.m, {1e30f, 1e30f, 1e30f}, {-1e30f, -1e30f, -1e30f}, false, isSelf};
+            for (size_t v = 0; v < mn; ++v)
+                for (int k = 0; k < 3; ++k)
+                {
+                    const float *q = &m.pos[v * 3];
+                    const float w = q[0] * pm.m[k] + q[1] * pm.m[4 + k] + q[2] * pm.m[8 + k] + pm.m[12 + k];
+                    p.lo[k] = std::min(p.lo[k], w);
+                    p.hi[k] = std::max(p.hi[k], w);
+                }
+            parts.push_back(p);
+        }
+    }
+    // port 10809: repeats of a model (same atomic, mesh and place) counted once, the drawn one kept (10808 kept the first
+    // after sorting and then looked for the drawn one, which it had sometimes dropped)
+    std::stable_partition(parts.begin(), parts.end(), [](const Part &p) { return p.self; });
+    std::vector<Part> kept;
+    kept.reserve(parts.size());
+    for (const Part &p : parts)
+    {
+        bool rep = false;
+        for (const Part &k : kept)
+            if (k.atomic == p.atomic && k.mi == p.mi && std::memcmp(k.mat, p.mat, 16 * sizeof(float)) == 0)
+            {
+                rep = true;
+                break;
+            }
+        if (!rep)
+            kept.push_back(p);
+    }
+    parts.swap(kept);
+    std::stable_sort(parts.begin(), parts.end(), [](const Part &a, const Part &b) { return a.atomic != b.atomic ? a.atomic < b.atomic : a.mi < b.mi; });
+    size_t self = parts.size();
+    for (size_t i = 0; i < parts.size(); ++i)
+        if (parts[i].self)
+            self = i;
+    if (self == parts.size())
+        return skip10809("drawn piece not in the frame's list", want);
+    parts[self].in = true;
+    for (bool grew = true; grew;)
+    {
+        grew = false;
+        for (Part &a : parts)
+        {
+            if (a.in)
+                continue;
+            for (const Part &b : parts)
+            {
+                if (!b.in)
+                    continue;
+                bool touch = true;
+                for (int k = 0; k < 3 && touch; ++k)
+                    touch = a.lo[k] <= b.hi[k] + 0.02f && b.lo[k] <= a.hi[k] + 0.02f;
+                if (touch)
+                {
+                    a.in = grew = true;
+                    break;
+                }
+            }
+        }
+    }
+    // the group in world space, part by part (atomic order); ours with 4406's colours, the others' as they came
+    std::vector<float> pw;
+    std::vector<uint8_t> pc;
+    std::vector<int> owner;
+    size_t ourFirst = 0, ourCount = 0, members = 0;
+    int ourOwner = -1;
+    float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+    for (size_t i = 0; i < parts.size(); ++i)
+    {
+        const Part &p = parts[i];
+        if (!p.in)
+            continue;
+        const bool ours = i == self;
+        const Ps2xLibrwPreviewMesh &m = ours ? out : *p.m;
+        const size_t mn = m.pos.size() / 3u / 3u * 3u;
+        if (ours)
+        {
+            ourFirst = pw.size() / 3u;
+            ourCount = mn;
+            ourOwner = static_cast<int>(members);
+        }
+        for (size_t v = 0; v < mn; ++v)
+        {
+            const float *q = &m.pos[v * 3];
+            for (int k = 0; k < 3; ++k)
+            {
+                const float w = q[0] * p.mat[k] + q[1] * p.mat[4 + k] + q[2] * p.mat[8 + k] + p.mat[12 + k];
+                pw.push_back(w);
+                lo[k] = std::min(lo[k], w - 0.2f);
+                hi[k] = std::max(hi[k], w + 0.2f);
+            }
+            for (int k = 0; k < 4; ++k)
+                pc.push_back(m.rgba.size() >= (v + 1u) * 4u ? m.rgba[v * 4 + k] : static_cast<uint8_t>(255u));
+        }
+        for (size_t t = 0; t < mn / 3u; ++t)
+            owner.push_back(static_cast<int>(members));
+        ++members;
+    }
+    const size_t n = pw.size() / 3u;
+    if (members < 2u)
+        return skip10809("no piece next to it", want);
+    if (ourOwner < 0 || ourCount < 3u || n > 4096u || out.pos.size() / 3u != ourCount)
+        return skip10809("too many corners or a bad count", want);
+    // the level's triangles with this texture next to the whole group (as 10801 gathers them for one piece)
+    std::vector<float> lw;
+    std::vector<uint8_t> lc;
+    std::vector<std::shared_ptr<const Ps2xLibrwPreviewWorld>> worlds;
+    ps2xLibrwPreviewWorlds(worlds);
+    for (uint32_t guest : guests)
+        for (const auto &w : worlds)
+        {
+            if (!w || w->guest != guest)
+                continue;
+            for (const Ps2xLibrwPreviewMesh &m : w->meshes)
+            {
+                const size_t mn = m.pos.size() / 3u;
+                if (m.seeThrough || !m.prelit || m.rgba.size() < mn * 4u || name8302(m.texture) != want)
+                    continue;
+                for (size_t t = 0; t + 2 < mn; t += 3)
+                {
+                    bool near = false;
+                    for (size_t c = t; c < t + 3 && !near; ++c)
+                        near = m.pos[c * 3] >= lo[0] && m.pos[c * 3] <= hi[0] && m.pos[c * 3 + 1] >= lo[1] && m.pos[c * 3 + 1] <= hi[1] &&
+                               m.pos[c * 3 + 2] >= lo[2] && m.pos[c * 3 + 2] <= hi[2];
+                    if (!near)
+                        continue;
+                    lw.insert(lw.end(), &m.pos[t * 3], &m.pos[t * 3] + 9);
+                    lc.insert(lc.end(), &m.rgba[t * 4], &m.rgba[t * 4] + 12);
+                }
+            }
+        }
+    if (lw.size() < 9u || lw.size() / 3u > 30000u)
+        return skip10809(lw.size() < 9u ? "no level floor with its texture next to it" : "too much level next to it", want);
+    // port 10809: the level's triangles of any texture next to the group (walls, the door threshold's front), for the tuck
+    std::vector<float> ww;
+    if (tuck10809On())
+        for (uint32_t guest : guests)
+            for (const auto &w : worlds)
+            {
+                if (!w || w->guest != guest)
+                    continue;
+                for (const Ps2xLibrwPreviewMesh &m : w->meshes)
+                {
+                    const size_t mn = m.pos.size() / 3u;
+                    if (m.seeThrough)
+                        continue;
+                    for (size_t t = 0; t + 2 < mn && ww.size() / 3u < 30000u; t += 3)
+                    {
+                        bool near = false;
+                        for (size_t c = t; c < t + 3 && !near; ++c)
+                            near = m.pos[c * 3] >= lo[0] && m.pos[c * 3] <= hi[0] && m.pos[c * 3 + 1] >= lo[1] && m.pos[c * 3 + 1] <= hi[1] &&
+                                   m.pos[c * 3 + 2] >= lo[2] && m.pos[c * 3 + 2] <= hi[2];
+                        if (near)
+                            ww.insert(ww.end(), &m.pos[t * 3], &m.pos[t * 3] + 9);
+                    }
+                }
+            }
+    const int moved = ps2xSeam10801Fit(pw.data(), pc.data(), n, lw.data(), lc.data(), lw.size() / 3u, snap, 0.02f, 0.012f);
+    Ps2xWeld10808Out wo;
+    const int splits = ps2xWeld10809(pw.data(), n, owner.data(), lw.data(), lw.size() / 3u, ww.empty() ? nullptr : ww.data(), ww.size() / 3u,
+                                     ww.empty() ? 0.0f : 0.003f, 0.003f, 0.0005f, ourOwner, &wo); // (port 10809: the tuck)
+    if (splits < 0 || wo.n < 3u)
+    {
+        ps2xWeld10808Free(&wo);
+        return skip10809("weld failed", want);
+    }
+    // our triangles, split: corners carried over from the triangle each came from (uv, the fitted colour, normal)
+    const std::vector<float> uv0 = out.uv, nrm0 = out.nrm;
+    const bool hasUv = uv0.size() >= ourCount * 2u, hasNrm = nrm0.size() >= ourCount * 3u;
+    auto world = std::make_shared<Ps2xLibrwPreviewMesh>(out);
+    for (Ps2xLibrwPreviewMesh *dst : {&out, world.get()})
+    {
+        dst->pos.assign(wo.n * 3u, 0.0f);
+        dst->rgba.assign(wo.n * 4u, static_cast<uint8_t>(255u));
+        if (hasUv)
+            dst->uv.assign(wo.n * 2u, 0.0f);
+        if (hasNrm)
+            dst->nrm.assign(wo.n * 3u, 0.0f);
+    }
+    for (size_t c = 0; c < wo.n; ++c)
+    {
+        const size_t lt = static_cast<size_t>(wo.tri[c]) - ourFirst / 3u; // our own triangle
+        const float *w = &wo.bary[c * 3];
+        std::memcpy(&world->pos[c * 3], &wo.pos[c * 3], 3 * sizeof(float));
+        ps2xSeam10801ToLocal(mat, &wo.pos[c * 3], &out.pos[c * 3]);
+        for (int k = 0; k < 4; ++k)
+        {
+            float a = 0.0f;
+            for (int j = 0; j < 3; ++j)
+                a += w[j] * pc[(ourFirst + lt * 3u + static_cast<size_t>(j)) * 4u + static_cast<size_t>(k)];
+            out.rgba[c * 4 + k] = world->rgba[c * 4 + k] = static_cast<uint8_t>(std::clamp(a + 0.5f, 0.0f, 255.0f));
+        }
+        if (hasUv)
+            for (int k = 0; k < 2; ++k)
+            {
+                float a = 0.0f;
+                for (int j = 0; j < 3; ++j)
+                    a += w[j] * uv0[(lt * 3u + static_cast<size_t>(j)) * 2u + static_cast<size_t>(k)];
+                out.uv[c * 2 + k] = world->uv[c * 2 + k] = a;
+            }
+        if (hasNrm)
+        {
+            float nl[3] = {0.0f, 0.0f, 0.0f};
+            for (int k = 0; k < 3; ++k)
+                for (int j = 0; j < 3; ++j)
+                    nl[k] += w[j] * nrm0[(lt * 3u + static_cast<size_t>(j)) * 3u + static_cast<size_t>(k)];
+            for (int k = 0; k < 3; ++k)
+            {
+                out.nrm[c * 3 + k] = nl[k];
+                world->nrm[c * 3 + k] = nl[0] * mat[k] + nl[1] * mat[4 + k] + nl[2] * mat[8 + k];
+            }
+        }
+    }
+    const size_t outTris = wo.n / 3u;
+    ps2xWeld10808Free(&wo);
+    World10808 &rec = g_world10808[&out];
+    std::memcpy(rec.m, mat, sizeof rec.m);
+    rec.mesh = world;
+    std::fprintf(stderr, "[fixes] port 10808: piece texture %s: welded with %zu pieces next to it (%zu corners in all, %d fitted), %zu -> %zu triangles (%d edge splits)\n",
+                 src.texture.c_str(), members - 1u, n, moved, ourCount / 3u, outTris, splits);
+    return true;
+}
+
+void seam10801(Ps2xLibrwPreviewMesh &out, const Ps2xLibrwPreviewMesh &src, const float *mat, const std::vector<uint32_t> &guests)
+{
+    static const bool off = []
+    {
+        const char *e = std::getenv("PS2X_10801_OFF");
+        const bool o = e && e[0] == '1';
+        std::fprintf(stderr, "[fixes] port 10801: breakable pieces fitted into the level's hole (no cracks, same colour at the edge)%s\n", o ? " - OFF" : "");
+        return o;
+    }();
+    static const float snap = []
+    {
+        const char *e = std::getenv("PS2X_10801_SNAP_CM");
+        const float cm = e && *e ? static_cast<float>(std::atof(e)) : 5.0f;
+        return std::clamp(cm, 0.0f, 20.0f) * 0.01f;
+    }();
+    if (off || !ps2xPs2FixesOn())
+        return;
+    const size_t n = out.pos.size() / 3u;
+    if (n < 3u || n > 4096u)
+        return;
+    if (group10808(out, src, mat, guests, snap)) // port 10808: the whole floor at once, welded
+        return;
+    std::vector<float> pw(n * 3u);
+    float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+    for (size_t v = 0; v < n; ++v)
+    {
+        const float *p = &out.pos[v * 3];
+        for (int k = 0; k < 3; ++k)
+        {
+            pw[v * 3 + k] = p[0] * mat[k] + p[1] * mat[4 + k] + p[2] * mat[8 + k] + mat[12 + k];
+            lo[k] = std::min(lo[k], pw[v * 3 + k] - 0.2f);
+            hi[k] = std::max(hi[k], pw[v * 3 + k] + 0.2f);
+        }
+    }
+    // the level's triangles with the piece's texture (as 8302 names it) next to it, with their baked colours
+    const std::string want = name8302(src.texture);
+    std::vector<float> lw;
+    std::vector<uint8_t> lc;
+    std::vector<std::shared_ptr<const Ps2xLibrwPreviewWorld>> worlds;
+    ps2xLibrwPreviewWorlds(worlds);
+    for (uint32_t guest : guests)
+        for (const auto &w : worlds)
+        {
+            if (!w || w->guest != guest)
+                continue;
+            for (const Ps2xLibrwPreviewMesh &m : w->meshes)
+            {
+                const size_t mn = m.pos.size() / 3u;
+                if (m.seeThrough || !m.prelit || m.rgba.size() < mn * 4u || name8302(m.texture) != want)
+                    continue;
+                for (size_t t = 0; t + 2 < mn; t += 3)
+                {
+                    bool near = false;
+                    for (size_t c = t; c < t + 3 && !near; ++c)
+                        near = m.pos[c * 3] >= lo[0] && m.pos[c * 3] <= hi[0] && m.pos[c * 3 + 1] >= lo[1] && m.pos[c * 3 + 1] <= hi[1] &&
+                               m.pos[c * 3 + 2] >= lo[2] && m.pos[c * 3 + 2] <= hi[2];
+                    if (!near)
+                        continue;
+                    lw.insert(lw.end(), &m.pos[t * 3], &m.pos[t * 3] + 9);
+                    lc.insert(lc.end(), &m.rgba[t * 4], &m.rgba[t * 4] + 12);
+                }
+            }
+        }
+    if (lw.size() < 9u || lw.size() / 3u > 30000u)
+        return;
+    const int moved = ps2xSeam10801Fit(pw.data(), out.rgba.data(), n, lw.data(), lc.data(), lw.size() / 3u, snap, 0.02f, 0.012f);
+    for (size_t v = 0; v < n; ++v)
+        ps2xSeam10801ToLocal(mat, &pw[v * 3], &out.pos[v * 3]);
+    std::fprintf(stderr, "[fixes] port 10801: piece texture %s: %d of %zu corners fitted to the level (%zu level triangles next to it)\n",
+                 src.texture.c_str(), moved, n, lw.size() / 9u);
+}
+
 struct Baked4406
 {
     uint64_t levelKey = 0;
@@ -2748,6 +4531,20 @@ const Ps2xLibrwPreviewMesh *baked4406(uint32_t atomic, const Ps2xLibrwPreviewMes
         return on;
     }();
     if (k8306 && listed && b.mesh && b.levelKey == g.key && b.keptVerts > 0)
+        return b.mesh.get();
+    // port 9609 (12-17 12:27 AM CT after 9607, room 204 dark: "The cooler lid is still orangish, the flashlight hits
+    // it now at least"): a piece the game moves after 4406 baked it (the heart cooler's lid, lifted off) lost the level's
+    // colours and 9607 lit it by its lights, and the lamp nearest it is orange (0.79 0.68 0.58). Any baked piece now keeps
+    // the colours it got where it rested, as 8306 does for the listed planks; its shape and place still follow the game.
+    // PS2X_9609_OFF=1: worked out again / left alone once it moves (4406 / 9607)
+    static const bool k9609 = []
+    {
+        const char *e = std::getenv("PS2X_9609_OFF");
+        const bool on = !(e && e[0] == '1');
+        std::fprintf(stderr, "[librw draw] port 9609: moved pieces keep the level colours of where they rested (PS2X_9609_OFF=1: off)%s\n", on ? "" : " - OFF");
+        return on;
+    }();
+    if (k9609 && !listed && b.mesh && b.levelKey == g.key && b.keptVerts > 0)
         return b.mesh.get();
     if (b.mesh && b.levelKey == g.key && ++b.moves >= 2 && !listed)
     {
@@ -2834,6 +4631,9 @@ const Ps2xLibrwPreviewMesh *baked4406(uint32_t atomic, const Ps2xLibrwPreviewMes
     out.lit = true;
     if (!listed && static_cast<size_t>(b.keptVerts) * 2u < n) // (not a piece of the level here)
         b.keptVerts = 0;
+    g_world10808.erase(&out); // port 10808: a new bake, its welded copy made again
+    if (b.keptVerts > 0)
+        seam10801(out, src, mat, guests);
     if (b.keptVerts == 0)
         return nullptr;
     std::fprintf(stderr, "[fixes] port 4406: piece %08x texture %s drawn with the level's baked colours (%d of %zu corners had level near them)\n",
@@ -3086,10 +4886,26 @@ void matOf(DrawParams &d, bool on, uint32_t c)
 
 // a model's place in a torch room (0216 / 0231 / 0235)
 // port 7204: an item 7203 darkens with the light picture (the same test as modelLightPic's)
+// port 9607 (12-17 12:12 AM CT, room 204 dark, the heart cooler: "the light sorta pops onto it ... light from the
+// flashlight doesn't shine onto it either", the same with play_9600_off.bat): the lid is a still model while it sits on
+// the cooler, so 4406 gives it the level's baked colours and 7500 darkens it by the light picture. Once the game moves it
+// (taken off), 4406 leaves it alone (a moving piece) and it falls back to a group 0x01 prop: drawn after the multiply,
+// lit only by the room's orange lamp, no flashlight: it pops bright orange. A piece 4406 once baked now stays darkened
+// by the light picture after it moves, lit by its lights as 7203's floor items are (dark in the dark, lit where the
+// flashlight falls). With PS2 BUG FIXES on (as 7203). PS2X_9607_OFF=1: as before
+std::set<std::pair<uint32_t, const void *>> g_onceBaked9607;
+bool onceBaked9607(const Ps2xLibrwPreviewModel &pm)
+{
+    static const bool off = envFlag("PS2X_9607_OFF", false);
+    return !off && !pm.character && pm.posed.empty() && !pm.offscreen && ps2xPs2FixesOn() &&
+           g_onceBaked9607.count({pm.atomic, static_cast<const void *>(pm.mesh.get())}) != 0u;
+}
 bool item7203(const Ps2xLibrwDrawScene &scene, const Ps2xLibrwPreviewModel &pm)
 {
     static const bool off7203 = envFlag("PS2X_7203_OFF", false);
     static const bool kGroupsOld = envFlag("PS2X_LIBRW_GROUPS_OLD", false);
+    if (scene.lightPicDrawn && onceBaked9607(pm)) // port 9607
+        return true;
     return scene.lightPicDrawn && !off7203 && !kGroupsOld && (pm.renderGroups & 0x10u) != 0u && !pm.character &&
            pm.posed.empty() && !pm.offscreen && ps2xPs2FixesOn();
 }
@@ -3105,6 +4921,8 @@ int modelLightPic(const Ps2xLibrwDrawScene &scene, const Ps2xLibrwPreviewModel &
     if (!scene.lightPicDrawn)
         return 0;
     const uint32_t grp = pm.renderGroups & 0xFFu;
+    if (onceBaked9607(pm)) // port 9607: a 4406 piece the game moved stays under the light picture
+        return 2;
     // port 7203 (PS2 BUG FIXES): ITEMS LIT UP IN A DARK TORCH ROOM (12-05 list: "items still lit up in the dark in
     // the sanitarium otherworld laundry room", sa_1_laundry_d). Items lying on the floor are in render group 0x10 as
     // well as 0x01 (SetupItem_191B50 -> 0x192138; game_mechanics.md part 1); in a torch room the PS2 draws group 0x01
@@ -3137,6 +4955,62 @@ bool off6003()
     static const bool v = [] { const char *e = std::getenv("PS2X_6003_OFF"); return e && e[0] == '1'; }();
     return v;
 }
+// port 9602: every value HostGlState keeps, asked of the driver (the active unit put back after the units are read)
+void glAsk9602(Ps2xGl9602 &g)
+{
+    g.blend = glIsEnabled(GL_BLEND) ? 1u : 0u;
+    g.depthTest = glIsEnabled(GL_DEPTH_TEST) ? 1u : 0u;
+    g.cull = glIsEnabled(GL_CULL_FACE) ? 1u : 0u;
+    g.stencil = glIsEnabled(GL_STENCIL_TEST) ? 1u : 0u;
+    g.scissor = glIsEnabled(GL_SCISSOR_TEST) ? 1u : 0u;
+    GLboolean b = GL_TRUE, cm[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
+    glGetBooleanv(GL_DEPTH_WRITEMASK, &b);
+    g.depthMask = b ? 1u : 0u;
+    glGetBooleanv(GL_COLOR_WRITEMASK, cm);
+    for (int i = 0; i < 4; ++i)
+        g.colorMask[i] = cm[i] ? 1u : 0u;
+    GLint v = 0;
+    auto geti = [&](GLenum e) { v = 0; glGetIntegerv(e, &v); return static_cast<int>(v); };
+    g.depthFunc = geti(GL_DEPTH_FUNC);
+    g.cullMode = geti(GL_CULL_FACE_MODE);
+    g.frontFace = geti(GL_FRONT_FACE);
+    g.program = geti(GL_CURRENT_PROGRAM);
+    g.arrayBuf = geti(GL_ARRAY_BUFFER_BINDING);
+    g.vao = geti(GL_VERTEX_ARRAY_BINDING);
+    g.srcRgb = geti(GL_BLEND_SRC_RGB);
+    g.dstRgb = geti(GL_BLEND_DST_RGB);
+    g.srcA = geti(GL_BLEND_SRC_ALPHA);
+    g.dstA = geti(GL_BLEND_DST_ALPHA);
+    g.eqRgb = geti(GL_BLEND_EQUATION_RGB);
+    g.eqA = geti(GL_BLEND_EQUATION_ALPHA);
+    g.activeTex = geti(GL_ACTIVE_TEXTURE);
+    for (int i = 0; i < 4; ++i)
+    {
+        glActiveTexture(GL_TEXTURE0 + i);
+        g.units[i] = geti(GL_TEXTURE_BINDING_2D);
+    }
+    glActiveTexture(static_cast<GLenum>(g.activeTex));
+}
+// port 9602: the caller's OpenGL state as kept by ps2x_glstate_9602.c (asked of the driver only when not known yet, and
+// on its checks); false: 9602 off or not in use (the callers ask the driver themselves, as before)
+bool glState9602(Ps2xGl9602 &g)
+{
+    Ps2xGl9602 kept;
+    const int r = ps2xGl9602Get(&kept);
+    if (r < 0)
+        return false;
+    if (r > 0 && !ps2xGl9602Verify())
+    {
+        g = kept;
+        return true;
+    }
+    glAsk9602(g);
+    if (r > 0)
+        ps2xGl9602Compare(&kept, &g); // (a difference: logged, 9602 off from now; g is the driver's either way)
+    ps2xGl9602Put(&g);
+    return true;
+}
+
 struct GlRead6003
 {
     bool have = false;
@@ -3144,6 +5018,25 @@ struct GlRead6003
     GLint srcRgb = 0, dstRgb = 0, srcA = 0, dstA = 0, eqRgb = 0, eqA = 0, depthFunc = 0, cullMode = 0, frontFace = 0;
     void read()
     {
+        Ps2xGl9602 g9602; // port 9602: kept, not asked
+        if (glState9602(g9602))
+        {
+            blend = g9602.blend;
+            srcRgb = g9602.srcRgb;
+            dstRgb = g9602.dstRgb;
+            srcA = g9602.srcA;
+            dstA = g9602.dstA;
+            eqRgb = g9602.eqRgb;
+            eqA = g9602.eqA;
+            depthTest = g9602.depthTest;
+            depthMask = g9602.depthMask;
+            depthFunc = g9602.depthFunc;
+            cull = g9602.cull;
+            cullMode = g9602.cullMode;
+            frontFace = g9602.frontFace;
+            have = true;
+            return;
+        }
         blend = glIsEnabled(GL_BLEND);
         glGetIntegerv(GL_BLEND_SRC_RGB, &srcRgb);
         glGetIntegerv(GL_BLEND_DST_RGB, &dstRgb);
@@ -3170,6 +5063,36 @@ struct HostGlState
     GLint units[4] = {};
     void save(const GlRead6003 *known = nullptr) // (port 6003: known = the blend / depth / cull state just read)
     {
+        Ps2xGl9602 g; // port 9602: the state kept as it was set, not asked of the driver
+        if (glState9602(g))
+        {
+            depthTest = g.depthTest;
+            blend = g.blend;
+            cull = g.cull;
+            stencil = g.stencil;
+            scissor = g.scissor;
+            depthMask = g.depthMask;
+            for (int i = 0; i < 4; ++i)
+                colorMask[i] = g.colorMask[i];
+            depthFunc = g.depthFunc;
+            cullMode = g.cullMode;
+            frontFace = g.frontFace;
+            program = g.program;
+            activeTex = g.activeTex;
+            for (int i = 0; i < 4; ++i)
+                units[i] = g.units[i];
+            tex2D = units[0];
+            arrayBuf = g.arrayBuf;
+            vao = g.vao;
+            srcRgb = g.srcRgb;
+            dstRgb = g.dstRgb;
+            srcA = g.srcA;
+            dstA = g.dstA;
+            eqRgb = g.eqRgb;
+            eqA = g.eqA;
+            glActiveTexture(GL_TEXTURE0); // (as the units' reading below always left it)
+            return;
+        }
         const bool k = known && known->have;
         depthTest = k ? known->depthTest : glIsEnabled(GL_DEPTH_TEST);
         blend = k ? known->blend : glIsEnabled(GL_BLEND);
@@ -3272,7 +5195,7 @@ void envPass4413(const Ps2xLibrwDrawScene &scene, const Ps2xLibrwPreviewMesh &m,
 {
     if (!g_cur || m.envTexture.empty() || m.envCoef <= 0.0f || d.lightPic == 1)
         return;
-    Raster *er = scene.textures ? rasterFor(m.envTexture, false, stats.textures, true) : nullptr; // (port 5600: bound by its id: RGBA)
+    Raster *er = scene.textures ? rasterForMesh9601(m, 2, stats.textures) : nullptr; // (port 5600: bound by its id: RGBA; 9601)
     if (!er)
         return;
     LitShader *E = progReady(scene.hostProgram, scene.fragmentShader, false, nullptr, true);
@@ -3330,7 +5253,7 @@ void envPass4413(const Ps2xLibrwDrawScene &scene, const Ps2xLibrwPreviewMesh &m,
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(-1.0f, -1.0f);
     // (the texture with its alpha: an env-masked one is drawn from its opaque copy, but fbAlpha needs the alpha)
-    Raster *withAlpha = rasterFor(m.texture, false, stats.textures);
+    Raster *withAlpha = rasterForMesh9601(m, 0, stats.textures); // (port 9601)
     drawList(m, posed, world, matColour, withAlpha ? withAlpha : base, true, stats, &d, posedNrm);
     glPolygonOffset(0.0f, 0.0f);
     glDisable(GL_POLYGON_OFFSET_FILL);
@@ -3377,13 +5300,15 @@ bool warmUp5301(unsigned host, const char *fs)
         (void)already;
         return false;
     }
-    // the texts, as progReady makes them
+    // the texts, as progReady makes them (port 8152: and 8151's early program, so none is built during play)
     const bool shine = env4413On();
-    for (int k = 0; k < (shine ? 2 : 1); ++k)
+    for (int k = 0; k < 3; ++k)
     {
-        Build5301 &job = b.jobs[{static_cast<GLuint>(host), k == 1}];
+        if ((k == 1 && !shine) || (k == 2 && !on8151()))
+            continue;
+        Build5301 &job = b.jobs[{static_cast<GLuint>(host), k}];
         g_capture5301 = &job;
-        progReady(host, fs, false, nullptr, k == 1);
+        progReady(host, fs, false, nullptr, k == 1, k == 2);
         g_capture5301 = nullptr;
         if (job.vs.empty() || job.fs.empty())
         {
@@ -3481,6 +5406,8 @@ bool finish5301(unsigned host, const char *fs)
     progReady(host, fs);
     if (env4413On())
         progReady(host, fs, false, nullptr, true);
+    if (on8151()) // (port 8152)
+        progReady(host, fs, false, nullptr, false, true);
     glUseProgram(static_cast<GLuint>(prev));
     gl3::ps2xForgetGlState(); // (librw sets its own state again at its next draw)
     std::fprintf(stderr, "[librw draw] port 5301: librw's lit programs for program %u ready (the window's thread spent %.0f ms on them)\n", host,
@@ -3491,6 +5418,7 @@ bool finish5301(unsigned host, const char *fs)
 
 // port 4438: librw's lit program (and the 4413 shine variant) for the preview's program `host`, built now (boot) instead
 // of on the first lit 3D frame; true once done (or when there is nothing to do), false while librw isn't running yet
+bool ps2xBootPictureShown9315(); // port 9315 (ps2x_gfx_ogl.cpp)
 bool ps2xLibrwDrawWarmUp4438(unsigned host, const char *fs)
 {
     if (off4438() || !host || !fs)
@@ -3499,12 +5427,23 @@ bool ps2xLibrwDrawWarmUp4438(unsigned host, const char *fs)
         return false;
     if (!off5301() && warmUp5301(host, fs)) // port 5301: on the helper thread (false while it works)
         return builds5301().done.load() && finish5301(host, fs);
+    // port 9315 (12-19: "The first loading screen was skipped", "is it skipped in our code now? Or maybe not
+    // rendered"): not rendered. Since 10510 (OpenGL through the shared base, Ally runs 318 on) 5301 has no helper
+    // context, so this boot build runs on the window's thread: 7.0-9.8 s on the Ally X's AMD driver (runs 318-329: "ready
+    // at boot in 6908-9754 ms"; run 317 and before: on 5301's helper), right after the window opens, while the game
+    // draws its first pictures; the window shows none of them, its first is flip 4 (the save check) at 12.3 s. Now it
+    // waits (tried again each frame) until the window has shown the game's newest picture, so the loading screen comes
+    // up first, as 9314 does for 7608's list. PS2X_9315_OFF=1: at once, as before
+    if (!ps2xBootPictureShown9315())
+        return false;
     GLint prev = 0;
     glGetIntegerv(GL_CURRENT_PROGRAM, &prev);
     const auto t0 = std::chrono::steady_clock::now();
     progReady(host, fs);
     if (env4413On())
         progReady(host, fs, false, nullptr, true);
+    if (on8151()) // (port 8152: 8151's early program at boot too, never during play)
+        progReady(host, fs, false, nullptr, false, true);
     glUseProgram(static_cast<GLuint>(prev));
     gl3::ps2xForgetGlState(); // (librw sets its own state again at its next draw)
     std::fprintf(stderr, "[librw draw] port 4438: librw's lit programs for program %u ready at boot in %.0f ms\n", host,
@@ -3697,9 +5636,99 @@ bool outOfView8104(const Ps2xLibrwPreviewMesh &m, const Ps2xLibrwDrawScene &scen
     return false;
 }
 
+// port 8155 (12-12: "look at the fire code completely"; the burning-house cutscene costs more than the fire
+// alone): log only. The game draws its alpha pass one see-through model at a time with each model's particles right
+// after it (0x1DC6E8 / 0x1DC588); we keep that order (4418/4423) by drawing the pass's models in runs between the
+// particles, each run one call here -- up to ~1,500 a second in the burning house, each saving and restoring the GL
+// state and setting up the lit program again. This times each call (its set-up, and all of it) and the host draws
+// (particles, shadows, silhouettes), so the next fix goes where the time is. Every 5 s while it matters:
+// "[librw draw] port 8155: per second ...". PS2X_8155_OFF=1: nothing.
+namespace
+{
+bool on8155()
+{
+    static const bool v = [] { const char *e = std::getenv("PS2X_8155_OFF"); return !(e && e[0] && e[0] != '0'); }();
+    return v;
+}
+int64_t ns8155() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+// [0] the frame's own passes (part 0/1), [1] the alpha pass's runs (part 2), [2] host draws
+uint64_t g_n8155[3] = {}, g_setupNs8155[3] = {}, g_allNs8155[3] = {}, g_maxNs8155[3] = {};
+int64_t g_logAt8155 = 0;
+// port 8156 (log only, with 8155): a host draw's time in parts -- [0] reading the GL state + the program, [1] saving the
+// state + librw's states + texture + values copied, [2] the vertices and the draw, [3] putting the state back -- and
+// counts: [0] full value copies, [1] 2D (raylib's own texture), [2] game textures, [3] no texture, [4] kept vertices,
+// [5] vertices filled, [6] vertices in all, [7] raylib fallbacks
+uint64_t g_partNs8156[4] = {}, g_count8156[8] = {};
+void log8155()
+{
+    const int64_t now = ns8155();
+    if (g_logAt8155 == 0)
+        g_logAt8155 = now;
+    if (now - g_logAt8155 < 5000000000ll)
+        return;
+    const double secs = static_cast<double>(now - g_logAt8155) / 1e9;
+    g_logAt8155 = now;
+    if (g_n8155[1] + g_n8155[2] >= 500u)
+    {
+        auto per = [](uint64_t ns, uint64_t n) { return n ? static_cast<double>(ns) / static_cast<double>(n) / 1000.0 : 0.0; };
+        std::fprintf(stderr, "[librw draw] port 8155: per second: %.0f frame passes (set-up %.1f us, all %.1f us each, longest %.2f ms), "
+                             "%.0f alpha-pass runs (set-up %.1f us, all %.1f us each, longest %.2f ms), %.0f host draws (%.1f us each); "
+                             "CPU ms a second: passes %.1f, runs %.1f (of it set-up %.1f), host draws %.1f\n",
+                     g_n8155[0] / secs, per(g_setupNs8155[0], g_n8155[0]), per(g_allNs8155[0], g_n8155[0]), g_maxNs8155[0] / 1e6,
+                     g_n8155[1] / secs, per(g_setupNs8155[1], g_n8155[1]), per(g_allNs8155[1], g_n8155[1]), g_maxNs8155[1] / 1e6,
+                     g_n8155[2] / secs, per(g_allNs8155[2], g_n8155[2]),
+                     g_allNs8155[0] / 1e6 / secs, g_allNs8155[1] / 1e6 / secs, g_setupNs8155[1] / 1e6 / secs, g_allNs8155[2] / 1e6 / secs);
+        const double h = g_n8155[2] ? static_cast<double>(g_n8155[2]) : 1.0;
+        std::fprintf(stderr, "[librw draw] port 8156: a host draw: read state %.1f us, save + set up %.1f us, vertices + draw %.1f us, "
+                             "put back %.1f us; per second: %.0f full value copies, %.0f 2D (raylib texture), %.0f game textures, %.0f no texture, "
+                             "%.0f kept vertex lists, %.0f filled, %.1f vertices each, %.0f left to raylib\n",
+                     g_partNs8156[0] / h / 1000.0, g_partNs8156[1] / h / 1000.0, g_partNs8156[2] / h / 1000.0, g_partNs8156[3] / h / 1000.0,
+                     g_count8156[0] / secs, g_count8156[1] / secs, g_count8156[2] / secs, g_count8156[3] / secs, g_count8156[4] / secs,
+                     g_count8156[5] / secs, g_count8156[6] / h, g_count8156[7] / secs);
+    }
+    for (int k = 0; k < 4; ++k)
+        g_partNs8156[k] = 0u;
+    for (int k = 0; k < 8; ++k)
+        g_count8156[k] = 0u;
+    for (int k = 0; k < 3; ++k)
+        g_n8155[k] = g_setupNs8155[k] = g_allNs8155[k] = g_maxNs8155[k] = 0u;
+}
+struct Time8155
+{
+    int kind = -1;
+    int64_t from = 0, setupAt = 0;
+    explicit Time8155(int k) : kind(on8155() ? k : -1), from(kind >= 0 ? ns8155() : 0) {}
+    void setupDone() { if (kind >= 0) setupAt = ns8155(); }
+    ~Time8155()
+    {
+        if (kind < 0)
+            return;
+        const int64_t now = ns8155();
+        const uint64_t all = static_cast<uint64_t>(now - from);
+        ++g_n8155[kind];
+        g_allNs8155[kind] += all;
+        if (setupAt)
+            g_setupNs8155[kind] += static_cast<uint64_t>(setupAt - from);
+        if (all > g_maxNs8155[kind])
+            g_maxNs8155[kind] = all;
+        if (kind != 2)
+            log8155();
+    }
+    Time8155(const Time8155 &) = delete;
+    Time8155 &operator=(const Time8155 &) = delete;
+};
+} // namespace
+
 bool ps2xLibrwDrawScene(const Ps2xLibrwDrawScene &scene, Ps2xLibrwDrawStats &stats)
 {
+    // port 8702: this frame's see-through and part-clear lists come from the drawing thread's frame arena (no malloc
+    // and free for them every frame); all of it is let go in one step when this function returns. PS2X_8702_OFF=1:
+    // plain new/delete, as before
+    ShoArena *const fa8702 = ps2xFrameArena8702();
+    ShoArenaScope scope8702(fa8702);
     stats = Ps2xLibrwDrawStats{};
+    g_now9601 = std::chrono::steady_clock::now(); // port 9601: (a handle's draw marks its texture used at the scene's start)
+    ps2xGl9602Forget(); // port 9602: the scene's own save below asks everything once a frame (anything missed is mended)
     pass8141(); // port 8141 (log only)
     { // port 8104: the count every 30 s
         static auto s_log8104 = std::chrono::steady_clock::now();
@@ -3724,6 +5753,8 @@ bool ps2xLibrwDrawScene(const Ps2xLibrwDrawScene &scene, Ps2xLibrwDrawStats &sta
     }
     if (!ps2xLibrwDrawOn())
         return false;
+    const Draw8153 draw8153; // port 8153: the drawing from here is marked
+    Time8155 time8155(scene.seePart4419 == 2 ? 1 : 0); // port 8155 (log only)
     const auto t0 = std::chrono::steady_clock::now();
 
     static int errChecks = 0; // the first frames: OpenGL errors librw's drawing caused, logged
@@ -3784,6 +5815,7 @@ bool ps2xLibrwDrawScene(const Ps2xLibrwDrawScene &scene, Ps2xLibrwDrawStats &sta
     float view[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     gl3::setProjectionMatrix(const_cast<float *>(scene.proj));
     gl3::setViewMatrix(view);
+    time8155.setupDone(); // port 8155
 
     SetRenderState(FOGENABLE, 0);
     SetRenderState(TEXTUREFILTER, Texture::LINEAR);
@@ -3797,7 +5829,7 @@ bool ps2xLibrwDrawScene(const Ps2xLibrwDrawScene &scene, Ps2xLibrwDrawStats &sta
     SetRenderState(CULLMODE, CULLNONE);
 
     g_pspLights4427 = scene.pspLights4427; // port 4427
-    std::vector<SeeThrough> see;
+    ShoArenaVector<SeeThrough> see{ShoArenaAllocator<SeeThrough>(fa8702)}; // (port 8702)
     auto dist2 = [&](const float *c)
     {
         const float dx = c[0] - scene.camPos[0], dy = c[1] - scene.camPos[1], dz = c[2] - scene.camPos[2];
@@ -3827,7 +5859,7 @@ bool ps2xLibrwDrawScene(const Ps2xLibrwDrawScene &scene, Ps2xLibrwDrawStats &sta
             DrawParams d;
             float cut, dist;
         };
-        std::vector<Soft4424> soft4424;
+        ShoArenaVector<Soft4424> soft4424{ShoArenaAllocator<Soft4424>(fa8702)}; // (port 8702)
         std::vector<std::shared_ptr<const Ps2xLibrwPreviewWorld>> worlds;
         ps2xLibrwPreviewWorlds(worlds);
         for (uint32_t guest : scene.worlds)
@@ -3923,7 +5955,7 @@ bool ps2xLibrwDrawScene(const Ps2xLibrwDrawScene &scene, Ps2xLibrwDrawStats &sta
                     }
                 }
                 SetRenderState(CULLMODE, levelCull);
-                Raster *r = scene.textures ? rasterFor(m.texture, m.alphaIsEnvMask, stats.textures) : nullptr;
+                Raster *r = scene.textures ? rasterForMesh9601(m, m.alphaIsEnvMask ? 1 : 0, stats.textures) : nullptr; // (port 9601)
                 DrawParams d = level;
                 d.prelit = worldPrelit(m);
                 d.envMask = m.alphaIsEnvMask ? 1 : 0;
@@ -3994,11 +6026,318 @@ bool ps2xLibrwDrawScene(const Ps2xLibrwDrawScene &scene, Ps2xLibrwDrawStats &sta
         int cull;
         float dist;
     };
-    std::vector<Soft7501> soft7501;
+    ShoArenaVector<Soft7501> soft7501{ShoArenaAllocator<Soft7501>(fa8702)}; // (port 8702)
     const float cut7501 = levelGsCut4424(scene.worlds.empty() ? 0u : scene.worlds.front());
 
     // the models, where the game drew them: solid, cut at 1/8 (the raylib preview's cut-out test)
     setAlphaRef(1.0f / 8.0f);
+    // port 8166 (12-12, the draw queue, step 2: "need everything in one call that can be"): every still model's
+    // solid mesh (props, furniture, debris, trees: not posed characters, no shine pass) was one draw of its own. Now
+    // neighbours in the models' own order that would be drawn the same way -- same texture, addressing, filter, cull,
+    // fade and every shader value but their material colour and moving UVs -- are put into one draw, up to 16: each
+    // keeps its corners in its own space and its own matrix, material colour and moving UVs, picked by the vertex
+    // shader per run of corners (8149 / 8150's runs): the same numbers as drawn alone, in the same order, so the same
+    // picture. A joined set that is the same as last frame's is drawn from the same joined lists (kept on the GPU by
+    // 6000 / 6009). OpenGL only. "[librw draw] port 8166" every 30 s. PS2X_8166_OFF=1: one draw each, as before
+    static const bool k8166env = [] {
+        const char *e = std::getenv("PS2X_8166_OFF");
+        const bool on = !(e && e[0] && e[0] != '0');
+        std::fprintf(stderr, "[librw draw] port 8166: still models' solid neighbours drawn alike put into one draw %s\n",
+                     on ? "(on)" : "(off: PS2X_8166_OFF=1, one draw each)");
+        return on;
+    }();
+    const bool k8166 = k8166env && useLit && runShader8149() && on8150() && g_cur && g_cur->uRuns8147 >= 0 && g_cur->uRunCount8147 >= 0 &&
+                       g_cur->uVals8149 >= 0 && g_cur->uWorlds8150 >= 0 && g_cur->uRunW8150 >= 0;
+    struct Solid8166
+    {
+        const Ps2xLibrwPreviewMesh *m;
+        Raster *r;
+        DrawParams d;
+        Matrix world;
+        uint32_t mc;
+        int cull;
+        GLuint arr = 0;                             // port 9950: its texture's array (0: none) and layer
+        int layer = -1;
+        const std::vector<float> *skin = nullptr;  // port 9950 (posed): a posed piece's bones + weights, and its bones
+        const std::vector<float> *bones = nullptr;
+        bool boxOk = false;                         // port 9950 (grouped): its padded box in the world
+        float box[6] = {0, 0, 0, 0, 0, 0};
+    };
+    std::vector<Solid8166> pend8166;
+    std::vector<Solid8166> stretch9952; // port 9950 (grouped): the still props since the last other draw, in their order
+    struct Merged8166
+    {
+        std::vector<const Ps2xLibrwPreviewMesh *> members;
+        Ps2xLibrwPreviewMesh mm;
+        std::vector<float> mp, mn;
+        std::vector<float> skin; // port 9950 (posed): the joined pieces' bones + weights
+        uint64_t pose9950 = 0;   // port 9950: its number for 8110's check (new each time it is made again: no sums)
+    };
+    static std::deque<Merged8166> s_merged8166; // (by its place in the frame; the same members: as last frame)
+    size_t next8166 = 0;
+    static uint64_t s_draws8166 = 0, s_into8166 = 0, s_reused8166 = 0;
+    static uint64_t s_arr9950 = 0, s_posed9951 = 0, s_posedInto9951 = 0, s_moved9952 = 0, s_stretches9952 = 0; // (port 9950: the log's)
+    // port 8167 (log only; 8166 joined nothing in the 12-12 run): why. [0] candidates, [1] posed, [2] env shine, [3]
+    // no normals / colours / UVs, [4] a next one with another texture, [5] other state, [6] the 16 cap, [7] scenes
+    // without 8166's shader values, [8] scenes, [9] singles drawn alone
+    static uint64_t s_why8167[10] = {};
+    ++s_why8167[8];
+    if (k8166env && !k8166)
+        ++s_why8167[7];
+    static int64_t s_at8166 = 0;
+    auto alike8166 = [](const Solid8166 &a, const Solid8166 &b)
+    {
+        const Ps2xLibrwPreviewMesh &x = *a.m, &y = *b.m;
+        const bool sameTex = (a.r == b.r && x.texture == y.texture) || (a.arr != 0u && a.arr == b.arr); // (port 9950: or one array's layers)
+        if (!sameTex || a.cull != b.cull || (a.skin != nullptr) != (b.skin != nullptr) || a.bones != b.bones || // (port 9950 (posed): one character's bones)
+            x.addrU != y.addrU || x.addrV != y.addrV ||
+            x.filter != y.filter || x.prelit != y.prelit || x.lit != y.lit || x.alphaIsEnvMask != y.alphaIsEnvMask)
+            return false;
+        DrawParams p = a.d, q = b.d; // (all but the material colour's red / green / blue and the moving UVs: each run's own)
+        for (DrawParams *z : {&p, &q})
+        {
+            z->uvOn = 0;
+            std::fill(z->uvU, z->uvU + 3, 0.0f);
+            std::fill(z->uvV, z->uvV + 3, 0.0f);
+            z->mat[0] = z->mat[1] = z->mat[2] = 0.0f;
+        }
+        return std::memcmp(&p, &q, sizeof(DrawParams)) == 0;
+    };
+    auto flush8166 = [&]()
+    {
+        if (pend8166.empty())
+            return;
+        const Solid8166 &f0 = pend8166.front();
+        SetRenderState(CULLMODE, f0.cull);
+        if (pend8166.size() == 1u)
+        {
+            DrawParams d = f0.d;
+            Matrix w = f0.world;
+            if (f0.skin) // port 9950 (posed): a posed piece alone, posed on the GPU as before
+            {
+                tidy8111();
+                g_skinAttr8111 = f0.skin;
+                g_skinBones8111 = f0.bones;
+                g_pose8110 = 0u;
+                drawList(*f0.m, nullptr, nullptr, f0.mc, f0.r, false, stats, &d);
+                g_skinAttr8111 = nullptr;
+                g_skinBones8111 = nullptr;
+            }
+            else
+                drawList(*f0.m, nullptr, &w, f0.mc, f0.r, false, stats, &d);
+            pend8166.clear();
+            return;
+        }
+        if (next8166 >= s_merged8166.size())
+            s_merged8166.emplace_back();
+        Merged8166 &g = s_merged8166[next8166++];
+        bool same = g.members.size() == pend8166.size();
+        for (size_t i = 0; same && i < pend8166.size(); ++i)
+            same = g.members[i] == pend8166[i].m;
+        if (same)
+            ++s_reused8166;
+        else
+        {
+            g.members.clear();
+            const Ps2xLibrwPreviewMesh &first = *f0.m;
+            Ps2xLibrwPreviewMesh &mm = g.mm;
+            mm.texture = first.texture;
+            mm.dualTexture.clear();
+            mm.addrU = first.addrU;
+            mm.addrV = first.addrV;
+            mm.filter = first.filter;
+            mm.prelit = first.prelit;
+            mm.lit = first.lit;
+            mm.alphaIsEnvMask = first.alphaIsEnvMask;
+            mm.seeThrough = first.seeThrough;
+            mm.matIndex = first.matIndex;
+            mm.matColor = first.matColor;
+            mm.liveColor = first.liveColor;
+            mm.pos.clear();
+            mm.nrm.clear();
+            mm.uv.clear();
+            mm.rgba.clear();
+            static uint64_t s_pose9950 = 1ull << 62; // (never a game pose number)
+            g.pose9950 = ++s_pose9950;
+            g.mp.clear();
+            g.mn.clear();
+            g.skin.clear();
+            if (auto kept9951 = g_skinVbo8111.find(&g.skin); kept9951 != g_skinVbo8111.end()) // port 9950 (posed): other pieces now
+            {
+                glDeleteBuffers(1, &kept9951->second.vbo);
+                g_skinVbo8111.erase(kept9951);
+            }
+            for (const Solid8166 &x : pend8166)
+            {
+                g.members.push_back(x.m);
+                g.mp.insert(g.mp.end(), x.m->pos.begin(), x.m->pos.end());
+                g.mn.insert(g.mn.end(), x.m->nrm.begin(), x.m->nrm.end());
+                mm.uv.insert(mm.uv.end(), x.m->uv.begin(), x.m->uv.end());
+                mm.rgba.insert(mm.rgba.end(), x.m->rgba.begin(), x.m->rgba.end());
+                if (x.skin) // (port 9950, posed)
+                    g.skin.insert(g.skin.end(), x.skin->begin(), x.skin->end());
+            }
+        }
+        bool arr9950 = false; // port 9950: other textures in it: each run reads its own layer of the array
+        for (const Solid8166 &x : pend8166)
+            arr9950 = arr9950 || x.r != f0.r;
+        g_runs8147 = Runs8147{};
+        g_runs8147.mesh = &g.mm;
+        g_runs8147.worlds8150 = f0.skin == nullptr; // (port 9950 (posed): a posed character's corners are in the world already)
+        g_runs8147.tex = arr9950 ? f0.arr : 0u;
+        if (arr9950) // port 9952: an atlas's layout (DIRECTX 9)
+            for (const Arr9950 &a : g_arrs9950)
+                if (a.tex == f0.arr && a.atlasW > 0)
+                {
+                    g_runs8147.atlas9952[0] = static_cast<float>(a.w) / static_cast<float>(a.atlasW);
+                    g_runs8147.atlas9952[1] = static_cast<float>(a.h) / static_cast<float>(a.atlasH);
+                    g_runs8147.atlas9952[2] = static_cast<float>(a.atlasW / a.w);
+                    g_runs8147.texW9952 = a.w;
+                    g_runs8147.texH9952 = a.h;
+                }
+        int corner = 0;
+        for (const Solid8166 &x : pend8166)
+        {
+            g_runs8147.runs.emplace_back(corner, arr9950 ? x.layer : 0);
+            corner += static_cast<int>(x.m->pos.size() / 3u);
+            Val8149 v;
+            v.uvOn = x.d.uvOn;
+            std::memcpy(v.uvU, x.d.uvU, sizeof v.uvU);
+            std::memcpy(v.uvV, x.d.uvV, sizeof v.uvV);
+            v.matOn = x.d.matOn;
+            std::memcpy(v.mat, x.d.mat, sizeof v.mat);
+            const Matrix &w = x.world;
+            const float rows[12] = {w.right.x, w.up.x, w.at.x, w.pos.x, w.right.y, w.up.y, w.at.y, w.pos.y,
+                                    w.right.z, w.up.z, w.at.z, w.pos.z};
+            std::memcpy(v.w8150, rows, sizeof rows);
+            g_runs8147.vals.push_back(v);
+        }
+        ++s_draws8166;
+        s_into8166 += pend8166.size();
+        if (arr9950)
+            ++s_arr9950;
+        DrawParams d = f0.d;
+        if (f0.skin) // port 9950 (posed): posed on the GPU from the joined bind pose, the character's bones once
+        {
+            tidy8111();
+            g_skinAttr8111 = &g.skin;
+            g_skinBones8111 = f0.bones;
+            g_pose8110 = 0u;
+            ++s_posed9951;
+            s_posedInto9951 += pend8166.size();
+        }
+        g_pose8110 = g.pose9950; // (port 9950: the same joined lists as when made: their kept buffer, no sum)
+        drawList(g.mm, &g.mp, nullptr, f0.mc, f0.r, false, stats, &d, &g.mn);
+        g_pose8110 = 0u;
+        g_skinAttr8111 = nullptr;
+        g_skinBones8111 = nullptr;
+        g_runs8147 = Runs8147{};
+
+        pend8166.clear();
+    };
+    // port 9950 (grouped): the stretch's still props into joined draws: neighbours as 8166 did; with its grouping a prop may join an
+    // earlier group when its box can't touch any prop of the groups it now goes before (depth test + writes on only)
+    auto join9952 = [&](const Solid8166 &a, const Solid8166 &b)
+    {
+        return alike8166(a, b) && a.d.mat[3] == b.d.mat[3] && a.d.matOn == b.d.matOn;
+    };
+    auto flushAll9952 = [&]()
+    {
+        if (stretch9952.empty())
+            return;
+        struct Pose9952 // (the pose number of the mesh being looked at stays out of the stretch's draws, and comes back)
+        {
+            uint64_t was = g_pose8110;
+            Pose9952() { g_pose8110 = 0u; }
+            ~Pose9952() { g_pose8110 = was; }
+        } pose9952;
+        const bool move = onMove9950() && stretch9952.size() > 2u && GetRenderState(ZTESTENABLE) != 0 && GetRenderState(ZWRITEENABLE) != 0;
+        if (!move)
+        {
+            for (const Solid8166 &x : stretch9952)
+            {
+                if (!pend8166.empty()) // (port 8167: why the one before ends here)
+                {
+                    ++s_why8167[pend8166.size() >= static_cast<size_t>(runCap9952()) ? 6 : !join9952(pend8166.front(), x) && pend8166.front().arr != x.arr &&
+                                                                 pend8166.front().m->texture != x.m->texture ? 4
+                                                             : !join9952(pend8166.front(), x) ? 5 : 9];
+                    if (pend8166.size() >= static_cast<size_t>(runCap9952()) || !join9952(pend8166.front(), x))
+                        flush8166();
+                }
+                pend8166.push_back(x);
+            }
+            flush8166();
+            stretch9952.clear();
+            return;
+        }
+        ++s_stretches9952;
+        struct Group9952
+        {
+            std::vector<size_t> idx;
+            bool boxOk = true;
+            float box[6] = {3.0e38f, 3.0e38f, 3.0e38f, -3.0e38f, -3.0e38f, -3.0e38f};
+        };
+        std::vector<Group9952> groups;
+        auto grow = [](Group9952 &g, const Solid8166 &x)
+        {
+            if (!x.boxOk)
+                g.boxOk = false;
+            else
+                for (int k = 0; k < 3; ++k)
+                {
+                    g.box[k] = std::min(g.box[k], x.box[k]);
+                    g.box[3 + k] = std::max(g.box[3 + k], x.box[3 + k]);
+                }
+        };
+        for (size_t i = 0; i < stretch9952.size(); ++i)
+        {
+            const Solid8166 &x = stretch9952[i];
+            int into = -1;
+            if (!groups.empty())
+            {
+                Group9952 &last = groups.back();
+                if (last.idx.size() < static_cast<size_t>(runCap9952()) && join9952(stretch9952[last.idx.front()], x))
+                    into = static_cast<int>(groups.size() - 1u);
+                else if (x.boxOk && last.boxOk)
+                { // (an earlier group: x must be apart from every group it now goes before)
+                    Group9952 later;
+                    grow(later, stretch9952[last.idx.front()]);
+                    for (size_t j : last.idx)
+                        grow(later, stretch9952[j]);
+                    int looked = 0;
+                    for (size_t gi = groups.size() - 1u; gi-- > 0u && looked < 64; ++looked)
+                    {
+                        if (!later.boxOk || !apart9952(x.box, later.box))
+                            break;
+                        Group9952 &g = groups[gi];
+                        if (g.idx.size() < static_cast<size_t>(runCap9952()) && join9952(stretch9952[g.idx.front()], x))
+                        {
+                            into = static_cast<int>(gi);
+                            ++s_moved9952;
+                            break;
+                        }
+                        for (size_t j : g.idx)
+                            grow(later, stretch9952[j]);
+                    }
+                }
+            }
+            if (into < 0)
+            {
+                groups.emplace_back();
+                into = static_cast<int>(groups.size() - 1u);
+            }
+            groups[static_cast<size_t>(into)].idx.push_back(i);
+            grow(groups[static_cast<size_t>(into)], x);
+        }
+        for (const Group9952 &g : groups)
+        {
+            for (size_t j : g.idx)
+                pend8166.push_back(stretch9952[j]);
+            ++s_why8167[g.idx.size() > 1u ? 9 : 4];
+            flush8166();
+        }
+        stretch9952.clear();
+    };
     if (scene.models)
         for (const Ps2xLibrwPreviewModel &pm : *scene.models)
         {
@@ -4123,14 +6462,16 @@ bool ps2xLibrwDrawScene(const Ps2xLibrwDrawScene &scene, Ps2xLibrwDrawStats &sta
                 static const bool k4401 = [] { const char *e = std::getenv("PS2X_4401_OFF"); return !(e && *e == '1'); }();
                 const int cull4401 = (k4401 && pm.cullMode == 1u) ? CULLNONE : cull; // (port 7501 keeps it)
                 SetRenderState(CULLMODE, cull4401);
-                Raster *r = scene.textures ? rasterFor(m.texture, m.alphaIsEnvMask, stats.textures) : nullptr;
+                Raster *r = scene.textures ? rasterForMesh9601(m, m.alphaIsEnvMask ? 1 : 0, stats.textures) : nullptr; // (port 9601)
                 DrawParams d = md;
                 d.prelit = posed ? lightMode(m) : worldPrelit(m);
                 // port 4406: a burning-house stair / floor piece with the level's baked colours, shown as the
                 // level shows its own (no lights)
                 if (!posed && !pm.character && fix4406On())
-                    if (const Ps2xLibrwPreviewMesh *baked = baked4406(pm.atomic, m, pm.m, scene.worlds))
+                    if (const Ps2xLibrwPreviewMesh *baked = (g_models10808 = scene.models, baked4406(pm.atomic, m, pm.m, scene.worlds))) // (port 10808: the frame's models)
                     {
+                        if (g_onceBaked9607.size() < 4096u) // port 9607: remembered for when the game moves it
+                            g_onceBaked9607.insert({pm.atomic, static_cast<const void *>(pm.mesh.get())});
                         d.prelit = 2;
                         // port 7500: THE HEART COOLER'S LID NOT IN THE ROOM'S LIGHT (12-06, hospital room 204, dark:
                         // "the lid in the cooler that holds the plastic heart isn't the room's light"). The lid is a still
@@ -4145,7 +6486,10 @@ bool ps2xLibrwDrawScene(const Ps2xLibrwDrawScene &scene, Ps2xLibrwDrawStats &sta
                             d.lightPic = 2;
                         d.envMask = baked->alphaIsEnvMask ? 1 : 0;
                         matOf(d, false, 0xFFFFFFFFu);
-                        drawList(*baked, nullptr, &world, 0xFFFFFFFFu, r, false, stats, useLit ? &d : nullptr);
+                        flushAll9952(); // port 8166: the joined ones before it first (its grouped stretch)
+                        SetRenderState(CULLMODE, cull4401);
+                        const World10808 *w10808 = world10808(baked, pm.m); // port 10808: the welded copy where it rests
+                        drawList(w10808 ? *w10808->mesh : *baked, nullptr, w10808 ? identity10808() : &world, 0xFFFFFFFFu, r, false, stats, useLit ? &d : nullptr);
                         continue;
                     }
                 // port 2109: a torch room's prop after the multiply: lit by its lights (as ps2_runtime.cpp's model loop)
@@ -4183,6 +6527,34 @@ bool ps2xLibrwDrawScene(const Ps2xLibrwDrawScene &scene, Ps2xLibrwDrawStats &sta
                                      !pm.bones8111.empty() && pm.bones8111.size() <= 65u * 12u && mi < pm.skin8111->size() &&
                                      (*pm.skin8111)[mi].size() == m.pos.size() / 3u * 8u && m.nrm.size() == m.pos.size() &&
                                      m.envTexture.empty();
+                // port 8166: a still model's plain solid mesh waits to be joined with the alike ones after it (port 9950 (posed): a
+                // posed character's piece too, posed on the GPU; port 9950 (grouped): kept with the stretch until another draw)
+                {
+                    const size_t n8166 = m.pos.size() / 3u;
+                    const bool skin9951 = gpu8111 && onPosed9950();
+                    const bool cand8166 = k8166 && (!posed || skin9951) && (!gpu8111 || skin9951) && m.envTexture.empty() && n8166 >= 3u &&
+                                          m.uv.size() == n8166 * 2u && m.rgba.size() == n8166 * 4u && m.nrm.size() == n8166 * 3u;
+                    if (k8166 && !cand8166) // (port 8167: why not)
+                        ++s_why8167[posed || gpu8111 ? 1 : !m.envTexture.empty() ? 2 : 3];
+                    if (cand8166)
+                    {
+                        Solid8166 me{&m, r, d, world, mc, cull4401};
+                        if (r && !m.alphaIsEnvMask) // port 9950
+                            me.layer = layerFor9950(r, &me.arr);
+                        if (skin9951) // port 9950 (posed)
+                        {
+                            me.skin = &(*pm.skin8111)[mi];
+                            me.bones = &pm.bones8111;
+                        }
+                        else if (onMove9950()) // port 9950 (grouped)
+                            me.boxOk = worldBox9952(m, pm.m, me.box);
+                        ++s_why8167[0]; // (port 8167)
+                        stretch9952.push_back(me);
+                        continue;
+                    }
+                    flushAll9952();
+                    SetRenderState(CULLMODE, cull4401);
+                }
                 if (gpu8111)
                 {
                     tidy8111();
@@ -4200,6 +6572,44 @@ bool ps2xLibrwDrawScene(const Ps2xLibrwDrawScene &scene, Ps2xLibrwDrawStats &sta
                                 posed && mi < pm.posedNrm.size() ? &pm.posedNrm[mi] : nullptr);
             }
         }
+    flushAll9952(); // port 8166: the last joined ones (its grouped stretch)
+    if (k8166)
+    {
+        const int64_t now8166 = nowMs6000();
+        if (s_at8166 == 0)
+            s_at8166 = now8166;
+        else if (now8166 - s_at8166 >= 30000)
+        {
+            std::fprintf(stderr, "[librw draw] port 8166: last 30 s: %llu draws made from %llu still models' solid meshes (%llu the same joined lists as the frame before)\n",
+                         static_cast<unsigned long long>(s_draws8166), static_cast<unsigned long long>(s_into8166),
+                         static_cast<unsigned long long>(s_reused8166));
+            std::fprintf(stderr, "[librw draw] port 9950: last 30 s: %llu joined draws read several textures (arrays); %llu draws made from %llu posed pieces (posed); %llu props moved into an earlier group in %llu stretches (grouped)\n",
+                         static_cast<unsigned long long>(s_arr9950), static_cast<unsigned long long>(s_posed9951),
+                         static_cast<unsigned long long>(s_posedInto9951), static_cast<unsigned long long>(s_moved9952),
+                         static_cast<unsigned long long>(s_stretches9952));
+            s_arr9950 = s_posed9951 = s_posedInto9951 = s_moved9952 = s_stretches9952 = 0u;
+            s_draws8166 = s_into8166 = s_reused8166 = 0u;
+            s_at8166 = now8166;
+        }
+    }
+    if (k8166env) // port 8167: why 8166 joined what it did ([9] here: a next one joined)
+    {
+        static int64_t s_at8167 = 0;
+        const int64_t now8167 = nowMs6000();
+        if (s_at8167 == 0)
+            s_at8167 = now8167;
+        else if (now8167 - s_at8167 >= 30000)
+        {
+            const auto u = [](uint64_t v) { return static_cast<unsigned long long>(v); };
+            std::fprintf(stderr, "[librw draw] port 8167: 8166 last 30 s: %llu scenes (%llu without its shader values); %llu meshes could join, "
+                                 "%llu joined the one before; not joined: %llu next had another texture, %llu other state, %llu at the 16 cap; "
+                                 "not candidates: %llu posed, %llu env shine, %llu no normals / colours / UVs\n",
+                         u(s_why8167[8]), u(s_why8167[7]), u(s_why8167[0]), u(s_why8167[9]), u(s_why8167[4]), u(s_why8167[5]), u(s_why8167[6]),
+                         u(s_why8167[1]), u(s_why8167[2]), u(s_why8167[3]));
+            std::fill(std::begin(s_why8167), std::end(s_why8167), 0u);
+            s_at8167 = now8167;
+        }
+    }
     if (!soft7501.empty()) // port 7501: the models' part-clear texels, blended, farthest first (as 4424's level)
     {
         std::stable_sort(soft7501.begin(), soft7501.end(), [](const Soft7501 &a, const Soft7501 &b) { return a.dist > b.dist; });
@@ -4315,7 +6725,7 @@ bool ps2xLibrwDrawScene(const Ps2xLibrwDrawScene &scene, Ps2xLibrwDrawStats &sta
                     if (scene.textures && !s_told8145[a.mesh->texture] && s_told8145.size() < 64u)
                     {
                         s_told8145[a.mesh->texture] = true;
-                        Raster *rr = rasterFor(a.mesh->texture, false, stats.textures);
+                        Raster *rr = rasterForMesh9601(*a.mesh, 0, stats.textures); // (port 9601)
                         std::fprintf(stderr, "[librw draw] port 8145: texture '%s' %dx%d, addressing %d/%d, filter %d, second texture '%s' (%d/%d), moving UVs %s, uvOn %d\n",
                                      a.mesh->texture.c_str(), rr ? rr->width : 0, rr ? rr->height : 0, static_cast<int>(a.mesh->addrU),
                                      static_cast<int>(a.mesh->addrV), static_cast<int>(a.mesh->filter), a.mesh->dualTexture.c_str(),
@@ -4395,6 +6805,120 @@ bool ps2xLibrwDrawScene(const Ps2xLibrwDrawScene &scene, Ps2xLibrwDrawStats &sta
                 s_at8145 = now8145;
             }
         }
+        // port 8147: two neighbours alike but for their fire textures (fx_*, both passes' textures in layers of one
+        // array this window frame); their layers in L (pass 0, pass 1) and the arrays in A
+        const bool k8147 = useLit && scene.textures && arrShader8147();
+        struct Lay8147
+        {
+            int layer[2] = {-1, -1};
+            Arr8147 *arr[2] = {nullptr, nullptr};
+        };
+        // port 8147 (and 8138): a mesh drawn twice (its MatFX second texture over it) only joins when both of its draws
+        // add their colour (dst ONE, add): then drawing every member's first pass, then every member's second, gives the
+        // same picture as each member's two passes in turn; any other second pass keeps one draw each
+        auto dualOk8147 = [&](const SeeThrough &x) -> bool
+        {
+            if (!useLit || x.mesh->dualTexture.empty() || x.noDual)
+                return true;
+            int bs = BLENDSRCALPHA, bd = BLENDINVSRCALPHA, be = GL_FUNC_ADD;
+            if (x.gsAlpha != 0x44u && !gsBlendRw(x.gsAlpha, x.gsFix, bs, bd, be))
+            {
+                bs = BLENDSRCALPHA;
+                bd = BLENDINVSRCALPHA;
+                be = GL_FUNC_ADD;
+            }
+            return bd == BLENDONE && be == GL_FUNC_ADD && rwBlend(x.mesh->dualDst, BLENDINVSRCALPHA) == BLENDONE;
+        };
+        auto lay8147 = [&](const SeeThrough &x, Lay8147 &out) -> bool
+        {
+            for (int pass = 0; pass < 2; ++pass)
+            {
+                const std::string &tex = pass == 0 ? x.mesh->texture : x.mesh->dualTexture;
+                if (pass == 1 && (tex.empty() || x.noDual))
+                    break;
+                if (tex.compare(0, 3, "fx_") != 0)
+                    return false;
+                out.layer[pass] = layerFor8147(drawable5600(rasterFor(tex, false, stats.textures), false), &out.arr[pass]); // (the RGBA one drawList draws, 8135)
+                if (out.layer[pass] < 0)
+                    return false;
+            }
+            return true;
+        };
+        auto alike8147 = [&](const SeeThrough &a, const SeeThrough &b, const Lay8147 &la, Lay8147 &lb) -> bool
+        {
+            if (!k8147 || a.depthOnly || b.depthOnly || a.cull != b.cull || a.gsAlpha != b.gsAlpha || a.gsFix != b.gsFix ||
+                a.noDual != b.noDual || a.matColour != b.matColour)
+                return false;
+            const Ps2xLibrwPreviewMesh &x = *a.mesh, &y = *b.mesh;
+            if (x.dualTexture.empty() != y.dualTexture.empty() || x.dualSrc != y.dualSrc || x.dualDst != y.dualDst ||
+                x.addrU != y.addrU || x.addrV != y.addrV || x.filter != y.filter)
+                return false;
+            if ((a.uvm == nullptr) != (b.uvm == nullptr) || (a.uvm && std::memcmp(a.uvm, b.uvm, 13u * sizeof(float)) != 0))
+                return false;
+            if (std::memcmp(&a.d, &b.d, sizeof(DrawParams)) != 0 || la.layer[0] < 0 || !lay8147(b, lb))
+                return false;
+            return lb.arr[0] == la.arr[0] && lb.arr[1] == la.arr[1];
+        };
+        // port 8149: alike but for their moving UVs and material colour (each run gets its own in the vertex shader);
+        // the textures the same, or both fire textures in 8147's array
+        const bool k8149 = useLit && g_cur && g_cur->uVals8149 >= 0 && g_cur->uRunOn8149 >= 0 && g_cur->uRunUvU8149 >= 0 &&
+                           g_cur->uRunUvV8149 >= 0 && g_cur->uRunMat8149 >= 0 && g_cur->uRuns8147 >= 0 && g_cur->uRunCount8147 >= 0;
+        auto alike8149 = [&](const SeeThrough &a, const SeeThrough &b) -> bool
+        {
+            if (!k8149 || a.depthOnly || b.depthOnly || a.cull != b.cull || a.gsAlpha != b.gsAlpha || a.gsFix != b.gsFix ||
+                a.noDual != b.noDual)
+                return false;
+            const Ps2xLibrwPreviewMesh &x = *a.mesh, &y = *b.mesh;
+            if (x.dualTexture.empty() != y.dualTexture.empty() || x.dualSrc != y.dualSrc || x.dualDst != y.dualDst ||
+                x.addrU != y.addrU || x.addrV != y.addrV || x.filter != y.filter)
+                return false;
+            DrawParams da = a.d, db = b.d;
+            for (DrawParams *q : {&da, &db})
+            {
+                q->uvOn = 0;
+                q->matOn = 0;
+                std::memset(q->uvU, 0, sizeof q->uvU);
+                std::memset(q->uvV, 0, sizeof q->uvV);
+                std::memset(q->mat, 0, sizeof q->mat);
+            }
+            return std::memcmp(&da, &db, sizeof(DrawParams)) == 0;
+        };
+        auto sameTex8149 = [](const SeeThrough &a, const SeeThrough &b)
+        {
+            return a.mesh->texture == b.mesh->texture && (a.noDual || a.mesh->dualTexture == b.mesh->dualTexture);
+        };
+        auto val8149 = [](const SeeThrough &x, int pass) // (as the pass loop below sets d for this mesh)
+        {
+            Val8149 v;
+            v.uvOn = x.d.uvOn;
+            std::memcpy(v.uvU, x.d.uvU, sizeof v.uvU);
+            std::memcpy(v.uvV, x.d.uvV, sizeof v.uvV);
+            const int set = x.uvm ? static_cast<int>(x.uvm[0]) : 0;
+            if ((set & (pass == 0 ? 1 : 2)) != 0)
+            {
+                const float *q = x.uvm + 1 + pass * 6;
+                v.uvOn = 1;
+                std::memcpy(v.uvU, q, sizeof v.uvU);
+                std::memcpy(v.uvV, q + 3, sizeof v.uvV);
+            }
+            v.matOn = x.d.matOn;
+            std::memcpy(v.mat, x.d.mat, sizeof v.mat);
+            return v;
+        };
+        static uint64_t s_batches8149 = 0, s_into8149 = 0;
+        // port 8150: own matrices per run (a scaled matrix may join then)
+        const bool k8150 = k8149 && on8150() && g_cur->uWorlds8150 >= 0 && g_cur->uRunW8150 >= 0;
+        auto vertsN8150 = [](const SeeThrough &x) -> bool
+        {
+            const size_t n = (x.posed ? x.posed->size() : x.mesh->pos.size()) / 3u;
+            const std::vector<float> &nv = x.posed ? (x.posedNrm ? *x.posedNrm : x.mesh->nrm) : x.mesh->nrm;
+            return n >= 3u && x.mesh->uv.size() == n * 2u && x.mesh->rgba.size() == n * 4u && nv.size() == n * 3u;
+        };
+        auto ok8150 = [&](const SeeThrough &x) -> bool { return k8150 ? vertsN8150(x) : vertsOk8138(x) != 0u; };
+        static uint64_t s_batches8150 = 0, s_into8150 = 0;
+        static uint64_t s_batches8147 = 0, s_into8147 = 0;
+        static int64_t s_at8147 = 0;
+        Runs8147 runs8147[2];
         static std::deque<Ps2xLibrwPreviewMesh> s_merged8138; // (one per batch in a frame; kept for 6009's buffers)
         static std::deque<std::vector<float>> s_mergedPos8138, s_mergedNrm8138;
         static uint64_t s_batches8138 = 0, s_into8138 = 0;
@@ -4403,11 +6927,68 @@ bool ps2xLibrwDrawScene(const Ps2xLibrwDrawScene &scene, Ps2xLibrwDrawStats &sta
         for (size_t si8138 = 0; si8138 < see.size(); ++si8138)
         {
             SeeThrough s = see[si8138];
-            if (k8138 && !s.depthOnly && vertsOk8138(s) && si8138 + 1u < see.size() && alike8138(s, see[si8138 + 1u]) && vertsOk8138(see[si8138 + 1u]))
+            runs8147[0] = Runs8147{};
+            runs8147[1] = Runs8147{};
+            // port 8147: the layers of each member, when the run joins fire textures (else empty)
+            std::vector<Lay8147> lays8147;
+            Lay8147 first8147;
+            const bool can8147 = k8147 && !s.depthOnly && ok8150(s) && lay8147(s, first8147);
+            auto joins8147 = [&](size_t j, Lay8147 &lj) -> bool
             {
-                size_t end = si8138 + 1u;
-                while (end < see.size() && alike8138(s, see[end]) && vertsOk8138(see[end]))
-                    ++end;
+                return can8147 && j - si8138 < static_cast<size_t>(runCap9952()) && ok8150(see[j]) && alike8147(s, see[j], first8147, lj);
+            };
+            bool arr8147 = false, vals8149 = false;
+            size_t end = si8138 + 1u;
+            if (k8150 && !s.depthOnly && !vertsOk8138(s) && vertsN8150(s)) // port 8150: scaled: joins only with own matrices
+                vals8149 = true;
+            if (k8138 && !s.depthOnly && (vertsOk8138(s) || vals8149) && dualOk8147(s))
+            {
+                lays8147.push_back(first8147);
+                for (; end < see.size(); ++end)
+                {
+                    Lay8147 l;
+                    const SeeThrough &b8149 = see[end];
+                    const bool plain = alike8138(s, b8149) && vertsOk8138(b8149);
+                    if (plain && !can8147 && !vals8149) // (8138 as before: no runs, no limit)
+                        continue;
+                    if (end - si8138 >= static_cast<size_t>(runCap9952())) // (a run with layers or its own values holds 16 at most; port 9952: 8 on DIRECTX 9)
+                        break;
+                    if (can8147)
+                    {
+                        if (plain && lay8147(b8149, l) && l.arr[0] == first8147.arr[0] && l.arr[1] == first8147.arr[1])
+                        {
+                            lays8147.push_back(l);
+                            continue;
+                        }
+                        if (joins8147(end, l))
+                        {
+                            arr8147 = true;
+                            lays8147.push_back(l);
+                            continue;
+                        }
+                    }
+                    else if (plain)
+                        continue;
+                    // port 8149: its own moving UVs / material colour (8150: or its own scaled matrix)
+                    if (!ok8150(b8149) || !alike8149(s, b8149))
+                        break;
+                    const bool same = sameTex8149(s, b8149);
+                    if (can8147)
+                    {
+                        Lay8147 l2;
+                        if (!lay8147(b8149, l2) || l2.arr[0] != first8147.arr[0] || l2.arr[1] != first8147.arr[1])
+                            break;
+                        if (!same)
+                            arr8147 = true;
+                        lays8147.push_back(l2);
+                    }
+                    else if (!same)
+                        break;
+                    vals8149 = true;
+                }
+            }
+            if (end >= si8138 + 2u)
+            {
                 if (nextMerged8138 >= s_merged8138.size())
                 {
                     s_merged8138.emplace_back();
@@ -4417,6 +6998,9 @@ bool ps2xLibrwDrawScene(const Ps2xLibrwDrawScene &scene, Ps2xLibrwDrawStats &sta
                 Ps2xLibrwPreviewMesh &mm = s_merged8138[nextMerged8138];
                 std::vector<float> &mp = s_mergedPos8138[nextMerged8138], &mn = s_mergedNrm8138[nextMerged8138];
                 ++nextMerged8138;
+                if (k8150 && (arr8147 || vals8149)) // port 8150: every run with its own values and matrix
+                    vals8149 = true;
+                const bool worlds8150 = k8150 && vals8149;
                 const Ps2xLibrwPreviewMesh &first = *s.mesh;
                 mm.texture = first.texture;
                 mm.dualTexture = first.dualTexture;
@@ -4441,6 +7025,25 @@ bool ps2xLibrwDrawScene(const Ps2xLibrwDrawScene &scene, Ps2xLibrwDrawStats &sta
                 for (size_t k = si8138; k < end; ++k)
                 {
                     const SeeThrough &x = see[k];
+                    if (arr8147 || vals8149) // port 8147: this member's corners start here, with its layers (8149: and values)
+                        for (int pass = 0; pass < 2; ++pass)
+                        {
+                            const int layer = arr8147 ? lays8147[k - si8138].layer[pass] : 0;
+                            if (layer < 0)
+                                continue;
+                            runs8147[pass].runs.emplace_back(static_cast<int>(mp.size() / 3u), layer);
+                            if (vals8149)
+                            {
+                                runs8147[pass].vals.push_back(val8149(x, pass));
+                                if (worlds8150 && x.hasWorld) // port 8150: its matrix's rows (as u_world would hold it)
+                                {
+                                    const Matrix &w = x.world;
+                                    const float rows[12] = {w.right.x, w.up.x, w.at.x, w.pos.x, w.right.y, w.up.y, w.at.y, w.pos.y,
+                                                            w.right.z, w.up.z, w.at.z, w.pos.z};
+                                    std::memcpy(runs8147[pass].vals.back().w8150, rows, sizeof rows);
+                                }
+                            }
+                        }
                     const std::vector<float> &pv = x.posed ? *x.posed : x.mesh->pos;
                     const std::vector<float> &nv = x.posed ? (x.posedNrm ? *x.posedNrm : x.mesh->nrm) : x.mesh->nrm;
                     const size_t n = pv.size() / 3u;
@@ -4448,7 +7051,7 @@ bool ps2xLibrwDrawScene(const Ps2xLibrwDrawScene &scene, Ps2xLibrwDrawStats &sta
                     {
                         const float px = pv[v * 3], py = pv[v * 3 + 1], pz = pv[v * 3 + 2];
                         const float nx = nv[v * 3], ny = nv[v * 3 + 1], nz = nv[v * 3 + 2];
-                        if (x.hasWorld)
+                        if (x.hasWorld && !worlds8150) // (port 8150: kept in its own space, its matrix per run)
                         {
                             const Matrix &w = x.world;
                             mp.push_back(w.right.x * px + w.up.x * py + w.at.x * pz + w.pos.x);
@@ -4471,6 +7074,32 @@ bool ps2xLibrwDrawScene(const Ps2xLibrwDrawScene &scene, Ps2xLibrwDrawStats &sta
                 s.posed = &mp;
                 s.posedNrm = &mn;
                 s.hasWorld = false;
+                if (arr8147 || vals8149)
+                {
+                    for (int pass = 0; pass < 2; ++pass)
+                    {
+                        runs8147[pass].mesh = &mm;
+                        runs8147[pass].worlds8150 = worlds8150;
+                        runs8147[pass].tex = arr8147 && first8147.arr[pass] ? first8147.arr[pass]->tex : 0u;
+                        if (runs8147[pass].runs.size() != end - si8138)
+                            runs8147[pass] = Runs8147{}; // (pass 1: drawn only if every member has one; see below)
+                    }
+                    if (arr8147)
+                    {
+                        ++s_batches8147;
+                        s_into8147 += end - si8138;
+                    }
+                    if (vals8149)
+                    {
+                        ++s_batches8149;
+                        s_into8149 += end - si8138;
+                    }
+                    if (worlds8150)
+                    {
+                        ++s_batches8150;
+                        s_into8150 += end - si8138;
+                    }
+                }
                 ++s_batches8138;
                 s_into8138 += end - si8138;
                 stats.seeThrough += static_cast<int>(end - si8138 - 1u);
@@ -4485,6 +7114,19 @@ bool ps2xLibrwDrawScene(const Ps2xLibrwDrawScene &scene, Ps2xLibrwDrawStats &sta
                 {
                     std::fprintf(stderr, "[librw draw] port 8138: last 30 s: %llu see-through draws made from %llu meshes\n",
                                  static_cast<unsigned long long>(s_batches8138), static_cast<unsigned long long>(s_into8138));
+                    if (k8147)
+                        std::fprintf(stderr, "[librw draw] port 8147: last 30 s: %llu of them with fire textures in one array, from %llu meshes (%llu layer copies)\n",
+                                     static_cast<unsigned long long>(s_batches8147), static_cast<unsigned long long>(s_into8147),
+                                     static_cast<unsigned long long>(g_copies8147));
+                    if (k8149)
+                        std::fprintf(stderr, "[librw draw] port 8149: last 30 s: %llu of them with each mesh's own moving UVs / fade colour, from %llu meshes\n",
+                                     static_cast<unsigned long long>(s_batches8149), static_cast<unsigned long long>(s_into8149));
+                    if (k8150)
+                        std::fprintf(stderr, "[librw draw] port 8150: last 30 s: %llu of them with each mesh's own matrix, from %llu meshes\n",
+                                     static_cast<unsigned long long>(s_batches8150), static_cast<unsigned long long>(s_into8150));
+                    s_batches8150 = s_into8150 = 0u;
+                    s_batches8149 = s_into8149 = 0u;
+                    s_batches8147 = s_into8147 = g_copies8147 = 0u;
                     s_at8138 = now8138;
                     s_batches8138 = s_into8138 = 0u;
                 }
@@ -4492,7 +7134,7 @@ bool ps2xLibrwDrawScene(const Ps2xLibrwDrawScene &scene, Ps2xLibrwDrawStats &sta
             SetRenderState(CULLMODE, s.cull);
             if (s.depthOnly) // port 4408: its depth, no colour (the game's first pass of a fade)
             {
-                Raster *r = scene.textures ? rasterFor(s.mesh->texture, false, stats.textures) : nullptr;
+                Raster *r = scene.textures ? rasterForMesh9601(*s.mesh, 0, stats.textures) : nullptr; // (port 9601)
                 DrawParams d = s.d;
                 d.seeThrough = 0; // (cut where its texture is clear, as the GS's alpha test keeps those out of the depth)
                 GLboolean mask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
@@ -4536,8 +7178,10 @@ bool ps2xLibrwDrawScene(const Ps2xLibrwDrawScene &scene, Ps2xLibrwDrawStats &sta
                 SetRenderState(SRCBLEND, bs);
                 SetRenderState(DESTBLEND, bd);
                 Raster *r = scene.textures ? rasterFor(tex, false, stats.textures) : nullptr;
+                g_runs8147 = runs8147[pass]; // port 8147: (empty unless this joined draw reads the array)
                 drawList(*s.mesh, s.posed, s.hasWorld ? &s.world : nullptr, s.matColour, r, true, stats, useLit ? &d : nullptr,
                          s.posedNrm);
+                g_runs8147 = Runs8147{};
             }
             stats.seeThrough++;
         }
@@ -4580,6 +7224,12 @@ bool ps2xLibrwDrawScene(const Ps2xLibrwDrawScene &scene, Ps2xLibrwDrawStats &sta
         char pal[200];
         ps2xPal5600Report(pal, sizeof pal);
         std::fprintf(stderr, "[librw draw] port 5600: %s\n", pal);
+        if (on9601() && g_fast9601 + g_slow9601 > 0u) // port 9601
+        {
+            std::fprintf(stderr, "[librw draw] port 9601: last 5 s, %llu textures found by handle, %llu by name\n",
+                         static_cast<unsigned long long>(g_fast9601), static_cast<unsigned long long>(g_slow9601));
+            g_fast9601 = g_slow9601 = 0u;
+        }
         static int s_ram5605 = 0;
         char ram[768] = {}; // port 5605: the bridge's RAM by kind (counted every 5 s for port 5900's counter, logged every 30 s)
         ps2xLibrwRamReport5605(ram, sizeof ram);
@@ -4613,6 +7263,17 @@ void ps2xLibrwHostUniform(unsigned program, int loc, const void *value, int type
     s.count = count;
     s.data.assign(static_cast<const uint8_t *>(value), static_cast<const uint8_t *>(value) + static_cast<size_t>(each) * count);
     s.dirty = true;
+    // port 8157: the same value for its early twin (8151's program), which the light picture's draws may use
+    if (auto q = g_progs8151.find(program); q != g_progs8151.end() && q->second.shader)
+    {
+        auto m2 = q->second.hostToMine.find(loc);
+        if (m2 != q->second.hostToMine.end())
+        {
+            LitShader::Slot &s2 = q->second.slots[loc];
+            s2 = s;
+            s2.mine = m2->second;
+        }
+    }
 }
 
 namespace
@@ -4628,6 +7289,100 @@ void mat4Mul(const float *a, const float *b, float *out)
                 v += a[k * 4 + r] * b[c * 4 + k];
             out[c * 4 + r] = v;
         }
+}
+
+// port 8157 (12-12: "when the flashlight shines through the mirror there is a big framedrop"; his timed runs
+// in room 205 and its Otherworld twin: the GPU took 0.4-0.7 ms more a frame with the torch on the mirror, the CPU and
+// the levels' and models' own draws the same): the light picture (0216, the dark copy lit by the torch, drawn here
+// through the preview's draws) has the program's cut-out test in it, so the GPU shades every one of its pixels in full
+// -- torch, shadow lookups -- before testing depth; with the torch into the mirror its beam covers the mirrored room
+// behind the walls too. A light picture draw with no cut (uLightPicCut below 0: the shader's only way to throw a
+// pixel away there) is drawn with 8151's twin built with the depth test first: the same pixels kept, the same
+// colours, hidden ones never shaded. Only when that twin is already built (8152 builds it at boot): nothing is built
+// during play. OpenGL only (as 8151). "[librw draw] port 8157:" every 30 s. PS2X_8157_OFF=1: as before
+uint64_t g_early8157 = 0, g_all8157 = 0, g_cut8157 = 0, g_none8157 = 0;
+int64_t g_at8157 = 0;
+bool on8157()
+{
+    static const bool on = []
+    {
+        // port 8159 (12-12: "each time the light hits the mirror the screen goes black" on 8157's build): 8157
+        // OFF by default; PS2X_8157_ON=1 turns it on (tests only)
+        // port 8162 (12-12: the black screen found, see sync8162): 8157 ON by default again; PS2X_8162_OFF=1: as 8159
+        static const bool off8162 = [] { const char *e = std::getenv("PS2X_8162_OFF"); return e && e[0] && e[0] != '0'; }();
+        const char *on8159 = std::getenv("PS2X_8157_ON");
+        // port 8163 (12-12 on 8162: mirror still black, and the torch blinks in every room): 8157 OFF by default
+        // again; PS2X_8157_ON=1 turns it on (with 8162's value copy unless PS2X_8162_OFF=1), tests only
+        const bool want = on8159 && on8159[0] == '1';
+        const char *e = std::getenv("PS2X_8157_OFF");
+        const bool off = !want || (e && e[0] && e[0] != '0');
+        const bool v = !off && on8151();
+        std::fprintf(stderr, "[librw draw] port 8157: the light picture shaded after the depth test %s\n",
+                     v ? (off8162 ? "(on: PS2X_8157_ON=1)" : "(on: PS2X_8157_ON=1, with 8162)") : !want ? "(off by default, ports 8159 / 8163: PS2X_8157_ON=1 for tests)" : off ? "(off: PS2X_8157_OFF=1)" : "(off: 8151 is off)");
+        return v;
+    }();
+    return on;
+}
+LitShader *lightPicEarly8157(const Ps2xLibrwHostDraw &d, LitShader *L)
+{
+    if (!L || !L->shader || d.flat || d.vertexShader || d.tex0Gl || !on8157() || test8148())
+        return nullptr;
+    struct Locs
+    {
+        GLint pic = -2, cut = -1;
+    };
+    static std::unordered_map<GLuint, Locs> locs;
+    Locs &lc = locs[static_cast<GLuint>(d.program)];
+    if (lc.pic == -2)
+    {
+        lc.pic = glGetUniformLocation(static_cast<GLuint>(d.program), "uLightPic");
+        lc.cut = glGetUniformLocation(static_cast<GLuint>(d.program), "uLightPicCut");
+    }
+    if (lc.pic < 0)
+        return nullptr;
+    GLint pic = 0;
+    glGetUniformiv(static_cast<GLuint>(d.program), lc.pic, &pic);
+    if (pic != 1)
+        return nullptr;
+    ++g_all8157;
+    const int64_t now = nowMs6000();
+    if (g_at8157 == 0)
+        g_at8157 = now;
+    else if (now - g_at8157 >= 30000)
+    {
+        std::fprintf(stderr, "[librw draw] port 8157: last 30 s: %llu of %llu light picture draws shaded after the depth test (%llu with a cut, %llu with no early program built)\n",
+                     static_cast<unsigned long long>(g_early8157), static_cast<unsigned long long>(g_all8157),
+                     static_cast<unsigned long long>(g_cut8157), static_cast<unsigned long long>(g_none8157));
+        g_early8157 = g_all8157 = g_cut8157 = g_none8157 = 0u;
+        g_at8157 = now;
+    }
+    GLfloat cut = -1.0f;
+    if (lc.cut >= 0)
+        glGetUniformfv(static_cast<GLuint>(d.program), lc.cut, &cut);
+    if (cut >= 0.0f)
+    {
+        ++g_cut8157;
+        return nullptr;
+    }
+    auto it = g_progs8151.find(static_cast<GLuint>(d.program));
+    if (it == g_progs8151.end() || !it->second.shader || &it->second == L)
+    {
+        ++g_none8157;
+        return nullptr;
+    }
+    g_syncedScene8151 = ~0ull; // (8151's own draws take the scene's values again at their next use)
+    ++g_early8157;
+    static const bool off8162 = [] { const char *e = std::getenv("PS2X_8162_OFF"); return e && e[0] && e[0] != '0'; }();
+    if (!off8162) // port 8162: the values the light picture would have had with the preview's own program
+    {
+        if (g_scene8162) // (the scene drew with the twin since: every preview value again)
+        {
+            it->second.fullCopy = true;
+            g_scene8162 = false;
+        }
+        sync8162(*L, it->second, static_cast<GLuint>(d.program));
+    }
+    return &it->second;
 }
 
 // raylib's state, as librw's render states; false = librw has no such state (that draw stays raylib's)
@@ -4775,18 +7530,38 @@ int g_hostDraws = 0, g_hostRaylib = 0, g_hostTris = 0;
 double g_hostMs = 0.0;
 } // namespace
 
+void ps2xLibrwHostName8167(const char *name) // port 8167: names the next host draw for 8137's GPU times
+{
+    g_name8167 = name ? name : "";
+}
+
 bool ps2xLibrwHostDrawMesh(const Ps2xLibrwHostDraw &d)
 {
     if (!ps2xLibrwDrawOn() || d.count < 3 || !d.pos || !d.uv || !d.rgba)
         return false;
+    const Draw8153 draw8153; // port 8153
+    Time8155 time8155(2); // port 8155 (log only)
     const auto t0 = std::chrono::steady_clock::now();
+    int64_t at8156 = time8155.kind >= 0 ? ns8155() : 0; // port 8156 (log only)
+    auto part8156 = [&](int k)
+    {
+        if (!at8156)
+            return;
+        const int64_t now = ns8155();
+        g_partNs8156[k] += static_cast<uint64_t>(now - at8156);
+        at8156 = now;
+    };
     RwFromGl st;
     LitShader *L = st.read() && (!d.vertexShader || d.tex0Gl) ? progReady(d.program, d.fragmentShader, d.flat, d.vertexShader) : nullptr;
     if (!L)
     {
         ++g_hostRaylib;
+        ++g_count8156[7]; // (port 8156)
         return false;
     }
+    if (LitShader *E8157 = lightPicEarly8157(d, L)) // port 8157: the light picture's draw with the depth test first
+        L = E8157;
+    part8156(0);
     HostGlState host;
     host.save(&st.gl); // (port 6003: the blend / depth / cull state RwFromGl just read)
     static GLuint vao = 0;
@@ -4828,7 +7603,13 @@ bool ps2xLibrwHostDrawMesh(const Ps2xLibrwHostDraw &d)
     glActiveTexture(GL_TEXTURE0);
     gl3::im3dOverrideShader = L->shader;
     if (L->fullCopy)
+    {
         copyAll(*L, d.program);
+        ++g_count8156[0]; // (port 8156)
+    }
+    ++g_count8156[d.tex0Gl ? 1 : raster ? 2 : 3]; // (port 8156)
+    g_count8156[6] += static_cast<uint64_t>(d.count);
+    part8156(1);
     const uint32 flags = im3d::VERTEXXYZ | im3d::VERTEXRGBA | (raster || d.tex0Gl ? im3d::VERTEXUV : 0u);
     const size_t n = static_cast<size_t>(d.count) / 3u * 3u;
     // port 8113: a skinned character's piece posed by the program from its bind pose (kept like a still mesh's)
@@ -4853,6 +7634,7 @@ bool ps2xLibrwHostDrawMesh(const Ps2xLibrwHostDraw &d)
     }
     if (gpu8113)
         tidy8111();
+    Time8167 time8167(n / 3u); // port 8167 (log only)
     for (size_t start = 0; start < n; start += kChunk)
     {
         const size_t count = std::min(kChunk, n - start);
@@ -4865,6 +7647,7 @@ bool ps2xLibrwHostDrawMesh(const Ps2xLibrwHostDraw &d)
                                          s.add(d.uv + start * 2u, count * 2u * sizeof(float));
                                      });
         const size_t fill = kept.ready ? 0u : count;
+        ++g_count8156[kept.ready ? 4 : 5]; // (port 8156)
         g_verts.resize(fill);
         for (size_t i = 0; i < fill; ++i)
         {
@@ -4988,10 +7771,13 @@ bool ps2xLibrwHostDrawMesh(const Ps2xLibrwHostDraw &d)
             skinDone8111(L);
         im3d::End();
     }
+    time8167.end(); // (port 8167)
+    part8156(2); // (port 8156)
     gl3::im3dOverrideShader = nullptr;
     gl3::ps2xBlend = {GL_FUNC_ADD, GL_FUNC_ADD, -1, -1};
     gl3::ps2xForgetGlState();
     host.restore();
+    part8156(3); // (port 8156)
     ++g_hostDraws;
     g_hostTris += static_cast<int>(n / 3u);
     g_hostMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -5012,6 +7798,7 @@ bool ps2xLibrwHostDrawMesh(const Ps2xLibrwHostDraw &d)
 void ps2xLibrwFrame6000()
 {
     pictureDone8116(); // (port 8116: the last picture's fills)
+    tidy9950(); // (port 9950: arrays not used for 30 s given back; its log line)
     ++g_frame6000;
 }
 // port 6001: whether this frame is saved (F9 capture, its librw picture, an F11 burst frame)
@@ -5217,6 +8004,7 @@ void ps2xLibrwLightPicUniformReport(char *out, int size) { if (out && size > 0) 
 
 void ps2xLibrwHostUniform(unsigned, int, const void *, int, int) {}
 bool ps2xLibrwHostDrawMesh(const Ps2xLibrwHostDraw &) { return false; }
+void ps2xLibrwHostName8167(const char *) {} // (port 8167)
 void ps2xLibrwFrame6000() {} // (port 6000)
 void ps2xLibrwDiag6001(bool) {} // (port 6001)
 bool ps2xLibrwDrawOn() { return false; }

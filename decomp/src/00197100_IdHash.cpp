@@ -1,10 +1,16 @@
 // 0x197100 IdHash(name, maxLength): the game's hash of a name (menu elements, ids), case-blind (bit 0x20 of each
 // character dropped), of at most maxLength characters. Same as ps2xIdHash in the PC menus (0220), which has no limit.
 #include "ps2x_decomp.h"
+#include "sho_c_9903.h" // port 9903: the plain-C version
 
 PS2X_DECOMP(0x197100, IdHash, ps2x_decomp::Leaf)
 {
     using namespace ps2x_decomp;
+    if (shoPlainC9903On()) // port 9903: the plain-C version (native/sho_libc_9903.c); PS2X_9903_OFF=1: the code below
+    {
+        const ShoGuest sg{rdram, ctx, runtime};
+        return ret(ctx, shoIdHash9903(&sg, arg(ctx, 0), arg(ctx, 1)));
+    }
     const Guest g{rdram, ctx, runtime};
     uint32_t name = arg(ctx, 0), left = arg(ctx, 1);
     uint32_t h = 0;

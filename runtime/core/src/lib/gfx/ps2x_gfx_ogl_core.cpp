@@ -11,6 +11,10 @@
 #include "ps2x_gfx_ogl.h"
 #include "src/gl/glad/glad.h"
 #include "ps2x_gfx_vk_gl.h" // port 8501
+#include "../native/ps2x_glstate_9602.h" // port 9602
+#if defined(PS2X_GLGPU)
+namespace ps2x::glgpu { bool running(); } // port 9602: (ps2x_glgpu.h's: the OpenGL calls answered on SDL_GPU)
+#endif
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -478,6 +482,20 @@ bool ps2x::gfxogl::initCore(void *(*getProc)(const char *), int width, int heigh
     {
         std::fprintf(stderr, "[gfx] port 6611: OpenGL functions could not be loaded\n");
         return false;
+    }
+    { // port 9602: on a real OpenGL context, the state functions wrapped so their values are kept (not asked)
+        bool realGl = !ps2x::gfxvk::on();
+#if defined(PS2X_GLGPU)
+        realGl = realGl && !ps2x::glgpu::running();
+#endif
+#if defined(PS2X_LAUNCHER_9624)
+        // port 9624 (12-17 7:07 PM CT: the launcher "slow to click around"; with PS2X_9602_OFF=1 "it works fine"):
+        // 9602 was made for the game's window thread; the launcher (ImGui, a full redraw every frame) only got slower
+        // from it, so the launcher never wraps the state functions. The game is unchanged
+        realGl = false;
+#endif
+        if (realGl)
+            ps2xGl9602Install();
     }
     const unsigned char white[4] = {255, 255, 255, 255};
     S.defaultTextureId = gfx::rlLoadTexture(white, 1, 1, gfx::PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, 1);

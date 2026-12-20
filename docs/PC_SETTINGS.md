@@ -2,16 +2,16 @@
 
 This file lists every setting in the game's **PC Settings** screen and in the **launcher**. Both edit the same settings file, so a change in one shows up in the other.
 
-The in-game screen and the launcher have the same four pages: **Display & Graphics**, **PSP**, **PS2** and **Game**. The launcher also has a **Disc** tab.
+The in-game screen and the launcher have the same five pages: **Video**, **Graphics**, **PSP**, **PS2** and **Game** (port 9100 split the old Display & Graphics page in two). The launcher also has a **Disc** tab.
 
 - **Default** is the value used when the settings file doesn't set it.
 - **"Next start"** means the change takes effect the next time the game starts.
 
-Last updated 11-26 (up to patch 4900).
+Last updated 12-12 (up to patch 9100).
 
 ---
 
-## Display & Graphics
+## Video
 
 ### Display
 
@@ -19,24 +19,41 @@ Last updated 11-26 (up to patch 4900).
 |---|---|---|---|
 | ASPECT RATIO | 4:3, 5:4, 3:2, 5:3, 16:9, 16:10, 21:9, 32:9 | 16:9 | The screen's shape. 4:3, 5:4, 3:2 and 5:3 use the game's own 4:3 mode. 16:9 and the wider shapes use its widescreen mode. |
 | RESOLUTION | The sizes your screen reports for that shape | 1280 wide | The size of the window, or the screen mode in EXCLUSIVE. Greyed out in BORDERLESS, where it shows the screen's own size (the size the game really draws at). |
-| ANTI-ALIASING | OFF, FXAA, SSAA 1.5X, SSAA 2X | OFF | Smooths jagged edges. FXAA is light and cheap. SSAA 1.5X and 2X draw the 3D bigger and shrink it: smoothest, but heavy. Changes at once. |
-| UPSCALING | OFF, FSR QUALITY, FSR BALANCED, FSR PERFORMANCE | OFF | Draws the 3D smaller and brings it up to the screen with AMD FSR 1: faster on weak PCs. QUALITY is sharpest, PERFORMANCE fastest. RENDER SCALE still caps the size. Turns SSAA off. Changes at once. |
 | FULLSCREEN | OFF, BORDERLESS, EXCLUSIVE | OFF | **OFF** shows a window. **BORDERLESS** fills the screen at the screen's own size without changing it (fast alt-tab). **EXCLUSIVE** switches the screen to the RESOLUTION picked; Windows puts the desktop back when the game closes, even after a crash. Saved as fullscreen=0/1/2 (old ON loads as BORDERLESS). |
 | VSYNC | OFF, ON | OFF | Waits for the screen's refresh. This stops tearing but adds a little delay. |
 | FPS LIMIT | 30, 60, 90, 120, 144, 160, 240, UNLIMITED | 60 | How often the window is redrawn. The game itself always runs at 60. |
+| FRAME PACING | PS2, PSP | PS2 | **PS2** runs the game at 30 frames a second like the PS2, with smooth in-between frames. **PSP** runs it at 60 like the PSP, where Travis turns faster (port 8100). |
 | BRIGHTNESS | PS2, PSP 1, PSP 2, PSP 3, PSP 4 | PS2 | PS2 shows the picture as the PS2 draws it. PSP 1 to 4 are the PSP version's brightness slider steps, from a little brighter (1) to the brightest (4). |
-| GPU | AUTOMATIC, then every graphics chip found when the game starts, by name | AUTOMATIC | Which graphics chip draws the game (port 6600). AUTOMATIC picks the fastest (on a laptop, the separate graphics card). Only graphics chips are listed. On Windows the choice goes through Windows' own per-game graphics setting for sho.exe; on Linux through the driver's PRIME settings. Next start. Saved as `gpu=` (auto, or vendor:device:number). A chip that's gone (an unplugged external card) falls back to AUTOMATIC. |
-| FAST LOADING | OFF, ON | ON | Loading screens finish as fast as the PC can. Gameplay speed doesn't change. |
 
-### Graphics
+### Rendering
+
+| Setting | Choices | Default | What it does |
+|---|---|---|---|
+| RENDERER | Windows: OPENGL, DIRECTX 9, VULKAN, DIRECTX 12. Linux: OPENGL, VULKAN | OPENGL | The graphics system that draws the game (port 6600). Only OPENGL works in this version; the others are listed greyed out (NOT READY YET) in the launcher and can't be picked until their update lands. Next start. Saved as `graphics_api=`. |
+| GPU | AUTOMATIC, then every graphics chip found when the game starts, by name | AUTOMATIC | Which graphics chip draws the game (port 6600). AUTOMATIC picks the fastest (on a laptop, the separate graphics card). Only graphics chips are listed. On Windows the choice goes through Windows' own per-game graphics setting for sho.exe; on Linux through the driver's PRIME settings. Next start. Saved as `gpu=` (auto, or vendor:device:number). A chip that's gone (an unplugged external card) falls back to AUTOMATIC. |
+| RENDER SCALE | PS2, 2X, 3X, 4X, 5X, AUTO | AUTO | The most detail the 3D is drawn at. PS2 is the PS2's 512x448. 2X to 5X are that size times 2 to 5. AUTO matches your resolution. |
+| ANTI-ALIASING | OFF, FXAA, SMAA, SSAA 1.5X, SSAA 2X | OFF | Smooths jagged edges. FXAA is the lightest, SMAA sharper for a little more. SSAA 1.5X and 2X are smoothest, but heavy. Changes at once. |
+| UPSCALING | OFF, FSR ULTRA QUALITY, FSR QUALITY, FSR BALANCED, FSR PERFORMANCE | OFF | Draws the 3D smaller and brings it up to the screen with AMD FSR 1: faster on weak PCs. QUALITY is sharpest, PERFORMANCE fastest. ULTRA QUALITY draws the 3D at 77 % per side (the lightest saving, closest to native). RENDER SCALE still caps the size. Turns SSAA off. Changes at once. |
+| FSR SHARPNESS | OFF, LOW, MEDIUM, HIGH, MAX | HIGH | How much FSR sharpens the picture after bringing it up. OFF leaves it soft, MAX is the crispest. Only with UPSCALING on (greyed otherwise). Changes at once. |
+
+---
+
+## Graphics
+
+### How It Looks
 
 | Setting | Choices | Default | What it does |
 |---|---|---|---|
 | GRAPHICS MODE | PS2, PSP, RECOMMENDED | RECOMMENDED (on a first start) | Sets the whole look at once. **PS2** is the PS2 version as it was: nothing from the PSP, BUG FIXES on, the PS2 flashlight, ROOM LIGHTING PS2, SOFTENING on, SHADOW RESOLUTION PS2, SHADOW DISTANCE PS2. **PSP** is the PSP version's own: every PSP switch on, BUG FIXES on, the PSP flashlight, ROOM LIGHTING PSP, SOFTENING off, SHADOW RESOLUTION PS2, SHADOW DISTANCE PS2. It needs the PSP files. **RECOMMENDED** keeps the PS2's rooms and models, adds the PSP's sound effects, extra props, effects, longer endings and sky domes where the PSP files are there, and uses the ENHANCED flashlight and ROOM LIGHTING PS2, with SHADOW RESOLUTION MEDIUM, SHADOW DISTANCE HIGH, and SOFTENING off. Brightness and the display settings are never changed. The mode isn't saved: it's worked out from the settings, and shows CUSTOM when you've changed one. A first start (no settings file yet) begins in RECOMMENDED. |
-| RENDERER | Windows: OPENGL, DIRECTX 9, VULKAN, DIRECTX 12. Linux: OPENGL, VULKAN | OPENGL | The graphics system that draws the game (port 6600). Only OPENGL works in this version; the others are listed greyed out (NOT READY YET) in the launcher and can't be picked until their update lands. Next start. Saved as `graphics_api=`. |
-| RENDER SCALE | PS2, 2X, 3X, 4X, 5X, AUTO | AUTO | The most detail the 3D is drawn at. PS2 is the PS2's 512x448. 2X to 5X are that size times 2 to 5. AUTO matches your resolution. |
 | FLASHLIGHT | PS2, PSP, ENHANCED | ENHANCED | **PS2** is the original flashlight. **PSP** is the PSP version's light. **ENHANCED** is lit per pixel, with shadows. Old settings files that had BRIGHT now load as ENHANCED. |
 | ROOM LIGHTING | PS2, PSP | PS2 | How the dark (torch) rooms themselves are lit, whichever flashlight is on. **PS2** is the PS2's darker way. **PSP** is the PSP's brighter way. Takes effect at once and needs no PSP files. The PSP light colours are their own setting (PSP > LIGHT COLORS). |
+| FILM GRAIN | ON, OFF | ON | The game's film grain over the picture. The same switch as Extra Options' NOISE (taken off there), always available, no need to beat the game. Changes at once. |
+| RENDER DISTANCE | NORMAL, X2, X3, ZONE | NORMAL | How far you can see outdoors. NORMAL is the game's own. X2 and X3 push the view and its fog out 2 and 3 times. ZONE shows the whole area (port 6700). |
+
+### Shadows
+
+| Setting | Choices | Default | What it does |
+|---|---|---|---|
 | SHADOW RESOLUTION | PS2, LOW, MEDIUM, HIGH | PS2 | How fine the flashlight's shadows are, for every flashlight. **PS2** is the PS2's own shadow map size for each room. **LOW**, **MEDIUM** and **HIGH** make it 2, 3 and 4 times finer. Never greyed out. An older saved value loads as PS2 with the PS2 or PSP flashlight; with ENHANCED, old HIGH loads as HIGH and anything else as MEDIUM. |
 | SHADOW EDGES | PS2, SOFT | PS2 | Only for the ENHANCED flashlight (greyed out otherwise). **PS2** keeps the shadows' edges blurred the PS2's way. **SOFT** makes them sharp near the object and softer the farther the shadow falls. |
 | SHADOW DISTANCE | PS2, LOW, MEDIUM, HIGH | PS2 | How far from you the flashlight's shadows reach and stay firm. PS2 is the PS2's distance; HIGH reaches farthest. |
@@ -135,6 +152,7 @@ Things only the PS2 version does.
 
 | Setting | Now |
 |---|---|
+| FAST LOADING | Removed (port 4897): loading always runs as fast as the PC can. |
 | RANDOM NUMBERS | Always ACCURATE, so fire, smoke and fog spread the way they do on a PS2. The FAST choice was removed (port 3061). |
 | FLASHLIGHT: BRIGHT | Removed (port 2153). Saved BRIGHT becomes ENHANCED. |
 | GRAPHICS MODE: MIX | Removed (port 3071). RECOMMENDED took its place and keeps its PSP extras. |

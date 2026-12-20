@@ -29,7 +29,7 @@ namespace mpeg_mmi
             std::memcpy(q.b, &v, 16);
         }
         else
-            std::memcpy(q.b, g.rdram + (addr & PS2_RAM_MASK), 16);
+            std::memcpy(q.b, g.rdram + (ps2xRamOff9711(addr)), 16);
         return q;
     }
     inline void sq(const ps2x_decomp::Guest &g, uint32_t addr, const Quad &q)
@@ -42,7 +42,7 @@ namespace mpeg_mmi
             g.runtime->Store128(g.rdram, g.ctx, addr, v);
         }
         else
-            std::memcpy(g.rdram + (addr & PS2_RAM_MASK), q.b, 16);
+            std::memcpy(g.rdram + (ps2xRamOff9711(addr)), q.b, 16);
     }
     // ld a; ld b; pcpyld: the eight bytes at a low, the eight at b high
     inline Quad ldPair(const ps2x_decomp::Guest &g, uint32_t a, uint32_t b)

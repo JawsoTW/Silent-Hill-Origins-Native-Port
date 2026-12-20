@@ -594,14 +594,14 @@ namespace ps2_stubs
                 return 0;
             }
 
-            const uint64_t maxBytes = static_cast<uint64_t>(PS2_RAM_SIZE - offset);
+            const uint64_t maxBytes = static_cast<uint64_t>(g_ps2xRamBytes9711 - offset);
             const uint64_t clamped = std::min<uint64_t>(requested, maxBytes);
             return static_cast<size_t>(clamped);
         };
 
         auto tryRead = [&](const CdReadArgs &args) -> bool
         {
-            const uint32_t offset = args.buf & PS2_RAM_MASK;
+            const uint32_t offset = ps2xRamOff9711(args.buf);
             const size_t bytes = clampReadBytes(args.sectors, offset);
             if (bytes == 0)
             {
@@ -664,7 +664,7 @@ namespace ps2_stubs
 
             if (!ok)
             {
-                const uint32_t offset = a2 & PS2_RAM_MASK;
+                const uint32_t offset = ps2xRamOff9711(a2);
                 const size_t bytes = clampReadBytes(a1, offset);
                 if (bytes > 0)
                 {
@@ -858,9 +858,9 @@ namespace ps2_stubs
                 break;
             }
 
-            uint32_t offset = buf & PS2_RAM_MASK;
+            uint32_t offset = ps2xRamOff9711(buf);
             size_t bytes = static_cast<size_t>(sectors) * kCdSectorSize;
-            const size_t maxBytes = PS2_RAM_SIZE - offset;
+            const size_t maxBytes = g_ps2xRamBytes9711 - offset;
             if (bytes > maxBytes)
             {
                 bytes = maxBytes;
@@ -1169,8 +1169,8 @@ namespace ps2_stubs
                 uint32_t sectors = std::min(remaining, available);
                 const uint64_t destination64 = static_cast<uint64_t>(state.buffer) + static_cast<uint64_t>(state.sectorsRead) * kCdSectorSize;
                 const uint32_t destination = static_cast<uint32_t>(destination64);
-                const uint32_t offset = destination & PS2_RAM_MASK;
-                const size_t maxBytes = PS2_RAM_SIZE - offset;
+                const uint32_t offset = ps2xRamOff9711(destination);
+                const size_t maxBytes = g_ps2xRamBytes9711 - offset;
                 sectors = std::min<uint32_t>(sectors, static_cast<uint32_t>(maxBytes / kCdSectorSize));
 
                 if (sectors == 0u)
@@ -1286,9 +1286,9 @@ namespace ps2_stubs
         if (sectors == 0u && g_cdStreamingEndLbn != 0xFFFFFFFFu && g_cdStreamingLbn >= g_cdStreamingEndLbn &&
             requestedSectors <= 0x100u)
         {
-            const uint32_t offset = buffer & PS2_RAM_MASK;
+            const uint32_t offset = ps2xRamOff9711(buffer);
             const size_t bytes = static_cast<size_t>(requestedSectors) * kCdSectorSize;
-            if (offset + bytes <= PS2_RAM_SIZE)
+            if (offset + bytes <= g_ps2xRamBytes9711)
             {
                 std::memset(rdram + offset, 0, bytes);
                 notifyMpegCdStreamEof(runtime);

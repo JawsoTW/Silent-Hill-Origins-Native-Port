@@ -1565,10 +1565,12 @@ void GSGpuBackend::Reset()
     m_clutCbp.fill(0u);
 }
 
+extern "C" void ps2xMemStackLine9709(const char *what); // port 9709 (native/ps2x_mem_9700.c)
 void GSGpuBackend::MirrorFromGpuUnlocked() const
 {
     if (m_mirrorValid || !m_vram)
         return;
+    ps2xMemStackLine9709("all of GS memory read back from the GPU (MirrorFromGpuUnlocked)"); // port 9709: who asked
     uint8_t *dst = m_vram;
     Impl *impl = m_impl.get();
     RunAndWait(timedJob(kJobReadback, [impl, dst] { impl->readAll(dst); }));

@@ -30,7 +30,7 @@ PS2X_DECOMP(0x1DBA48, ForEachItem276498_30, ps2x_decomp::Calls)
             return g.ld32(a);
         uint32_t v = 0;
         for (uint32_t b = 0; b < 4u; ++b)
-            v |= static_cast<uint32_t>(g.ld8((a & PS2_RAM_MASK) + b)) << (8u * b);
+            v |= static_cast<uint32_t>(g.ld8((ps2xRamOff9711(a)) + b)) << (8u * b);
         return v;
     };
     for (int32_t i = 0; i < count; ++i)

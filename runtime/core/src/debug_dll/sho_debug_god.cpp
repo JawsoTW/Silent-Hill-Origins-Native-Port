@@ -11,7 +11,6 @@
 
 namespace
 {
-    constexpr uint32_t kRamSize = 32u * 1024u * 1024u, kRamMask = kRamSize - 1u;
     uint32_t s_player = 0u;
 
     int godEnabled()
@@ -33,12 +32,12 @@ namespace
             return;
         if (targetPc == 0x12E2A0u)
             s_player = obj;
-        if (obj != 0u && obj == s_player && (obj & kRamMask) + 0xBE0u <= kRamSize)
+        // port 9714: through sho.exe's guest reads / writes (the player lives in the game heap, in the window since 9713)
+        if (obj != 0u && obj == s_player && shodebug::g_host && shodebug::g_host->readGuest && shodebug::g_host->writeGuest)
         {
             float most = 0.0f;
-            std::memcpy(&most, rdram + ((obj + 0xBD8u) & kRamMask), 4);
-            if (most > 0.0f)
-                std::memcpy(rdram + ((obj + 0xBDCu) & kRamMask), &most, 4);
+            if (shodebug::g_host->readGuest(obj + 0xBD8u, &most, 4) && most > 0.0f)
+                shodebug::g_host->writeGuest(obj + 0xBDCu, &most, 4);
         }
     }
 }

@@ -770,6 +770,7 @@ bool readStage(std::vector<uint32_t> &words, bool vertex, Stage &st, std::vector
                 if (const auto *sampled = s.type((*img)[2]))
                     isInt = ((*sampled)[0] & 0xFFFFu) == OpTypeInt;
             st.samplerIsInt.push_back(isInt);
+            st.samplerIsArr9951.push_back(img && img->size() > 5u && (*img)[5] != 0u); // port 9951: (OpTypeImage's Arrayed)
             if (s.setWord.count(v.id))
                 words[s.setWord[v.id]] = texSet;
             if (s.bindingWord.count(v.id))

@@ -56,11 +56,11 @@ typedef struct Ps2xDebugHost
     int (*writeLogFile)(const char *name, const void *data, size_t size);
     /* the environment as the exe sees it (sho.exe sets some defaults at start) */
     const char *(*getenv)(const char *name);
-    /* the game's memory: EE RAM (32 MB), IOP RAM (2 MB; NULL: not reachable yet), GS memory (4 MB) */
+    /* the game's memory: EE RAM (32 MB + the game heap at 0x02000000 up, port 9713), IOP RAM (2 MB; NULL: not reachable yet), GS memory (4 MB) */
     uint8_t *(*eeRam)(uint32_t *size);
     uint8_t *(*iopRam)(uint32_t *size);
     uint8_t *(*gsMemory)(uint32_t *size);
-    /* EE memory by guest address (masked to RAM); 1 = done */
+    /* EE memory by guest address (main RAM or the game heap in the window, port 9714); 1 = done */
     int (*readGuest)(uint32_t address, void *out, uint32_t size);
     int (*writeGuest)(uint32_t address, const void *data, uint32_t size);
     /* window frames shown so far, the PS2 vsync count */

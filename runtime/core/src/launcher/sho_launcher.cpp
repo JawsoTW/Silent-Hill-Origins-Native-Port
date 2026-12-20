@@ -46,6 +46,7 @@
 #include "imgui.h"
 #include "../lib/platform/ps2x_app.h"        // port 6613: the window, keys, controllers (SDL3; was raylib)
 #include "../lib/platform/ps2x_imgui_sdl3.h" // port 6613: ImGui on that window (was rlImGui)
+#include <SDL3/SDL_hints.h>              // port 10600: the controllers read again in the launcher
 
 using namespace ps2x::app; // (raylib's names, as before)
 using namespace ps2x::gfx;
@@ -489,6 +490,8 @@ namespace
              "60", kNeedNone, "How many times a second the picture is redrawn. The game itself always runs at 60."},
             {"frame_pacing", "FRAME PACING", {{"ps2", "PS2"}, {"psp", "PSP"}}, "ps2", kNeedNone, // port 8100
              "PS2 runs the game at 30 frames a second like the PS2, with smooth in-between frames. PSP runs it at 60 like the PSP, where Travis turns faster."}, // port 8100
+            {"fog_resolution", "FOG RESOLUTION", {{"full", "FULL"}, {"half", "HALF"}}, "full", kNeedNone, // port 8905
+             "FULL draws thick fog and smoke at the picture's own size. HALF draws them at half size and lays them over the picture: faster on weaker GPUs, a little softer."}, // port 8905
             {"random", "RANDOM NUMBERS", {{"accurate", "ACCURATE"}}, "accurate", kNeedNone, // port 3061: not on a tab, always accurate
              "Accurate: fire, smoke and fog spread out as on a PS2 (heavier). Fast: bunched up, cheap to draw."},
             {"fast_loading", "FAST LOADING", kOnOff, "0", kNeedNone, // port 4897: not on a tab, always off
@@ -591,7 +594,7 @@ namespace
     const std::vector<Page> kPages = {
         {"Display & Graphics",
          {{{"Display", nullptr}, {nullptr, "aspect_ratio"}, {nullptr, "window_width"}, {nullptr, "anti_aliasing"}, {nullptr, "upscaling"} /* port 8001: beside RESOLUTION */, {nullptr, "fullscreen"}, {nullptr, "vsync"},
-           {nullptr, "fps_limit"}, {nullptr, "frame_pacing"} /* port 8100 */, {nullptr, "brightness"}, {nullptr, "gpu"}}, // port 4897: FAST LOADING gone; port 3061: RANDOM NUMBERS gone; port 3062: + BRIGHTNESS; port 6600: + GPU
+           {nullptr, "fps_limit"}, {nullptr, "frame_pacing"} /* port 8100 */, {nullptr, "fog_resolution"} /* port 8905 */, {nullptr, "brightness"}, {nullptr, "gpu"}}, // port 4897: FAST LOADING gone; port 3061: RANDOM NUMBERS gone; port 3062: + BRIGHTNESS; port 6600: + GPU
           {{"Graphics", nullptr}, {nullptr, "gfx_mode"}, {nullptr, "graphics_api"}, {nullptr, "render_scale"}, /* port 8001: 8000's two lines to Display */ {nullptr, "render_distance"} /* port 6700 */, {nullptr, "flashlight"}, // port 6600: RENDERER is graphics_api
            {nullptr, "room_lighting"}, {nullptr, "shadow_resolution"}, {nullptr, "shadow_edges"}, {nullptr, "shadow_distance"}, // port 3600: + SHADOW EDGES
            // port 3062: BRIGHTNESS to Display
@@ -617,6 +620,16 @@ namespace
     const std::vector<Page> kPages8002 = []
     {
         std::vector<Page> pages = kPages;
+        const char *off8906 = std::getenv("PS2X_8906_OFF"); // port 8906: FOG RESOLUTION gone (PS2X_8906_OFF=1: back)
+        const int on8906 = !(off8906 && off8906[0] && off8906[0] != '0'); // port 8906
+        for (Page &p : pages) // port 8906
+            for (std::vector<Line> &col : p.cols) // port 8906
+                for (size_t i = 0; i < col.size(); ++i) // port 8906
+                    if (on8906 && !col[i].heading && col[i].key && std::string(col[i].key) == "fog_resolution") // port 8906
+                    { // port 8906
+                        col.erase(col.begin() + static_cast<std::ptrdiff_t>(i)); // port 8906
+                        break; // port 8906
+                    } // port 8906
         for (Page &p : pages)
             for (std::vector<Line> &col : p.cols)
                 for (size_t i = 0; i < col.size(); ++i)
@@ -636,6 +649,55 @@ namespace
         return pages;
     }();
 #define kPages kPages8002
+    // port 9100 (12-12): Display & Graphics split into Video and Graphics, as in-game PC SETTINGS (see
+    // ps2_runtime.cpp kPcBook9100 for what goes where; a line in neither list stays, at the end of its old column).
+    // PS2X_9100_OFF=1: one Display & Graphics tab, as before.
+    const std::vector<Page> kPages9100 = []
+    {
+        const char *off = std::getenv("PS2X_9100_OFF");
+        if (off && off[0] && off[0] != '0')
+            return kPages8002;
+        std::vector<Page> pages;
+        for (const Page &old : kPages8002)
+        {
+            if (std::string(old.name) != "Display & Graphics")
+            {
+                pages.push_back(old);
+                continue;
+            }
+            std::vector<std::pair<const char *, int>> have; // key (kPages8002's own strings), old column
+            for (int c = 0; c < 2; ++c)
+                for (const Line &l : old.cols[c])
+                    if (!l.heading && l.key)
+                        have.push_back({l.key, c});
+            std::vector<bool> used(have.size(), false);
+            const auto fill = [&](std::vector<Line> &col, const char *heading, std::initializer_list<const char *> want)
+            {
+                col.push_back(Line{heading, nullptr});
+                for (const char *k : want)
+                    for (size_t i = 0; i < have.size(); ++i)
+                        if (!used[i] && std::string(have[i].first) == k)
+                        {
+                            col.push_back(Line{nullptr, k});
+                            used[i] = true;
+                            break;
+                        }
+            };
+            Page video{"Video", {}}, gfx{"Graphics", {}};
+            fill(video.cols[0], "Display", {"aspect_ratio", "window_width", "fullscreen", "vsync", "fps_limit", "frame_pacing", "brightness"});
+            fill(video.cols[1], "Rendering", {"graphics_api", "gpu", "render_scale", "anti_aliasing", "upscaling", "fsr_sharpness", "fog_resolution"});
+            fill(gfx.cols[0], "How It Looks", {"gfx_mode", "flashlight", "room_lighting", "film_grain", "render_distance"});
+            fill(gfx.cols[1], "Shadows", {"shadow_resolution", "shadow_edges", "shadow_distance"});
+            for (size_t i = 0; i < have.size(); ++i) // a line in neither list: kept, at the end of its old column
+                if (!used[i])
+                    (have[i].second == 0 ? video.cols[0] : gfx.cols[0]).push_back(Line{nullptr, have[i].first});
+            pages.push_back(video);
+            pages.push_back(gfx);
+        }
+        return pages;
+    }();
+#undef kPages
+#define kPages kPages9100
 
     // GRAPHICS MODE (ps2_runtime.cpp kGfxPresets): the switches in its order, -1 = left alone; flashlight -1 = left alone
     const std::array<const char *, 15> kGfxKeys = {"psp_sounds", "ps2_fixes", "psp_geometry", "psp_lighting", "psp_effects", "psp_rooms",
@@ -653,7 +715,8 @@ namespace
     const GfxPreset kGfxPresets[] = {
         {"PS2", {0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {"ps2", "ps2", "original", "on", "ps2"}},
         {"PSP", {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}, {"psp", "ps2", "original", "off", "psp"}},
-        {"RECOMMENDED", {2, 1, 2, 0, 2, 0, 0, 0, 2, 0, 2, 0, 0, 0, 0}, {"enhanced", "x3", "high", "off", "ps2"}}, // (port 3307: + Travis, monsters, animations: the PS2's)
+        // port 9613 (12-17): RECOMMENDED leaves PSP GEOMETRY (psp_geometry) off for now, as ps2_runtime.cpp's
+        {"RECOMMENDED", {2, 1, 0, 0, 2, 0, 0, 0, 2, 0, 2, 0, 0, 0, 0}, {"enhanced", "x3", "high", "off", "ps2"}}, // (port 3307: + Travis, monsters, animations: the PS2's)
     };
     constexpr int kGfxNumPresets = static_cast<int>(sizeof(kGfxPresets) / sizeof(kGfxPresets[0]));
     constexpr int kGfxRecommended = kGfxNumPresets - 1;
@@ -1327,6 +1390,9 @@ namespace
         {"Disc", {"Disque", "Disco", "Disc", "Disco"}},
         {"Display", {"Affichage", "Schermo", "Anzeige", "Pantalla"}},
         {"Graphics", {"Graphismes", "Grafica", "Grafik", "Gráficos"}},
+        {"Video", {"Vidéo", "Video", "Video", "Vídeo"}}, // port 9100
+        {"Rendering", {"Rendu", "Rendering", "Rendering", "Renderizado"}}, // port 9100
+        {"Shadows", {"Ombres", "Ombre", "Schatten", "Sombras"}}, // port 9100
         {"How It Looks", {"Apparence", "Aspetto", "Aussehen", "Aspecto"}},
         {"Rooms And Models", {"Pièces et modèles", "Stanze e modelli", "Räume und Modelle", "Salas y modelos"}},
         {"Sound", {"Son", "Audio", "Ton", "Sonido"}},
@@ -1481,6 +1547,10 @@ namespace
         {"Draws the 3D smaller and brings it up to the screen with AMD FSR: faster on weak PCs. QUALITY is sharpest, PERFORMANCE fastest. Turns SSAA off.", {"Dessine la 3D plus petite et l'agrandit à l'écran avec AMD FSR : plus rapide sur les PC modestes. QUALITÉ est la plus nette, PERFORMANCE la plus rapide. Coupe le SSAA.", "Disegna il 3D più piccolo e lo porta allo schermo con AMD FSR: più veloce sui PC deboli. QUALITÀ è il più nitido, PRESTAZIONI il più veloce. Spegne l'SSAA.", "Zeichnet das 3D kleiner und skaliert es mit AMD FSR auf den Bildschirm: schneller auf schwachen PCs. QUALITÄT ist am schärfsten, LEISTUNG am schnellsten. Schaltet SSAA aus.", "Dibuja el 3D más pequeño y lo lleva a la pantalla con AMD FSR: más rápido en PC modestos. CALIDAD es lo más nítido, RENDIMIENTO lo más rápido. Apaga el SSAA."}}, // port 8000
         {"How far you can see outdoors. NORMAL is the game's own. X2 and X3 push the view and its fog out 2 and 3 times. ZONE shows the whole area.", {"Jusqu'où vous voyez dehors. NORMAL est celle du jeu. X2 et X3 repoussent la vue et son brouillard 2 et 3 fois plus loin. ZONE montre toute la zone.", "Quanto lontano vedi all'aperto. NORMALE è quella del gioco. X2 e X3 spingono la vista e la sua nebbia 2 e 3 volte più lontano. ZONA mostra tutta l'area.", "Wie weit du draußen siehst. NORMAL ist die des Spiels. X2 und X3 schieben die Sicht und ihren Nebel 2- und 3-mal weiter hinaus. BEREICH zeigt den ganzen Bereich.", "Hasta dónde ves en exteriores. NORMAL es la del juego. X2 y X3 alejan la vista y su niebla 2 y 3 veces. ZONA muestra toda la zona."}}, // port 6700
         {"FRAME PACING", {"CADENCE D'IMAGES", "CADENZA FOTOGRAMMI", "BILDTAKT", "RITMO DE FOTOGRAMAS"}}, // port 8100
+        {"FOG RESOLUTION", {"RÉSOLUTION DU BROUILLARD", "RISOLUZIONE NEBBIA", "NEBELAUFLÖSUNG", "RESOLUCIÓN DE LA NIEBLA"}}, // port 8905
+        {"FULL", {"PLEINE", "PIENA", "VOLL", "COMPLETA"}}, // port 8905
+        {"HALF", {"DEMI", "METÀ", "HALB", "MITAD"}}, // port 8905
+        {"FULL draws thick fog and smoke at the picture's own size. HALF draws them at half size and lays them over the picture: faster on weaker GPUs, a little softer.", {"PLEINE dessine le brouillard épais et la fumée à la taille de l'image. DEMI les dessine à moitié taille et les pose sur l'image : plus rapide sur les cartes graphiques modestes, un peu plus doux.", "PIENA disegna la nebbia fitta e il fumo alla dimensione dell'immagine. METÀ li disegna a metà dimensione e li stende sull'immagine: più veloce sulle schede video deboli, un po' più morbido.", "VOLL zeichnet dichten Nebel und Rauch in der Größe des Bildes. HALB zeichnet sie in halber Größe und legt sie über das Bild: schneller auf schwächeren Grafikkarten, etwas weicher.", "COMPLETA dibuja la niebla espesa y el humo al tamaño de la imagen. MITAD los dibuja a la mitad y los pone sobre la imagen: más rápido en tarjetas gráficas modestas, algo más suave."}}, // port 8905
         {"PS2 runs the game at 30 frames a second like the PS2, with smooth in-between frames. PSP runs it at 60 like the PSP, where Travis turns faster.", {"PS2 fait tourner le jeu à 30 images par seconde comme sur PS2, avec des images intermédiaires fluides. PSP le fait tourner à 60 comme sur PSP, où Travis tourne plus vite.", "PS2 fa girare il gioco a 30 fotogrammi al secondo come su PS2, con fotogrammi intermedi fluidi. PSP lo fa girare a 60 come su PSP, dove Travis si gira più in fretta.", "PS2 lässt das Spiel mit 30 Bildern pro Sekunde laufen wie auf der PS2, mit flüssigen Zwischenbildern. PSP lässt es mit 60 laufen wie auf der PSP, wo Travis sich schneller dreht.", "PS2 ejecuta el juego a 30 fotogramas por segundo como en PS2, con fotogramas intermedios fluidos. PSP lo ejecuta a 60 como en PSP, donde Travis gira más rápido."}}, // port 8100
         // port 3801: the Linux app's Launcher / Play choice
         {"Linux App", {"Appli Linux", "App Linux", "Linux-App", "App de Linux"}},
@@ -2983,6 +3053,16 @@ int main(int argc, char **argv)
         a.pspTools = fs::is_regular_file(a.tools / "import_psp.bat", ec) && fs::is_regular_file(a.tools / kPspTool7920, ec);
     }
     a.opts = makeOptions();
+    { // port 8906: FOG RESOLUTION gone from the launcher (its page line is taken out in kPages8002); PS2X_8906_OFF=1: back
+        const char *off8906 = std::getenv("PS2X_8906_OFF"); // port 8906
+        if (!(off8906 && off8906[0] && off8906[0] != '0')) // port 8906
+            for (size_t i = 0; i < a.opts.size(); ++i) // port 8906
+                if (a.opts[i].key == "fog_resolution") // port 8906
+                { // port 8906
+                    a.opts.erase(a.opts.begin() + static_cast<std::ptrdiff_t>(i)); // port 8906
+                    break; // port 8906
+                } // port 8906
+    } // port 8906
     {
         std::error_code iniEc; // port 3071: a first start (no sho_pc.ini yet) begins in GRAPHICS MODE RECOMMENDED
         const bool firstStart = !fs::exists(a.ini_path, iniEc);
@@ -3026,6 +3106,25 @@ int main(int argc, char **argv)
     SetConfigFlags((start == 0 ? 0 : FLAG_WINDOW_RESIZABLE) | FLAG_VSYNC_HINT | FLAG_MSAA_4X_HINT);
     InitWindow(start == 0 ? 640 : 1180, start == 0 ? 330 : 740, "Silent Hill Origins - Launcher");
     SetExitKey(KEY_NULL); // Esc doesn't close it (it backs out of a list)
+    // port 10600 (12-18: "Gamepad navigation not working on launcher"): the window layer's InitWindow turns off
+    // SDL's own controller updates (port 7607), because in the game the game thread updates them (6503). The launcher
+    // has no game thread, so nothing updated the controllers at all: no plug-in found, no button or stick ever seen,
+    // by ImGui's navigation or by the launcher's own L1 / R1 / Start / B and the Controls tab. Turned back on here, so
+    // the window's event pump updates them each frame (as before 7607). PS2X_10600_OFF=1: left off, as 7607 set it.
+    {
+        const char *off10600 = std::getenv("PS2X_10600_OFF");
+        if (!(off10600 && *off10600 == '1'))
+            SDL_SetHint(SDL_HINT_AUTO_UPDATE_JOYSTICKS, "1");
+    }
+    // port 10602 (12-18: "Tap navigation isn't working on the ally"): InitWindow also turns off SDL's mouse
+    // events made from touches (6612, as raylib's SDL backend did), so a tap on the Ally's screen reached nothing.
+    // The launcher turns them back on: a tap is a left click where the finger is (ImGui is told it came from a touch
+    // screen), so every tab, line, drop-down and button can be tapped. The game is unchanged. PS2X_10602_OFF=1: off.
+    {
+        const char *off10602 = std::getenv("PS2X_10602_OFF");
+        if (!(off10602 && *off10602 == '1'))
+            SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
+    }
     const Vector2 dpi = GetWindowScaleDPI();
     const float scale = std::clamp(std::max(dpi.x, dpi.y), 1.0f, 3.0f);
     // port 3801: sized for the screen's scale and centred, for the Launcher / Play window and for the launcher after it
@@ -3204,7 +3303,7 @@ int main(int argc, char **argv)
         drawUpdateButton(a, scale, titleY8804); // port 8804: Update now, top right
         drawUpdateLine(a, scale); // port 8801
 
-        const float bottomH = ImGui::GetTextLineHeightWithSpacing() * 2.0f + ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y * 2.0f +
+        const float bottomH = ImGui::GetTextLineHeightWithSpacing() * 3.0f + ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y * 2.0f +
                               ImGui::GetStyle().WindowPadding.y;
         ImGui::BeginDisabled(a.job != 0 || updateBusy()); // port 3010: locked while the PSP files are built (port 8801: and while updating)
         if (ImGui::BeginTabBar("##pages", ImGuiTabBarFlags_NoTooltip))
@@ -3246,8 +3345,19 @@ int main(int argc, char **argv)
         firstFrame = false;
 
         // the help line, then the buttons line (written, as 2706's: "it looks better written")
+        // port 10601 (12-18: the launcher no longer shows the controller buttons): the buttons line shared one
+        // line with the help, so it only showed while nothing was under the mouse or the controller's cursor; with a
+        // controller something always is. Now the help line, then the buttons line on a line of its own, always
+        // (bottomH counts the extra line). PS2X_10601_OFF=1: one shared line, as before.
         ImGui::Separator();
-        ImGui::TextDisabled("%s", g_help ? g_help : tr("L1 / R1 (LB / RB)  Tab      A / Cross  Select      B / Circle  Back      Start  Play"));
+        static const bool off10601 = [] { const char *e = std::getenv("PS2X_10601_OFF"); return e && *e == '1'; }();
+        if (off10601)
+            ImGui::TextDisabled("%s", g_help ? g_help : tr("L1 / R1 (LB / RB)  Tab      A / Cross  Select      B / Circle  Back      Start  Play"));
+        else
+        {
+            ImGui::TextDisabled("%s", g_help ? g_help : " ");
+            ImGui::TextColored(ImVec4(0.78f, 0.45f, 0.35f, 1.0f), "%s", tr("L1 / R1 (LB / RB)  Tab      A / Cross  Select      B / Circle  Back      Start  Play"));
+        }
         if (!a.status.empty() && GetTime() - a.statusAt < 8.0)
             ImGui::TextColored(ImVec4(0.92f, 0.76f, 0.55f, 1.0f), "%s", tr(a.status.c_str())); // port 3065 (fixed messages only)
         else

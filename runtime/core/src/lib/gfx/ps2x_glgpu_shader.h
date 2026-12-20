@@ -47,6 +47,7 @@ struct Stage
     std::vector<UMember> members;
     std::vector<std::pair<std::string, uint32_t>> samplers; // texture uniform -> sampler slot
     std::vector<bool> samplerIsInt;                        // usampler2D / isampler2D (by slot)
+    std::vector<bool> samplerIsArr9951;                    // port 9951: sampler2DArray (by slot)
     std::vector<UBlock> blocks;
     uint32_t numUniformBuffers = 0;
 };

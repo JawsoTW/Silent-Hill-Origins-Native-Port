@@ -734,6 +734,7 @@ namespace
 }
 
 bool ps2xGsFrontOff5527(); // port 5527 (ps2_runtime.cpp)
+extern "C" void ps2xMemBlockIdle9706(const char *name); // port 9706 (native/ps2x_mem_9700.c)
 // port 5527: with the GS front end off, a GIF packet only does what the game can wait on: SIGNAL / FINISH / LABEL and a
 // GS->EE readback's set-up. Every tag is still walked (so the packet's length is followed as before), nothing else runs
 // port 5528 (12-02 11:19 PM CT: 5527 froze the game after Continue, fine with PS2X_5527_OFF=1): 5527 also left out
@@ -759,6 +760,40 @@ bool ps2xGsFrontOn5528()
         return !(e && e[0] == '1');
     }();
     return on;
+}
+// port 9608 (native graphics list step 4; 12-17 12:15 AM CT "can you start working on step 4?"): with the GS front
+// end off (9605's default) nothing reads the GS memory the uploads fill any more: the 2D's frame is the game's own
+// (9604), its pictures come from the game's own rasters and texture dictionaries (4415 / 2140 / 4831-4873 / 5901),
+// librw's 3D from RenderWare's. So the texture uploads (host -> GS memory image data) are no longer copied into the
+// emulated GS memory; their register set-up (BITBLTBUF / TRXPOS / TRXREG / TRXDIR) still runs, and a GS -> EE readback
+// still reads it (counted: the log says the first one and how many, so any game code that reads pictures back shows
+// up). The 4 MB GS memory is then left untouched after boot. PS2X_9608_OFF=1: copied as before (5528)
+static std::atomic<uint64_t> g_skipped9608{0}, g_bytes9608{0}, g_reads9608{0};
+static bool skipUploads9608()
+{
+    static const bool on = []
+    {
+        const char *e = std::getenv("PS2X_9608_OFF");
+        return !(e && e[0] == '1');
+    }();
+    if (!on || !ps2xGsFrontOff5527())
+        return false;
+    static std::atomic<bool> s_logged{false};
+    if (!s_logged.exchange(true))
+    {
+        std::fprintf(stderr, "[gs] port 9608: texture uploads not copied into the emulated GS memory (GS front end off; PS2X_9608_OFF=1: copied)\n");
+        ps2xMemBlockIdle9706("GS memory"); // port 9706: nothing uses the 4 MB now: hand it back (content kept)
+    }
+    return true;
+}
+static void note9608(uint32_t bytes)
+{
+    const uint64_t n = g_skipped9608.fetch_add(1, std::memory_order_relaxed) + 1;
+    const uint64_t b = g_bytes9608.fetch_add(bytes, std::memory_order_relaxed) + bytes;
+    if (n == 1u || n % 20000u == 0u)
+        std::fprintf(stderr, "[gs] port 9608: %llu uploads (%.1f MB) not copied into GS memory so far, %llu GS -> EE readbacks\n",
+                     static_cast<unsigned long long>(n), static_cast<double>(b) / (1024.0 * 1024.0),
+                     static_cast<unsigned long long>(g_reads9608.load(std::memory_order_relaxed)));
 }
 void GS::processGIFPacketFrontOff5527(const uint8_t *data, uint32_t sizeBytes)
 {
@@ -822,7 +857,9 @@ void GS::processGIFPacketFrontOff5527(const uint8_t *data, uint32_t sizeBytes)
             uint32_t imageBytes = nloop * 16;
             if (offset + imageBytes > sizeBytes)
                 imageBytes = sizeBytes - offset;
-            if (on5528)
+            if (on5528 && skipUploads9608() && (m_trxdir & 3u) != 1u) // port 9608
+                note9608(imageBytes);
+            else if (on5528)
                 processImageData(data + offset, imageBytes);
             offset += imageBytes;
         }
@@ -1023,6 +1060,11 @@ void GS::uploadImageNativeUnlocked(uint64_t bitbltbuf,
     writeRegisterUnlocked(GS_REG_TRXPOS, trxpos);
     writeRegisterUnlocked(GS_REG_TRXREG, trxreg);
     writeRegisterUnlocked(GS_REG_TRXDIR, trxdir);
+    if ((trxdir & 3u) != 1u && skipUploads9608()) // port 9608
+    {
+        note9608(sizeBytes);
+        return;
+    }
     processImageData(data, sizeBytes);
     ++m_nativeImageUploadCount;
 }
@@ -1628,7 +1670,25 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
             command.direction = m_trxdir;
             if (g_ps2xGsTricks.load(std::memory_order_relaxed))
                 ps2xGsTricksTransfer(command); // sho patch 0129
-            m_backend->BeginTransfer(command);
+            // port 9622 (memory thread's 9710 log, the 12-17 run: the 4 MB GS memory came back every time from
+            // GSGpuBackend::PerformLocalToLocalUnlocked < BeginTransfer < here < processGIFPacketFrontOff5527): with the
+            // GS front end off and uploads not copied (9608), the game's GS -> GS copies (TRXDIR 2) move pictures nothing
+            // reads any more (librw draws from the game's own textures; 9608 counted 0 GS -> EE readbacks), but the GPU
+            // backend reads all of GS memory back to do them. Skipped then, so the memory stays handed back (9706).
+            // PS2X_9622_OFF=1: done as before
+            static const bool kOn9622 = []
+            {
+                const char *e = std::getenv("PS2X_9622_OFF");
+                return !(e && *e == '1');
+            }();
+            if (kOn9622 && m_trxdir == 2u && skipUploads9608())
+            {
+                static std::atomic<uint64_t> s_n9622{0};
+                if (s_n9622.fetch_add(1, std::memory_order_relaxed) == 0u)
+                    std::fprintf(stderr, "[gs] port 9622: GS -> GS copies skipped while the GS front end is off (nothing reads GS memory; PS2X_9622_OFF=1: done)\n");
+            }
+            else
+                m_backend->BeginTransfer(command);
         }
         recordTransferDebugEventUnlocked();
         break;
@@ -1878,6 +1938,8 @@ bool GS::clearActiveFramebuffer(uint32_t rgba)
 
 uint32_t GS::consumeLocalToHostBytes(uint8_t *dst, uint32_t maxBytes)
 {
+    if (skipUploads9608() && g_reads9608.fetch_add(1, std::memory_order_relaxed) == 0u) // port 9608: who reads pictures back
+        std::fprintf(stderr, "[gs] port 9608: first GS -> EE readback (%u bytes asked) while uploads aren't copied\n", maxBytes);
     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
     return m_backend ? m_backend->ConsumeLocalToHostBytes(dst, maxBytes) : 0u;
 }

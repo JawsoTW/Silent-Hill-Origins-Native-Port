@@ -90,7 +90,7 @@ inline bool ps2ResolveGuestPointer(uint32_t addr, uint32_t &offset, bool &scratc
         phys = addr & 0x1FFFFFFFu;
     }
 
-    if (phys >= PS2_RAM_SIZE)
+    if (phys >= g_ps2xRamBytes9711) // port 9711: inside the window's part in use, as it is
     {
         phys &= PS2_RAM_MASK;
     }

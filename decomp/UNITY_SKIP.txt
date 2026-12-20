@@ -26,6 +26,7 @@
 00226ec8_ImageAllocatePixels226EC8.cpp
 0022b5a8_RwObjectHasFrameSetFrame.cpp
 0022d460_RunGsCommandList.cpp
+0022da28_VblankHandler22DA28.cpp
 002312a8_SetRenderState2312A8.cpp
 00233228_TextureMemLayout233228.cpp
 002381e0_ResetGsDrawState2381E0.cpp
@@ -67,3 +68,4 @@
 002db7b8_DestroySoundEntry.cpp
 002e4510_PlanSoundConversion.cpp
 002ec288_UpdateVoice.cpp
+0031d808__free_r.cpp

@@ -78,7 +78,7 @@ namespace
     uint8_t *hostEeRam(uint32_t *size)
     {
         if (size)
-            *size = PS2_RAM_SIZE;
+            *size = g_ps2xRamBytes9711; // port 9714: 32 MB + the game heap in the window (9713)
         return g_rdram.load(std::memory_order_acquire);
     }
     uint8_t *hostIopRam(uint32_t *size)
@@ -96,8 +96,8 @@ namespace
     int hostReadGuest(uint32_t address, void *out, uint32_t size)
     {
         uint8_t *ram = g_rdram.load(std::memory_order_acquire);
-        const uint32_t a = address & PS2_RAM_MASK;
-        if (!ram || !out || size > PS2_RAM_SIZE || a + size > PS2_RAM_SIZE)
+        const uint32_t a = ps2xRamOff9711(address); // port 9714: the window (the game heap too)
+        if (!ram || !out || size > g_ps2xRamBytes9711 || a > g_ps2xRamBytes9711 - size)
             return 0;
         std::memcpy(out, ram + a, size);
         return 1;
@@ -105,8 +105,8 @@ namespace
     int hostWriteGuest(uint32_t address, const void *data, uint32_t size)
     {
         uint8_t *ram = g_rdram.load(std::memory_order_acquire);
-        const uint32_t a = address & PS2_RAM_MASK;
-        if (!ram || !data || size > PS2_RAM_SIZE || a + size > PS2_RAM_SIZE)
+        const uint32_t a = ps2xRamOff9711(address); // port 9714: the window (the game heap too)
+        if (!ram || !data || size > g_ps2xRamBytes9711 || a > g_ps2xRamBytes9711 - size)
             return 0;
         std::memcpy(ram + a, data, size);
         return 1;

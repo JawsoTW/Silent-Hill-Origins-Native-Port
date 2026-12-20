@@ -13,7 +13,7 @@ PS2X_DECOMP(0x20DA68, JpegErrorExit, ps2x_decomp::Calls)
     const Frame frame(ctx, 0x20);
     const uint32_t cinfo = arg(ctx, 0);
     auto spill = [&](uint32_t at, int r) { // sq: the whole 128-bit register, as the game saves it
-        std::memcpy(rdram + (at & PS2_RAM_MASK), &ctx->r[r], 16);
+        std::memcpy(rdram + (ps2xRamOff9711(at)), &ctx->r[r], 16);
     };
     spill(frame.at(0x10), 16);
     g.st64(frame.at(0), reg64(ctx, 31)); // sd ra

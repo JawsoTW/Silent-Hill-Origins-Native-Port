@@ -1145,6 +1145,9 @@ void ps2x_decomp::pollStopAnyDepth(uint8_t *rdram, R5900Context *ctx, PS2Runtime
 // saves popup. Here the search runs to the next real function (the next hand-written one; every game function has
 // one) and the jal's own address is passed on. More than one jal to fn there: the entry, as before.
 // PS2X_5514_OFF=1: as before.
+// port 9703 (native/ps2x_mem_9700.c): the jal sites from a table made once, not read from the old MIPS code each time
+extern "C" int ps2xJalSites9703(const uint8_t *rdram, uint32_t from, uint32_t end, uint32_t jal, uint32_t *site,
+                                uint32_t *found);
 static uint32_t callSite5514(const uint8_t *rdram, uint32_t from, uint32_t fn, bool *noJal5515 = nullptr)
 {
     static const bool s_off = []
@@ -1175,6 +1178,7 @@ static uint32_t callSite5514(const uint8_t *rdram, uint32_t from, uint32_t fn, b
     const uint32_t end = std::min<uint32_t>(next == s_starts.end() ? from + 0x4000u : *next, from + 0x10000u);
     const uint32_t jal = 0x0C000000u | ((fn >> 2) & 0x03FFFFFFu);
     uint32_t site = 0, found = 0;
+    if (!ps2xJalSites9703(rdram, from, end, jal, &site, &found)) // port 9703: from the table, not the old code
     for (uint32_t a = from; a < end && a + 4u <= PS2_RAM_SIZE; a += 4u)
     {
         uint32_t w;
@@ -1227,15 +1231,103 @@ void ps2x_decomp::nextCallSite5515(uint32_t site)
         t_nextSite5515 = site;
 }
 
+// port 9903: the plain-C functions (sho_c_9903.h) reach the scratchpad and hardware registers through here, as the
+// C++ Guest helper does (main RAM they read themselves)
+#include "sho_c_9903.h"
+extern "C" uint32_t ps2xGuestLoad9903(const ShoGuest *g, uint32_t addr, uint32_t bytes)
+{
+    const ps2x_decomp::Guest gg{g->ram, static_cast<R5900Context *>(g->ctx), static_cast<PS2Runtime *>(g->rt)};
+    return bytes == 1u ? gg.ld8(addr) : bytes == 2u ? gg.ld16(addr) : gg.ld32(addr);
+}
+extern "C" void ps2xGuestStore9903(const ShoGuest *g, uint32_t addr, uint32_t value, uint32_t bytes)
+{
+    const ps2x_decomp::Guest gg{g->ram, static_cast<R5900Context *>(g->ctx), static_cast<PS2Runtime *>(g->rt)};
+    if (bytes == 1u)
+        gg.st8(addr, static_cast<uint8_t>(value));
+    else if (bytes == 2u)
+        gg.st16(addr, static_cast<uint16_t>(value));
+    else
+        gg.st32(addr, value);
+}
+
+// port 9901 (ps2_runtime.cpp): the fast lane for calls the PC doesn't watch (9900's list): no call-site search, no
+// dispatchGuestBranch. A caller that names its call site (5515) always takes the full path.
+bool ps2xFastWanted9901(PS2Runtime *rt, const uint8_t *rdram, uint32_t fn, uint32_t from);
+int ps2xFastCall9901(PS2Runtime *rt, uint8_t *rdram, R5900Context *ctx, uint32_t fn, uint32_t backPc,
+                     PS2Runtime::GameFunction direct);
+
+// port 9902: on the fast lane, a small hand-written function that calls nothing (Leaf: memset, strcmp, the maths
+// helpers, field getters... about 2,200 of them) runs its own body straight away, without its table entry (run():
+// the 5517 call trace, the 5510 profile marks, 5539's per-run call list, the checker). Its call count (6101) still
+// goes up. Only when those debug tools are off and the function isn't being checked; otherwise as 9901.
+// PS2X_9902_OFF=1: through the table entry, as 9901.
+namespace
+{
+    struct Leaf9902
+    {
+        std::vector<uint32_t> addr;            // sorted
+        std::vector<ps2x_decomp::Entry *> entry; // same order
+        std::vector<uint8_t> bits;             // one bit per word of 0x100000-0x400000: a leaf starts there
+    };
+    const Leaf9902 &leaves9902()
+    {
+        static const Leaf9902 s = []
+        {
+            Leaf9902 l;
+            const char *e = std::getenv("PS2X_9902_OFF");
+            const bool off = (e && e[0] && e[0] != '0') || trace5504() || prof5510() || trace5517().on;
+            l.bits.assign((0x400000u - 0x100000u) / 32u, 0u);
+            std::vector<std::pair<uint32_t, ps2x_decomp::Entry *>> v;
+            for (ps2x_decomp::Entry *x : entries())
+                if (!off && (x->flags & ps2x_decomp::Leaf) != 0u && x->on && x->fn && x->addr >= 0x100000u &&
+                    x->addr < 0x400000u && (x->addr & 3u) == 0u)
+                    v.emplace_back(x->addr, x);
+            std::sort(v.begin(), v.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+            for (const auto &p : v)
+            {
+                if (!l.addr.empty() && l.addr.back() == p.first)
+                    continue;
+                l.addr.push_back(p.first);
+                l.entry.push_back(p.second);
+                const uint32_t w = (p.first - 0x100000u) >> 2;
+                l.bits[w >> 3] = static_cast<uint8_t>(l.bits[w >> 3] | (1u << (w & 7u)));
+            }
+            std::fprintf(stderr, "[calls] port 9902: %zu small functions (call nothing) run straight from the fast lane%s\n",
+                         l.addr.size(), off ? " -- OFF (PS2X_9902_OFF=1 or a debug trace / profile on)" : "");
+            return l;
+        }();
+        return s;
+    }
+    PS2Runtime::GameFunction leafBody9902(uint32_t fn)
+    {
+        const Leaf9902 &l = leaves9902();
+        if (fn < 0x100000u || fn >= 0x400000u || (fn & 3u) != 0u)
+            return nullptr;
+        const uint32_t w = (fn - 0x100000u) >> 2;
+        if (((l.bits[w >> 3] >> (w & 7u)) & 1u) == 0u)
+            return nullptr;
+        const auto it = std::lower_bound(l.addr.begin(), l.addr.end(), fn);
+        ps2x_decomp::Entry *e = l.entry[static_cast<size_t>(it - l.addr.begin())];
+        if (e->checksLeft > 0 || t_inCheck || !e->on)
+            return nullptr;
+        ++e->calls; // (6101's counts, as run() does)
+        return e->fn;
+    }
+}
+
 uint32_t ps2x_decomp::call(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, uint32_t fn, std::initializer_list<uint32_t> args)
 {
     const uint32_t namedSite5515 = t_nextSite5515; // port 5515
     t_nextSite5515 = 0u;
+    const bool fast9901 = namedSite5515 == 0u && ps2xFastWanted9901(rt, rdram, fn, ctx->pc); // port 9901
+    const PS2Runtime::GameFunction leaf9902 = fast9901 ? leafBody9902(fn) : nullptr;          // port 9902
     // port 5515: a callee the game's function never jals (it is reached through a pointer: a vtable method, the
     // engine's RwRenderStateSet...) goes to the PC as the jalr it is, so the fixes that wait on IndirectCall (librw's
     // render-state note: which picture, blending, for the 2D/3D drawn from calls) see it as with recompiled code.
     bool noJal5515 = false;
-    const uint32_t site5515 = namedSite5515 ? namedSite5515 : callSite5514(rdram, ctx->pc, fn, &noJal5515);
+    const uint32_t site5515 = fast9901        ? ctx->pc // port 9901: nothing looks at it
+                              : namedSite5515 ? namedSite5515
+                                              : callSite5514(rdram, ctx->pc, fn, &noJal5515);
     const PS2Runtime::GuestBranchKind kind5515 = (noJal5515 && !off5515()) ? PS2Runtime::GuestBranchKind::IndirectCall
                                                                             : PS2Runtime::GuestBranchKind::DirectCall;
     static const uint32_t kBack = 0x00000008u; // nothing there: only compared with the pc the callee leaves
@@ -1324,7 +1416,12 @@ uint32_t ps2x_decomp::call(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, ui
                         (void)rt->eeCheckpointDue(stopCycles5512());
                         --g_ps2xNoYield;
                     }
-                    if (rt->dispatchGuestBranch(rdram, ctx, fn, site5515, kBack, kind5515, "decomp"))
+                    if (fast9901) // port 9901
+                    {
+                        if (ps2xFastCall9901(rt, rdram, ctx, fn, kBack, leaf9902) == 1)
+                            break;
+                    }
+                    else if (rt->dispatchGuestBranch(rdram, ctx, fn, site5515, kBack, kind5515, "decomp"))
                         break;
                 }
                 while (ctx->pc != kBack && ctx->pc != 0u && rt->hasFunction(ctx->pc))

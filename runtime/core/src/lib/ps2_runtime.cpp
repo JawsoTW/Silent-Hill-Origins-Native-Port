@@ -1,11 +1,16 @@
 #include "ps2x_profile.h" // port 6629
 #include "ps2_runtime.h"
+#include "native/ps2x_draw_9600.h" // port 9600
+#include "native/ps2x_calls_9900.h" // port 9900: the game functions the PC watches (9901's fast lane)
+#include "native/ps2x_readback_10100.h" // port 10100
+#include "native/ps2x_rcalls_10500.h" // port 10500: the universal drawing calls (no renderer's own functions up here)
 void ps2xSetNewestFrame7609(uint64_t (*fn)()); // platform/ps2x_app_sdl3.cpp (port 7609)
 void ps2xSetPacing7658(bool (*fn)());          // platform/ps2x_app_sdl3.cpp (port 7658)
 void ps2xSetGameFlips7660(uint64_t (*fn)());   // platform/ps2x_app_sdl3.cpp (port 7660)
 void ps2xSetInterp7662(bool (*fn)());          // platform/ps2x_app_sdl3.cpp (port 7662)
 bool ps2xLibrwInterpOn7662();                   // ps2x_librw_bridge.cpp (port 7662)
 uint64_t ps2xLibrwPictureTag8109();            // ps2x_librw_bridge.cpp (port 8109)
+void ps2xLibrwPictureBegin10223();           // ps2x_librw_bridge.cpp (port 10223)
 uint64_t ps2xGameFlips7660();                   // port 7660 (below)
 bool ps2xPspPacing7656();                       // (port 7658: declared before its first use)
 uint64_t ps2xUi2DLatestFlipNo();                 // ps2x_ui2d.cpp
@@ -33,6 +38,8 @@ void ps2xWindowsOnUpdate8606(uint8_t *rdram); // port 8606 (ps2x_mouse_menu.cpp)
 #include "runtime/ps2x_librw_preview.h"
 #include "runtime/ps2x_ui2d.h" // sho patch 0173
 #include "runtime/ps2x_librw_draw.h" // sho-decomp-clean port 2101
+#include "native/ps2x_lightpic_9990.h" // port 9990: the torch light picture's depth first (plain C)
+#include "native/ps2x_lang_10000.h" // port 10000: LANGUAGE to and from Japanese while the game runs (plain C)
 bool ps2xLibrwDrawWarmUp4438(unsigned host, const char *fs); // port 4438 (ps2x_librw_draw.cpp)
 struct Ps2xVram5302 // port 5302 (ps2x_vram.cpp): the FPS counter's video memory line
 {
@@ -77,6 +84,62 @@ static bool ps2xHomePressed7657() // port 7657: Home pressed since the last wind
     s_wasDown = down;
     return pressed;
 #endif
+}
+// port 8903 (12-12: "an in-game toggle ... so I can see the real difference"): End = 8902's half-size big
+// effects (the stairs fog) on / off, live. Starts as 8902 says (PS2X_8902_ON). A banner says which for 3 s.
+// PS2X_8903_OFF=1: End does nothing
+static bool ps2xEndPressed8903() // (as 7657's Home: taps too)
+{
+#if !defined(_WIN32)
+    return app::IsKeyPressed(app::KEY_END);
+#else
+    bool pressed = false;
+    const short st = GetAsyncKeyState(0x23 /* VK_END */);
+    static bool s_wasDown = false;
+    const bool down = (st & 0x8000) != 0;
+    if (app::IsWindowFocused() && ((down && !s_wasDown) || (!down && !s_wasDown && (st & 1))))
+        pressed = true;
+    s_wasDown = down;
+    return pressed;
+#endif
+}
+static std::atomic<int> g_fog8903{-1}; // (-1: not toggled yet, 8902's setting; 0 off; 1 on)
+static std::atomic<long long> g_fogAt8903{0}; // (when End was last pressed, steady_clock ticks)
+static bool ps2xFogSmall8903(bool startOn)
+{
+    const int v = g_fog8903.load(std::memory_order_relaxed);
+    return v < 0 ? startOn : v != 0;
+}
+// port 8906 (12-12: HALF made outdoor fps worse and caused white blinks): FOG RESOLUTION removed for now. Its PC
+// SETTINGS line and the launcher's are gone, sho_pc.ini fog_resolution= is neither read (an old "half" is ignored) nor
+// written, and End (8903) toggles only with PS2X_8902_ON=1. Fog is full size unless PS2X_8902_ON=1.
+// PS2X_8906_OFF=1: as 8905. ps2xFogRemoved8906(0) is silent (for tables built before the log is open).
+static int ps2xFogRemoved8906(int say)
+{
+    static int s_on = -1;
+    static int s_said = 0;
+    if (s_on < 0)
+    {
+        const char *e = std::getenv("PS2X_8906_OFF");
+        s_on = !(e && e[0] && e[0] != '0');
+    }
+    if (say && s_on && !s_said)
+    {
+        s_said = 1;
+        std::fprintf(stderr, "[pc] port 8906: FOG RESOLUTION removed, fog always full size (PS2X_8906_OFF=1: option back)\n");
+    }
+    return s_on;
+}
+// port 8905 (FOG RESOLUTION: PC SETTINGS, the launcher, sho_pc.ini fog_resolution=full|half): sets 8903's live switch
+// (1 half, 0 full). At start (the ini) PS2X_8902_ON=1 still turns half size on when the ini says full. End stays a
+// test toggle: it flips 8903's switch only, never the saved setting.
+static void ps2xSetFogRes8905(int half, int fromIni)
+{
+    const char *e = std::getenv("PS2X_8902_ON");
+    const int env = fromIni && !half && e && e[0] == '1';
+    g_fog8903.store(half || env ? 1 : 0, std::memory_order_relaxed);
+    std::fprintf(stderr, "[pc] port 8905: fog resolution %s (from %s)%s\n", half ? "half" : "full", fromIni ? "sho_pc.ini" : "PC SETTINGS",
+                 env ? "; PS2X_8902_ON=1: half size for now" : "");
 }
 #if !defined(PLATFORM_VITA) && !defined(__ANDROID__)
 // port 6601: the window's OpenGL bits through ps2x::glw (SDL3, or raylib's GLFW with PS2X_SDL3_WINDOW off).
@@ -233,6 +296,7 @@ static inline void ps2xSetShaderValueTexture(gfx::Shader s, int loc, gfx::Textur
 #include <thread>
 #include <condition_variable> // port 8121
 #include "native/ps2x_clock.h" // port 8121
+#include "native/ps2x_introfog_10300.h" // port 10300: the intro road's fog sheets
 #include "ps2x_version_8800.h"    // port 8802: the game's version and the launcher's update note
 #include <unordered_map>
 #include <unordered_set> // sho patch 0184
@@ -315,6 +379,9 @@ namespace
     {
         return reinterpret_cast<void *>(ps2x::glw::proc(name));
     }
+    // port 10500: the universal drawing calls (native/ps2x_rcalls_10500.h) find the renderer's functions through the
+    // window's loader, as the game's code did: the OpenGL driver's, SDL_GPU's OpenGL layer's, or the shared base's
+    [[maybe_unused]] const int s_pxuInit10500 = (pxuInit([](const char *name) -> void * { return reinterpret_cast<void *>(ps2x::glw::proc(name)); }), 0);
     void startGpuGs(GS &gs)
     {
         const char *e = std::getenv("PS2X_GS_GPU");
@@ -843,7 +910,7 @@ namespace
         out.reserve(std::min<size_t>(maxLen, 64));
         for (size_t i = 0; i < maxLen; ++i)
         {
-            const char ch = static_cast<char>(rdram[(addr + static_cast<uint32_t>(i)) & PS2_RAM_MASK]);
+            const char ch = static_cast<char>(rdram[ps2xRamOff9711(addr + static_cast<uint32_t>(i))]);
             if (ch == '\0')
             {
                 break;
@@ -1042,6 +1109,9 @@ void PS2Runtime::setDebugUiCallbacks(DebugUiCallback initCallback,
 #include "platform/ps2x_audio_out.h" // port 5200
 #endif
 size_t ps2xNativeMovieMix4828(int16_t *out, size_t frames); // port 4828 (Kernel/Stubs/MPEG.cpp)
+bool ps2xSndNative9500();                                   // port 9500 (ps2x_snd_glue_9500.cpp)
+void ps2xSndRender9500(int16_t *out, unsigned int frames);  // port 9500
+void ps2xSndInstall9500(PS2Runtime &runtime);               // port 9500
 namespace
 {
     app::AudioStream g_spu2Stream{};
@@ -1232,7 +1302,12 @@ namespace
     // (MPEG.cpp), so a slow game frame stretches only the game's sound, never the movie's
     void spu2AudioCallback4828(void *buffer, unsigned int frames)
     {
-        spu2AudioCallback(buffer, frames);
+        // port 9500: NATIVE SOUND: the chip plays straight into the sound card's buffer at the card's own pace (no IOP
+        // time, no backlog to keep or stretch); the game's commands drive it as they come (ps2x_snd_9500.c)
+        if (ps2xSndNative9500())
+            ps2xSndRender9500(static_cast<int16_t *>(buffer), frames);
+        else
+            spu2AudioCallback(buffer, frames);
         ps2xNativeMovieMix4828(static_cast<int16_t *>(buffer), frames);
     }
 
@@ -2056,10 +2131,23 @@ namespace
                 continue;
             }
             const float wx43 = centre43 - words[wi].width * 0.5f;
+            // port 10000: the real button also says its word as text (ps2x_txt_menu_options / _exit), written only
+            // while the game runs in Japanese (ps2xPcText); the letters below are folded away then (ps2xMenuSlotDraw)
+            const std::string text10000 = ps2xLangLive10000()
+                                              ? std::string(" string=\"") + (wi == 0 ? "ps2x_txt_menu_options" : "ps2x_txt_menu_exit") +
+                                                    "\" textsize=\"14.0\" textoffx=\"0\" textoffy=\"22\""
+                                              : std::string();
+            // port 10002 (12-18: OPTIONS / EXIT GAME missing after switching to Japanese): with the words as text
+            // too, the real button gets sho patch 0186's text box (160 wide, centred in 4:3), as a Japanese start had
+            // before 10000, not the letters' narrow box; the letters keep their own places. PS2X_10002_OFF=1: as 10000.
+            static const bool k10002 = [] { const char *e = std::getenv("PS2X_10002_OFF"); return !(e && *e && std::atoi(e) != 0); }();
+            const bool box10002 = k10002 && !text10000.empty();
+            const float realX43 = box10002 ? centre43 - kPs2xMenuTextW * 0.5f : wx43;
+            const float realW = box10002 ? std::max(words[wi].width, kPs2xMenuTextW) : words[wi].width;
             s += "\n<BUTTON id=\"" + std::string(words[wi].realId) + "\" xpos=\"" + ps2xFmt(x) + "\" ypos=\"" + ps2xFmt(wy) +
-                 "\" xpos4x3=\"" + ps2xFmt(wx43) + "\" ypos4x3=\"" + ps2xFmt(wy43) + "\" width=\"" + ps2xFmt(words[wi].width) +
+                 "\" xpos4x3=\"" + ps2xFmt(realX43) + "\" ypos4x3=\"" + ps2xFmt(wy43) + "\" width=\"" + ps2xFmt(realW) +
                  "\" height=\"32\" colour=\"0xFFFFFFFF\" onaccept=\"" + accept[wi] + "\" onup=\"" + onup[wi] + "\"" +
-                 (ondown[wi] ? std::string(" ondown=\"") + ondown[wi] + "\"" : std::string()) + " renderbuttonbox=\"false\"/>";
+                 (ondown[wi] ? std::string(" ondown=\"") + ondown[wi] + "\"" : std::string()) + text10000 + " renderbuttonbox=\"false\"/>";
             // port 3066: a fixed number of letter slots per word (the most any language needs), ids ps2x_o_N / ps2x_e_N;
             // slot N shows this language's letter N (a slot past its last shows letter 0 and is folded away when drawn,
             // ps2xMenuSlotDraw), and when the language changes while the game runs each slot is redrawn as that
@@ -2100,15 +2188,15 @@ namespace
     uint32_t rd32(uint8_t *rdram, uint32_t a)
     {
         uint32_t v = 0;
-        a &= PS2_RAM_MASK;
-        if (a + 4u <= PS2_RAM_SIZE)
+        a = ps2xRamOff9711(a);
+        if (a + 4u <= g_ps2xRamBytes9711)
             std::memcpy(&v, rdram + a, 4u);
         return v;
     }
     void wr32(uint8_t *rdram, uint32_t a, uint32_t v)
     {
-        a &= PS2_RAM_MASK;
-        if (a + 4u <= PS2_RAM_SIZE)
+        a = ps2xRamOff9711(a);
+        if (a + 4u <= g_ps2xRamBytes9711)
             std::memcpy(rdram + a, &v, 4u);
     }
 
@@ -2120,14 +2208,14 @@ namespace
     bool ps2xGuestStringStarts(uint8_t *rdram, uint32_t addr, const char *s) // sho patch 0148
     {
         const size_t n = std::strlen(s);
-        addr &= PS2_RAM_MASK;
-        return addr + n <= PS2_RAM_SIZE && std::memcmp(rdram + addr, s, n) == 0;
+        addr = ps2xRamOff9711(addr);
+        return addr + n <= g_ps2xRamBytes9711 && std::memcmp(rdram + addr, s, n) == 0;
     }
     bool ps2xGuestStringIs(uint8_t *rdram, uint32_t addr, const char *s)
     {
         const size_t n = std::strlen(s) + 1u;
-        addr &= PS2_RAM_MASK;
-        return addr + n <= PS2_RAM_SIZE && std::memcmp(rdram + addr, s, n) == 0;
+        addr = ps2xRamOff9711(addr);
+        return addr + n <= g_ps2xRamBytes9711 && std::memcmp(rdram + addr, s, n) == 0;
     }
 }
 
@@ -2626,9 +2714,14 @@ namespace
     constexpr int kPcJapanese7930 = 5;
     // port 7930: the game runs in Japanese now (its text, FontJAP)
     bool ps2xJapaneseNow7930() { return ps2xJapanese7930() && g_ps2xLangNow.load() == kPcJapanese7930; }
+    // port 10000: the other font (FontJAP / FontEUR) couldn't be loaded or the switch couldn't be set up: to or from
+    // Japanese at the next start again, as port 7930 did
+    std::atomic<bool> g_langFontFailed10000{false};
     // port 7930: a change between these two languages needs a restart (one is Japanese, the other isn't: another font)
     bool ps2xLangNeedsRestart7930(int a, int b)
     {
+        if (ps2xLangLive10000() && !g_langFontFailed10000.load()) // port 10000: switched while the game runs
+            return false;
         return ps2xJapanese7930() && a != b && (a == kPcJapanese7930 || b == kPcJapanese7930);
     }
     // port 7931 (12-10: "Make it a toggle in controls, changing interact to cancel button. And name it Japanese
@@ -2823,6 +2916,7 @@ namespace
     // port 8100: FRAME PACING (12-10: "let's add an option for both ps2 and psp frame pacings"). 0 PS2 (30 game
     // frames a second, in-between frames from 7662), 1 PSP (60, as 7655); ini frame_pacing=ps2|psp
     std::atomic<int> g_pcFramePacing{0}; // port 8100
+    std::atomic<int> g_pcFogRes8905{0}; // port 8905: FOG RESOLUTION, 0 FULL, 1 HALF; ini fog_resolution=full|half
     // port 6653: PS2X_BENCH=1 (uncapped renderer comparison; see the [bench] line)
     bool ps2xBench6653()
     {
@@ -3348,6 +3442,18 @@ namespace
                 g_pcFramePacing = t == "psp" ? 1 : 0; // port 8100
                 ps2xSetFramePacing8100(g_pcFramePacing.load(), "sho_pc.ini"); // port 8100
             } // port 8100
+            else if (k == "fog_resolution" && ps2xFogRemoved8906(1)) // port 8906: not read any more (an old "half" is ignored)
+            { // port 8906
+            } // port 8906
+            else if (k == "fog_resolution") // port 8905: full / half
+            { // port 8905
+                std::string t; // port 8905
+                for (char c : val) // port 8905
+                    if (!std::isspace(static_cast<unsigned char>(c))) // port 8905
+                        t.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c)))); // port 8905
+                g_pcFogRes8905 = t == "half" ? 1 : 0; // port 8905
+                ps2xSetFogRes8905(g_pcFogRes8905.load(), 1); // port 8905
+            } // port 8905
             else if (k == "render_scale") // "auto", "original", or 1..5
             {
                 std::string t;
@@ -3478,6 +3584,7 @@ namespace
     {
         const std::string iso = ps2xIniGet(ps2xPcIniPath(), "iso"); // sho patch 0134: the disc chosen at start, kept
         const std::string vkNative8501 = ps2xIniGet(ps2xPcIniPath(), "vulkan_native"); // port 8501: the test switch, kept
+        const std::string vkPic10518 = ps2xIniGet(ps2xPcIniPath(), "vulkanpicturetest"); // port 10518: the picture test switch, kept
         const std::string pspIso = ps2xIniGet(ps2xPcIniPath(), "psp_iso"); // sho patch 0153: the PSP copy the launcher imported, kept
         std::ofstream out(ps2xPcIniPath());
         out << "# Silent Hill: Origins (recompiled) -- PC settings, changed from Options > PC SETTINGS\n"
@@ -3496,7 +3603,8 @@ namespace
             << "  # port 7931: JAPANESE CONFIRM/CANCEL BUTTON, 1 = circle / B confirms and interacts, cross / A cancels (as Japanese PlayStation games), 0 = cross / A confirms; in every language, at once"
             << "\ngraphics_api=" << ps2x::gpu::apiKey(static_cast<ps2x::gpu::Api>(g_pcApi.load()))
             << "  # port 6600: RENDERER, the graphics system that draws the game: opengl, d3d9, vulkan, d3d12 (Windows), opengl, vulkan (Linux); at the next start"
-            << (vkNative8501.empty() ? std::string() : "\nvulkan_native=" + vkNative8501 + "  # port 8501 (test): 1 = RENDERER VULKAN drawn by the game's own Vulkan code; at the next start")
+            << (vkNative8501.empty() ? std::string() : "\nvulkan_native=" + vkNative8501 + "  # port 8503: RENDERER VULKAN is drawn by the game's own Vulkan code; 0 = the older way (OpenGL answered on SDL_GPU); at the next start")
+            << (vkPic10518.empty() ? std::string() : "\nvulkanpicturetest=" + vkPic10518 + "  # port 10518: 1 = native VULKAN saves the window and its busiest picture as PNGs in logs\\ at 10, 40 and 90 s (vk_10501_*.png), 0 = off (the default); at the next start")
             << "\ngpu=" << [] { std::lock_guard<std::mutex> lock(g_pcGpuMutex); return g_pcGpu; }()
             << "  # port 6600: GPU, the graphics chip that draws the game: auto (the fastest), or vendor:device:n as the launcher / PC SETTINGS list them; at the next start"
             << "\npickup_3d=" << (g_pcPickup3d.load() ? 1 : 0)
@@ -3515,6 +3623,8 @@ namespace
             << "  # how often the window is redrawn: 30 60 90 120 144 160 240 unlimited (the game runs at 60 regardless)"
             << "\nframe_pacing=" << (g_pcFramePacing.load() ? "psp" : "ps2") // port 8100
             << "  # port 8100: PS2 = 30 game frames a second like the PS2, smooth in-between frames; PSP = 60 like the PSP (Travis turns faster)" // port 8100
+            << (ps2xFogRemoved8906(1) ? "" : "\nfog_resolution=") << (ps2xFogRemoved8906(1) ? "" : g_pcFogRes8905.load() ? "half" : "full") // port 8905; port 8906: not written
+            << (ps2xFogRemoved8906(1) ? "" : "  # port 8905: HALF = the big see-through effects (thick fog, smoke) drawn at half size and laid over the picture; faster on weaker GPUs") // port 8905; port 8906
             << "\nvsync=" << (g_pcVsync ? 1 : 0) << "\nflashlight=" << [] { const int m = g_pcFlashlight.load(); return m == 0 ? "ps2" : m == 3 ? "psp" : "enhanced"; }()
             << "  # ps2 = the game's own, psp = the PSP version's light (added on, shaded by the surface's angle and distance), enhanced = lit per pixel, with shadows (port 2153: BRIGHT gone)\n"
             << "shadow_resolution=" << [] { const int r = std::clamp(g_pcShadowRes.load(), 0, 3); return r == 0 ? "ps2" : r == 1 ? "x2" : r == 2 ? "x3" : "x4"; }() // port 3600: ps2 / x2 / x3 / x4 (2172)
@@ -3759,6 +3869,7 @@ namespace
         kOptUpscale8000, // port 8000: UPSCALING
         kOptRenderDist, // port 6700 (after 2173's, before LANGUAGE)
         kOptFramePacing, // port 8100: FRAME PACING
+        kOptFogRes8905, // port 8905: FOG RESOLUTION
         kOptLanguage, // sho patch 0186
         kOptFastLoad, // sho patch 0261
         kOptShadowRes, // port 2133
@@ -3813,7 +3924,7 @@ namespace
         const char *heading; // a heading line (opt unused), or nullptr: an option line
         PcOption opt;
     };
-    constexpr int kPcBookItems = 12; // lines in a column at most (headings included)
+    constexpr int kPcBookItems = 13; // lines in a column at most (headings included; port 8905: 13, Display + FOG RESOLUTION + 8002's FSR SHARPNESS)
     struct PcColumn
     {
         int count;
@@ -3835,8 +3946,8 @@ namespace
     }
     const PcBookPage kPcBook[] = {
         {"Display & Graphics",
-         {{11 /* port 8100: + FRAME PACING */, {{"Display", kOptAspect}, {nullptr, kOptAspect}, {nullptr, kOptSize}, {nullptr, kOptAa8000}, {nullptr, kOptUpscale8000} /* port 8001: beside RESOLUTION */, {nullptr, kOptFull}, {nullptr, kOptVsync},
-               {nullptr, kOptFps}, {nullptr, kOptFramePacing} /* port 8100 */, {nullptr, kOptBright}, {nullptr, kOptGpu}}}, // port 4897: FAST LOADING gone; port 3061: RANDOM NUMBERS gone (always ACCURATE); port 3062: + BRIGHTNESS; port 6600: + GPU
+         {{12 /* port 8100: + FRAME PACING; port 8905: + FOG RESOLUTION */, {{"Display", kOptAspect}, {nullptr, kOptAspect}, {nullptr, kOptSize}, {nullptr, kOptAa8000}, {nullptr, kOptUpscale8000} /* port 8001: beside RESOLUTION */, {nullptr, kOptFull}, {nullptr, kOptVsync},
+               {nullptr, kOptFps}, {nullptr, kOptFramePacing} /* port 8100 */, {nullptr, kOptFogRes8905} /* port 8905 */, {nullptr, kOptBright}, {nullptr, kOptGpu}}}, // port 4897: FAST LOADING gone; port 3061: RANDOM NUMBERS gone (always ACCURATE); port 3062: + BRIGHTNESS; port 6600: + GPU
           {10, {{"Graphics", kOptAspect}, {nullptr, kOptGfxMode}, {nullptr, kOptApi}, {nullptr, kOptScale}, /* port 8001: 8000's two lines to Display */ {nullptr, kOptRenderDist} /* port 6700 */, {nullptr, kOptFlash}, {nullptr, kOptRoomLight}, // port 3075: + ROOM LIGHTING (2168); port 6600: RENDERER = kOptApi (the old kOptRender off the screen)
                {nullptr, kOptShadowRes}, {nullptr, kOptShadowEdges}, // port 3600: + SHADOW EDGES (2173) under SHADOW RESOLUTION
                
@@ -3875,6 +3986,16 @@ namespace
         for (int p = 0; p < kPcBookPages; ++p)
         {
             b.pages[p] = kPcBook[p];
+            if (ps2xFogRemoved8906(0)) // port 8906: the FOG RESOLUTION line taken out (the column limit stays 13)
+                for (PcColumn &col : b.pages[p].cols) // port 8906
+                    for (int i = 0; i < col.count; ++i) // port 8906
+                        if (!col.items[i].heading && col.items[i].opt == kOptFogRes8905) // port 8906
+                        { // port 8906
+                            for (int j = i; j + 1 < col.count; ++j) // port 8906
+                                col.items[j] = col.items[j + 1]; // port 8906
+                            --col.count; // port 8906
+                            break; // port 8906
+                        } // port 8906
             for (PcColumn &col : b.pages[p].cols)
                 for (int i = 0; i < col.count; ++i)
                     if (!col.items[i].heading && col.items[i].opt == kOptUpscale8000 && col.count < kPcBookItems)
@@ -3899,6 +4020,85 @@ namespace
         return b;
     }();
 #define kPcBook kPcBook8002
+    // port 9100 (12-12: "make a Video and Graphics settings separately"): the old "Display & Graphics" page is
+    // two pages. VIDEO = how the picture reaches the screen (Display: aspect, size, fullscreen, vsync, fps limit, frame
+    // pacing, brightness; Rendering: renderer, GPU, render scale, anti-aliasing, upscaling, FSR sharpness). GRAPHICS =
+    // how the game looks (How It Looks: graphics mode, flashlight, room lighting, film grain, render distance; Shadows:
+    // shadow resolution, edges, distance). GRAPHICS MODE sits with the lines it sets. A line of the old page that is in
+    // neither list (one a later port adds) goes at the end of the column it was in: Display -> VIDEO's Display, else
+    // GRAPHICS' How It Looks. The other pages are as they were. The book shown is this copy of 8002's.
+    // PS2X_9100_OFF=1: one Display & Graphics page, as before.
+    static bool ps2xPcSplitOff9100()
+    {
+        static const bool off = [] { const char *e = std::getenv("PS2X_9100_OFF"); return e && *e && std::atoi(e) != 0; }();
+        return off;
+    }
+    struct PcBook9100
+    {
+        PcBookPage pages[kPcBookPages + 1];
+        int count;
+        const PcBookPage &operator[](int i) const { return pages[i]; }
+    };
+    const PcBook9100 kPcBook9100 = []
+    {
+        PcBook9100 b{};
+        b.count = 0;
+        for (int p = 0; p < kPcBookPages; ++p)
+        {
+            const PcBookPage &old = kPcBook8002[p];
+            if (ps2xPcSplitOff9100() || std::string(old.name) != "Display & Graphics")
+            {
+                b.pages[b.count++] = old;
+                continue;
+            }
+            // the old page's option lines (8906 / 8002 / 8007 already done), and which column each was in
+            PcOption have[2 * kPcBookItems];
+            int haveCol[2 * kPcBookItems];
+            bool used[2 * kPcBookItems] = {};
+            int n = 0;
+            for (int c = 0; c < 2; ++c)
+                for (int i = 0; i < old.cols[c].count; ++i)
+                    if (!old.cols[c].items[i].heading)
+                    {
+                        have[n] = old.cols[c].items[i].opt;
+                        haveCol[n++] = c;
+                    }
+            const auto fill = [&](PcColumn &col, const char *heading, std::initializer_list<PcOption> want)
+            {
+                col.count = 0;
+                col.items[col.count++] = PcItem{heading, kOptAspect};
+                for (PcOption o : want)
+                    for (int k = 0; k < n; ++k)
+                        if (!used[k] && have[k] == o && col.count < kPcBookItems)
+                        {
+                            col.items[col.count++] = PcItem{nullptr, o};
+                            used[k] = true;
+                            break;
+                        }
+            };
+            PcBookPage video{}, gfx{};
+            video.name = "Video";
+            gfx.name = "Graphics";
+            fill(video.cols[0], "Display", {kOptAspect, kOptSize, kOptFull, kOptVsync, kOptFps, kOptFramePacing, kOptBright});
+            fill(video.cols[1], "Rendering", {kOptApi, kOptGpu, kOptScale, kOptAa8000, kOptUpscale8000, kOptFsrSharp8002}); // port 9101: no kOptFogRes8905 (a tree without 8905 has no such line)
+            fill(gfx.cols[0], "How It Looks", {kOptGfxMode, kOptFlash, kOptRoomLight, kOptGrain8007, kOptRenderDist});
+            fill(gfx.cols[1], "Shadows", {kOptShadowRes, kOptShadowEdges, kOptShadowDist});
+            for (int k = 0; k < n; ++k) // a line in neither list: kept, at the end of the column it was in
+                if (!used[k])
+                {
+                    PcColumn &col = haveCol[k] == 0 ? video.cols[0] : gfx.cols[0];
+                    if (col.count < kPcBookItems)
+                        col.items[col.count++] = PcItem{nullptr, have[k]};
+                }
+            b.pages[b.count++] = video;
+            b.pages[b.count++] = gfx;
+        }
+        return b;
+    }();
+#undef kPcBook
+#define kPcBook kPcBook9100
+    const int kPcBookPages9100 = kPcBook9100.count; // port 9100: 5 pages (4 with PS2X_9100_OFF=1)
+#define kPcBookPages kPcBookPages9100
     // the line chosen: column 0 / 1 and its line in the column (always an option line); kept while the game runs
     std::atomic<int> g_pcSelCol{0}, g_pcSelLine{1};
     // port 2706 (11-23: "you have to select the options with A or X ... so that you can go left and right in the
@@ -4431,6 +4631,7 @@ namespace
         case kOptUpscale8000: return "UPSCALING"; // port 8000
         case kOptRenderDist: return "RENDER DISTANCE"; // port 6700
         case kOptFramePacing: return "FRAME PACING"; // port 8100
+        case kOptFogRes8905: return "FOG RESOLUTION"; // port 8905
         case kOptShadowRes: return "SHADOW RESOLUTION"; // port 2133
         case kOptRandom: return "RANDOM NUMBERS";
         case kOptFastLoad: return "FAST LOADING"; // sho patch 0261
@@ -4501,7 +4702,10 @@ namespace
         // RECOMMENDED (MIX removed, 11-23 10:36 PM): the old MIX's PSP parts (sound effects, extra props,
         // effects, longer endings, sky domes) where the PSP files are there, the PS2's rooms and models, the ENHANCED flashlight with MEDIUM shadows
         // reaching far (HIGH distance), no softening
-        {"RECOMMENDED", 2, 1, 2, 0, 2, 0, 0, 0, 2, 0, 2, 0, /*flash*/ 1, /*res*/ 2, /*dist*/ 3, /*soften*/ 0, /*hd*/ -1, -1, -1, /*room*/ 0, /*travis, monsters, anims*/ 0, 0, 0}, // (port 3072: HD always on, not a mode's; port 3307: the PS2's models, as CHARACTER MODELS)
+        // port 9613 (12-17 1:29 AM CT: "for now don't turn on psp geometry with recommended settings"): its PSP
+        // GEOMETRY (the extra props) is now off (black rooms / a floating piece with it on); the switch itself stays.
+        // (the third value back to 2 undoes it)
+        {"RECOMMENDED", 2, 1, 0, 0, 2, 0, 0, 0, 2, 0, 2, 0, /*flash*/ 1, /*res*/ 2, /*dist*/ 3, /*soften*/ 0, /*hd*/ -1, -1, -1, /*room*/ 0, /*travis, monsters, anims*/ 0, 0, 0}, // (port 3072: HD always on, not a mode's; port 3307: the PS2's models, as CHARACTER MODELS)
     };
     constexpr int kGfxNumPresets = static_cast<int>(sizeof(kGfxPresets) / sizeof(kGfxPresets[0]));
     constexpr int kGfxRecommended = kGfxNumPresets - 1;
@@ -4673,6 +4877,7 @@ namespace
             return kModes[std::clamp(g_pcRenderDist.load(), 0, 3)];
         }
         case kOptFramePacing: return g_pcFramePacing.load() ? "PSP" : "PS2"; // port 8100
+        case kOptFogRes8905: return g_pcFogRes8905.load() ? "HALF" : "FULL"; // port 8905
         case kOptShadowDist: // port 2135
         {
             static const char *const kModes[] = {"PS2", "LOW", "MEDIUM", "HIGH"}; // (11-22 6:15 PM: as SHADOW RESOLUTION)
@@ -4943,6 +5148,10 @@ namespace
         case kPcNumTexts: // sho patch 0186: the main menu's added words, in the game's language
         case kPcNumTexts + 1:
         {
+            // port 10000: the main menu has both the letters and these words (ps2xMenuElements): the words are only
+            // written in Japanese (FontJAP), in the other languages the letters cut from the word pictures say them
+            if (ps2xLangLive10000() && g_ps2xLangNow.load() != kPcJapanese7930)
+                return std::string();
             const PcLanguage &l = kPcLanguages[std::clamp(g_ps2xLangNow.load(), 0, kPcNumLanguages - 1)];
             return slot == kPcNumTexts ? l.options : l.exit;
         }
@@ -5450,6 +5659,7 @@ bool ps2xUi2DFrameHad3D4891(uint64_t flipNo); // port 4891 (ps2x_ui2d_calls.cpp)
 bool ps2xUi2DFrameShownAt4892(uint64_t flipNo); // port 4892 (ps2x_ui2d_calls.cpp)
 bool ps2xLibrwPair5407On(); // port 5407 (ps2x_librw_bridge.cpp)
 bool ps2xFogClip5521On(); // port 5521 (ps2x_librw_bridge.cpp)
+void ps2xLibrwHostName8167(const char *name); // port 8167 (ps2x_librw_draw.cpp: names the next host draw for 8137's GPU times)
 uint64_t ps2xUi2DModelsTotal4895(); // port 4895 (ps2x_ui2d_calls.cpp)
 
 // sho patch 0123: RENDERER = GPU + LIBRW (and the GPU renderer is the one running)
@@ -5484,7 +5694,13 @@ bool ps2xGsFrontOff5527()
         const char *on = std::getenv("PS2X_5527_ON");
         const char *e = std::getenv("PS2X_5527_OFF");
         const char *c = std::getenv("PS2X_4415_CALLS_ONLY");
-        return on && on[0] == '1' && !(e && e[0] == '1') && !(c && c[0] == '0');
+        // port 9605 (12-16 11:31 PM CT, play_5527_on.bat with 9604: "The menus are all working including the text"):
+        // ON BY DEFAULT now. The 2D, 3D, fog and frame all come from the game (4885, 5400-5410, 9604), so the GS front end
+        // only walks each GIF packet for SIGNAL / FINISH / LABEL, uploads and readbacks. PS2X_5527_OFF=1 (or
+        // PS2X_9605_OFF=1: back to 5529's opt-in, PS2X_5527_ON=1) runs it as before
+        const char *off9605 = std::getenv("PS2X_9605_OFF");
+        const bool want = (off9605 && off9605[0] == '1') ? (on && on[0] == '1') : true;
+        return want && !(e && e[0] == '1') && !(c && c[0] == '0');
     }();
     if (!envOn || !g_librwAloneActive.load(std::memory_order_relaxed) || !noVu14889())
         return false;
@@ -5598,9 +5814,9 @@ uint32_t ps2xPspShadowColour5544(const uint8_t *rdram, uint32_t self, float *fad
 {
     float fade = 0.0f, strength = 0.0f;
     uint32_t fb = 0, sb = 0;
-    std::memcpy(&sb, rdram + (0x338698u & PS2_RAM_MASK), 4);
-    if ((self & PS2_RAM_MASK) + 0x58u <= PS2_RAM_SIZE)
-        std::memcpy(&fb, rdram + ((self + 0x54u) & PS2_RAM_MASK), 4);
+    std::memcpy(&sb, rdram + (ps2xRamOff9711(0x338698u)), 4);
+    if ((ps2xRamOff9711(self)) + 0x58u <= g_ps2xRamBytes9711)
+        std::memcpy(&fb, rdram + (ps2xRamOff9711(self + 0x54u)), 4);
     std::memcpy(&fade, &fb, 4);
     std::memcpy(&strength, &sb, 4);
     float c = 64.0f * fade * strength;
@@ -5701,7 +5917,7 @@ void ps2xPspLightingOnEntity(uint8_t *rdram, uint32_t packet, uint32_t size)
             static const char *const kHex = "0123456789abcdef";
             for (uint32_t i = 0; i < 16u; ++i)
             {
-                const uint8_t b = rdram[(packet + o + 8u + i) & PS2_RAM_MASK];
+                const uint8_t b = rdram[ps2xRamOff9711(packet + o + 8u + i)];
                 guid += kHex[b >> 4];
                 guid += kHex[b & 15];
             }
@@ -5719,14 +5935,14 @@ void ps2xPspLightingOnEntity(uint8_t *rdram, uint32_t packet, uint32_t size)
         const uint32_t data = packet + r.at + 8u, n = r.size - 8u;
         if (r.tag == 0x80000000u)
         {
-            section.assign(reinterpret_cast<const char *>(rdram + (data & PS2_RAM_MASK)), strnlen(reinterpret_cast<const char *>(rdram + (data & PS2_RAM_MASK)), n));
+            section.assign(reinterpret_cast<const char *>(rdram + (ps2xRamOff9711(data))), strnlen(reinterpret_cast<const char *>(rdram + (ps2xRamOff9711(data))), n));
             continue;
         }
         for (const PspAttr &a : it->second)
         {
             if (a.tag != r.tag || a.section != section || a.ps2.size() != n || (a.effects ? !fx : !light))
                 continue;
-            uint8_t *p = rdram + (data & PS2_RAM_MASK);
+            uint8_t *p = rdram + (ps2xRamOff9711(data));
             if (std::memcmp(p, a.ps2.data(), n) != 0)
                 continue;
             std::memcpy(p, a.psp.data(), n);
@@ -5860,33 +6076,51 @@ static bool ps2xCentreButtonText(uint8_t *rdram, R5900Context *ctx)
     // (the game's widescreen word, *(0x33830C) + 0x198, is 0) centred like the picture words are
     static const uint32_t kMenuO = ps2xIdHash("main_menu_options"), kMenuE = ps2xIdHash("main_menu_exit");
     const uint32_t el = getRegU32(ctx, 17); // s1 = the button
-    if ((el & PS2_RAM_MASK) + 0x2A0u > PS2_RAM_SIZE)
+    if ((ps2xRamOff9711(el)) + 0x2A0u > g_ps2xRamBytes9711)
         return false;
     const uint32_t id = rd32(rdram, el + 0x4Cu);
     bool menuWord = false;
     if (id == kMenuO || id == kMenuE)
     {
-        const uint32_t settings = rd32(rdram, 0x33830Cu) & PS2_RAM_MASK;
-        if (settings < 0x100000u || settings + 0x19Cu > PS2_RAM_SIZE || rd32(rdram, settings + 0x198u) != 0u)
+        // port 10002: the main menu's text words as the game draws them (a few times per language), for the log
+        static int s_lang10002 = -1, s_logs10002 = 0;
+        if (s_lang10002 != g_ps2xLangNow.load())
+        {
+            s_lang10002 = g_ps2xLangNow.load();
+            s_logs10002 = 0;
+        }
+        const uint32_t sp10002 = getRegU32(ctx, 29);
+        if (s_logs10002 < 2 && ps2xRamOff9711(sp10002) + 0x60u <= g_ps2xRamBytes9711)
+        {
+            ++s_logs10002;
+            float bw = 0.0f, ww = 0.0f;
+            std::memcpy(&bw, rdram + ps2xRamOff9711(sp10002 + 0x28u), 4u);
+            std::memcpy(&ww, rdram + ps2xRamOff9711(sp10002 + 0x50u), 4u);
+            std::fprintf(stderr, "[menu] port 10002: main menu %s drawn as text (language %d): box %.1f wide, word %.1f wide, "
+                                 "size %.1f\n",
+                         id == kMenuO ? "OPTIONS" : "EXIT GAME", s_lang10002, bw, ww, ctx->f[12]);
+        }
+        const uint32_t settings = ps2xRamOff9711(rd32(rdram, 0x33830Cu));
+        if (settings < 0x100000u || settings + 0x19Cu > g_ps2xRamBytes9711 || rd32(rdram, settings + 0x198u) != 0u)
             return false;
         menuWord = true;
     }
     else if ((id != kOpt && id != kPc) || rd32(rdram, el + 0x29Cu) != 1u) // justification: 0 left, 1 centre, 2 right
         return false;
     const uint32_t sp = getRegU32(ctx, 29), pos = getRegU32(ctx, 6);
-    if ((sp & PS2_RAM_MASK) + 0x60u > PS2_RAM_SIZE || pos < sp || pos >= sp + 0x60u)
+    if ((ps2xRamOff9711(sp)) + 0x60u > g_ps2xRamBytes9711 || pos < sp || pos >= sp + 0x60u)
         return false;
     auto rdf = [&](uint32_t a)
     {
         float f;
-        std::memcpy(&f, rdram + (a & PS2_RAM_MASK), 4u);
+        std::memcpy(&f, rdram + (ps2xRamOff9711(a)), 4u);
         return f;
     };
     const float boxX = rdf(sp + 0x20u), boxW = rdf(sp + 0x28u), width = rdf(sp + 0x50u);
     if (!(width > 0.0f && width <= boxW + 0.5f && boxW < 4096.0f))
         return false;
     const float x = boxX + static_cast<float>(static_cast<int32_t>(rd32(rdram, el + 0x280u))) + (boxW - width) * 0.5f;
-    std::memcpy(rdram + (pos & PS2_RAM_MASK), &x, 4u);
+    std::memcpy(rdram + (ps2xRamOff9711(pos)), &x, 4u);
     static std::atomic<int> s_logged{0};
     if (s_logged.fetch_add(1) < 2)
         std::fprintf(stderr, "[pc] %s word centred: box x %.1f w %.1f, word %.1f wide -> drawn at x %.1f\n",
@@ -5923,7 +6157,7 @@ namespace
     {
         const Ps2xButtonIcon &b = kPs2xButtonIcons[i];
         const uint32_t pal = at + (b.palOff - b.pixOff);
-        if (at == 0u || at + kPs2xIconSpan > PS2_RAM_SIZE || pal + kPs2xIconSpan > PS2_RAM_SIZE)
+        if (at == 0u || at + kPs2xIconSpan > g_ps2xRamBytes9711 || pal + kPs2xIconSpan > g_ps2xRamBytes9711)
             return -1;
         for (int v = 0; v < 3; ++v)
             if (std::memcmp(rdram + at, b.span[v][0], kPs2xIconSpan) == 0 && std::memcmp(rdram + pal, b.span[v][1], kPs2xIconSpan) == 0)
@@ -5932,6 +6166,14 @@ namespace
     }
 
     // look for every texture's pixels (any set) in memory; the spans start on 16-byte boundaries (DMA packets)
+    // port 9704 (native/ps2x_mem_9700.c): which pages of main RAM the game ever wrote, so the searches below pass over
+    // the rest (all zeros: nothing to find) instead of reading 23 MB of it into the PC's RAM
+    extern "C" int ps2xMemWrittenMap9704(const void *p, size_t bytes, unsigned char *map, size_t mapPages);
+    bool ps2xRamWritten9704(const uint8_t *rdram, unsigned char (&map)[PS2X_WINDOW_SIZE_9711 / 4096u])
+    {
+        return ps2xMemWrittenMap9704(rdram, g_ps2xRamBytes9711, map, sizeof map) != 0; // 9713: the window's part in use
+    }
+
     int ps2xButtonIconsFind(const uint8_t *rdram)
     {
         // keyed on 8 bytes of each pixel span that aren't all alike (the pictures' empty corners would match all
@@ -5969,8 +6211,15 @@ namespace
             }
         g_btnAt.fill(0u);
         int found = 0;
-        for (uint32_t a = 0; a + 8u <= PS2_RAM_SIZE; a += 16u)
+        static unsigned char s_written9704[PS2X_WINDOW_SIZE_9711 / 4096u]; // port 9704 (the game thread only; 9713: window)
+        const bool known9704 = ps2xRamWritten9704(rdram, s_written9704);
+        for (uint32_t a = 0; a + 8u <= g_ps2xRamBytes9711; a += 16u) // 9713: the heap in the window too
         {
+            if (known9704 && !s_written9704[a >> 12]) // port 9704: a page never written: nothing there
+            {
+                a = ((a >> 12) + 1u) * 4096u - 16u;
+                continue;
+            }
             uint64_t k;
             std::memcpy(&k, rdram + a, 8);
             auto range = keys.equal_range(k);
@@ -6065,7 +6314,7 @@ static void ps2xFontIconsRebuild4858(uint8_t *rdram, uint32_t tex)
     static const bool off = [] { const char *e = std::getenv("PS2X_4858_OFF"); return e && *e == '1'; }();
     if (off || !rdram || tex == 0u)
         return;
-    const uint32_t raster = rd32(rdram, tex & PS2_RAM_MASK);
+    const uint32_t raster = rd32(rdram, ps2xRamOff9711(tex));
     if (raster == 0u)
         return;
     fontPic4861(rdram, raster); // port 4861 (was 4834's read of the lock's memory, which the set isn't written to)
@@ -6089,16 +6338,16 @@ namespace
     Ps2xFontSpans ps2xFontSpansOf(uint8_t *rdram, uint32_t tex)
     {
         Ps2xFontSpans out;
-        tex &= PS2_RAM_MASK;
-        if (tex < 0x100000u || tex + 0x30u > PS2_RAM_SIZE ||
+        tex = ps2xRamOff9711(tex);
+        if (tex < 0x100000u || tex + 0x30u > g_ps2xRamBytes9711 ||
             std::strncmp(reinterpret_cast<const char *>(rdram + tex + 0x10u), "Font_EUR", 9) != 0)
             return out;
-        const uint32_t raster = rd32(rdram, tex) & PS2_RAM_MASK;
-        if (raster < 0x100000u || raster + 0x18u > PS2_RAM_SIZE || rd32(rdram, raster + 0xCu) != 256u ||
+        const uint32_t raster = ps2xRamOff9711(rd32(rdram, tex));
+        if (raster < 0x100000u || raster + 0x18u > g_ps2xRamBytes9711 || rd32(rdram, raster + 0xCu) != 256u ||
             rd32(rdram, raster + 0x10u) != 64u || rd32(rdram, raster + 0x14u) != 8u)
             return out;
-        const uint32_t pix = rd32(rdram, raster + 4u) & PS2_RAM_MASK, pal = rd32(rdram, raster + 8u) & PS2_RAM_MASK;
-        if (pix < 0x100000u || pal < 0x100000u || pix + kPs2xFontPixSize > PS2_RAM_SIZE || pal + 1024u > PS2_RAM_SIZE)
+        const uint32_t pix = ps2xRamOff9711(rd32(rdram, raster + 4u)), pal = ps2xRamOff9711(rd32(rdram, raster + 8u));
+        if (pix < 0x100000u || pal < 0x100000u || pix + kPs2xFontPixSize > g_ps2xRamBytes9711 || pal + 1024u > g_ps2xRamBytes9711)
             return out;
         out.pix = pix;
         out.pal = pal;
@@ -6122,8 +6371,12 @@ namespace
     uint32_t ps2xFontTexFind(uint8_t *rdram)
     {
         static const char kName[9] = "Font_EUR";
-        for (uint32_t a = 0x100010u; a + 9u <= PS2_RAM_SIZE; a += 4u)
-            if (rdram[a] == 'F' && std::memcmp(rdram + a, kName, 9) == 0 &&
+        static unsigned char s_written9704[PS2X_WINDOW_SIZE_9711 / 4096u]; // port 9704 (the game thread only; 9713: window)
+        const bool known9704 = ps2xRamWritten9704(rdram, s_written9704);
+        for (uint32_t a = 0x100010u; a + 9u <= g_ps2xRamBytes9711; a += 4u) // 9713: the heap in the window too
+            if (known9704 && !s_written9704[a >> 12]) // port 9704: a page never written: nothing there
+                a = ((a >> 12) + 1u) * 4096u - 4u;
+            else if (rdram[a] == 'F' && std::memcmp(rdram + a, kName, 9) == 0 &&
                 ps2xFontIconsHolds(rdram, ps2xFontSpansOf(rdram, a - 0x10u)) >= 0)
                 return a - 0x10u;
         return 0u;
@@ -6177,16 +6430,16 @@ namespace
 // button pictures gets the chosen set.
 void ps2xButtonIconsOnTxd(uint8_t *rdram, uint32_t txd)
 {
-    if (!rdram || txd == 0u || (txd & PS2_RAM_MASK) + 0x20u > PS2_RAM_SIZE)
+    if (!rdram || txd == 0u || (ps2xRamOff9711(txd)) + 0x20u > g_ps2xRamBytes9711)
         return;
-    const uint32_t head = (txd & PS2_RAM_MASK) + 8u;
+    const uint32_t head = (ps2xRamOff9711(txd)) + 8u;
     int n = 0;
     bool has = false;
     uint32_t fontTex = 0u; // sho patch 0221: or the font's (Font_EUR); 0225: which texture it is
-    for (uint32_t link = rd32(rdram, head); link != 0u && (link & PS2_RAM_MASK) != head && n < 4096 && !has && fontTex == 0u; link = rd32(rdram, link), ++n)
+    for (uint32_t link = rd32(rdram, head); link != 0u && (ps2xRamOff9711(link)) != head && n < 4096 && !has && fontTex == 0u; link = rd32(rdram, link), ++n)
     {
-        const uint32_t tex = (link - 8u) & PS2_RAM_MASK;
-        if (tex + 0x30u > PS2_RAM_SIZE)
+        const uint32_t tex = ps2xRamOff9711(link - 8u);
+        if (tex + 0x30u > g_ps2xRamBytes9711)
             break;
         has = std::strncmp(reinterpret_cast<const char *>(rdram + tex + 0x10u), "cross_on", 9) == 0;
         if (std::strncmp(reinterpret_cast<const char *>(rdram + tex + 0x10u), "Font_EUR", 9) == 0)
@@ -6332,28 +6585,28 @@ void ps2xFontGlyphsOnText(uint8_t *rdram, uint32_t font)
         const char *e = std::getenv("PS2X_BUTTON_ALIGN");
         return e && e[0] == '0';
     }();
-    font &= PS2_RAM_MASK;
-    if (s_off || !rdram || font < 0x100000u || font + 0x40u > PS2_RAM_SIZE)
+    font = ps2xRamOff9711(font);
+    if (s_off || !rdram || font < 0x100000u || font + 0x40u > g_ps2xRamBytes9711)
         return;
-    const uint32_t table = rd32(rdram, font + 0x3Cu) & PS2_RAM_MASK;
-    if (table < 0x100000u || table + 7u * 4u > PS2_RAM_SIZE)
+    const uint32_t table = ps2xRamOff9711(rd32(rdram, font + 0x3Cu));
+    if (table < 0x100000u || table + 7u * 4u > g_ps2xRamBytes9711)
         return;
     const int set = g_pcButtonIcons.load(); // 0 original, 1 playstation, 2 xbox
     // port 7931: with the game's cross / circle swap (0x33EAEC: the font's slots 0 / 1 point at each other's record,
     // font +0x38 the records) each of the two is known by its own place, not its slot
-    const uint32_t records7931 = rd32(rdram, font + 0x38u) & PS2_RAM_MASK;
-    const bool swap7931 = ps2xJpButtons7931On() && records7931 != 0u && (rd32(rdram, table) & PS2_RAM_MASK) == records7931 + 0x18u &&
-                          (rd32(rdram, table + 4u) & PS2_RAM_MASK) == records7931;
+    const uint32_t records7931 = ps2xRamOff9711(rd32(rdram, font + 0x38u));
+    const bool swap7931 = ps2xJpButtons7931On() && records7931 != 0u && (ps2xRamOff9711(rd32(rdram, table))) == records7931 + 0x18u &&
+                          (ps2xRamOff9711(rd32(rdram, table + 4u))) == records7931;
     // the capitals' height, from the letters' table
     int cap = -1;
     if (set != 0 && !s_noAlign)
     {
-        const uint32_t letters = rd32(rdram, font + 0x28u) & PS2_RAM_MASK;
+        const uint32_t letters = ps2xRamOff9711(rd32(rdram, font + 0x28u));
         const uint32_t count = rd32(rdram, font + 0x2Cu) & 0xFFFFu;
-        if (letters >= 0x100000u && letters + 0x100u * 4u <= PS2_RAM_SIZE && count > 'A')
+        if (letters >= 0x100000u && letters + 0x100u * 4u <= g_ps2xRamBytes9711 && count > 'A')
         {
-            const uint32_t ga = rd32(rdram, letters + 'A' * 4u) & PS2_RAM_MASK;
-            if (ga >= 0x100000u && ga + 24u <= PS2_RAM_SIZE)
+            const uint32_t ga = ps2xRamOff9711(rd32(rdram, letters + 'A' * 4u));
+            if (ga >= 0x100000u && ga + 24u <= g_ps2xRamBytes9711)
             {
                 const int above = static_cast<int8_t>(rdram[ga + 5u]), h = rdram[ga + 7u];
                 if (above >= 6 && above <= 40 && h >= 6 && h <= 48)
@@ -6363,8 +6616,8 @@ void ps2xFontGlyphsOnText(uint8_t *rdram, uint32_t font)
     }
     for (int i = 0; i < 7; ++i)
     {
-        const uint32_t g = rd32(rdram, table + i * 4u) & PS2_RAM_MASK;
-        if (g < 0x100000u || g + 24u > PS2_RAM_SIZE)
+        const uint32_t g = ps2xRamOff9711(rd32(rdram, table + i * 4u));
+        if (g < 0x100000u || g + 24u > g_ps2xRamBytes9711)
             continue;
         // only a glyph that is one of the known ones (by its place in the picture)
         const uint8_t *disc = kPs2xGlyphDisc[swap7931 && i < 2 ? 1 - i : i]; // (port 7931)
@@ -6507,7 +6760,7 @@ static void sndReport4852(uint8_t *rdram, bool force)
 static std::string sndName4852(uint8_t *rdram, uint32_t a)
 {
     char s[40] = {};
-    if (a != 0u && a < 0x2000000u - 40u)
+    if (a != 0u && a < g_ps2xRamBytes9711 - 40u)
         std::memcpy(s, rdram + a, sizeof s - 1u);
     for (char &c : s)
         if (c && (c < 32 || c > 126))
@@ -6632,10 +6885,10 @@ static void accHook6302(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
 static PS2Runtime::GameFunction g_menu6303 = nullptr;
 static void menuHook6303(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
 {
-    const uint32_t obj = getRegU32(ctx, 4) & 0x1FFFFFFu;
+    const uint32_t obj = ps2xRamOff9711(getRegU32(ctx, 4));
     g_menu6303(rdram, ctx, rt);
     uint32_t needs = 0, zero = 0;
-    if (obj + 0x258u <= 0x2000000u)
+    if (obj + 0x258u <= g_ps2xRamBytes9711)
         std::memcpy(&needs, rdram + obj + 0x254u, 4);
     if (needs != 0u)
         std::memcpy(rdram + obj + 0x14u, &zero, 4);
@@ -6678,14 +6931,14 @@ static void ps2xSetupItemHook4405(uint8_t *rdram, R5900Context *ctx, PS2Runtime 
     g_ps2xSetupItem4405(rdram, ctx, rt);
     if (ctx->pc != ra || !ps2xPs2FixesOn() || item == 0u)
         return;
-    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
-    auto ldf = [&](uint32_t a) { float v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
-    auto stf = [&](uint32_t a, float v) { std::memcpy(rdram + (a & 0x1FFFFFFu), &v, 4); };
+    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
+    auto ldf = [&](uint32_t a) { float v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
+    auto stf = [&](uint32_t a, float v) { std::memcpy(rdram + (ps2xRamOff9711(a)), &v, 4); };
     if (ld32(item + 0xECu) != 0u || ld32(item + 0xD8u) == 0u)
         return;
     const uint32_t frame = ld32(item + 0x80u);
     const uint32_t scene = ld32(0x33870Cu);
-    if (frame == 0u || frame >= 0x2000000u || scene == 0u || ld32(scene + 0xCu) == 0u)
+    if (frame == 0u || frame >= g_ps2xRamBytes9711 || scene == 0u || ld32(scene + 0xCu) == 0u)
         return;
     const uint32_t savedV0 = getRegU32(ctx, 2), savedSp = getRegU32(ctx, 29);
     const uint32_t sp = (savedSp - 0x200u) & ~0xFu;
@@ -6712,7 +6965,7 @@ static void ps2xSetupItemHook4405(uint8_t *rdram, R5900Context *ctx, PS2Runtime 
     {
         stf(from, x); stf(from + 4u, y + 0.6f); stf(from + 8u, z);
         stf(to, x); stf(to + 4u, y - 0.15f); stf(to + 8u, z);
-        std::memset(rdram + (hit & 0x1FFFFFFu), 0, 0x40);
+        std::memset(rdram + (ps2xRamOff9711(hit)), 0, 0x40);
         bool ok7000 = false;
         const uint32_t r7000 = ps2xLsCall(rt, rdram, ctx, 0x218558u, ra, {ground, from, to, hit}, ok7000);
         held7000 = ok7000 && r7000 == 1u;
@@ -6722,7 +6975,7 @@ static void ps2xSetupItemHook4405(uint8_t *rdram, R5900Context *ctx, PS2Runtime 
     {
         stf(from, x); stf(from + 4u, y + 0.05f); stf(from + 8u, z);
         stf(to, x); stf(to + 4u, y - 3.0f); stf(to + 8u, z);
-        std::memset(rdram + (hit & 0x1FFFFFFu), 0, 0x40);
+        std::memset(rdram + (ps2xRamOff9711(hit)), 0, 0x40);
         const uint32_t r = ps2xLsCall(rt, rdram, ctx, 0x218558u, ra, {ground, from, to, hit}, ok);
         hy = ldf(hit + 4u);
         const float ny = ldf(hit + 0x14u);
@@ -6742,7 +6995,7 @@ static void ps2xSetupItemHook4405(uint8_t *rdram, R5900Context *ctx, PS2Runtime 
     {
         char name[48] = "?";
         const uint32_t np = ld32(item + 0xCCu);
-        if (np != 0u && np < 0x2000000u)
+        if (np != 0u && np < g_ps2xRamBytes9711)
         {
             std::memcpy(name, rdram + np, sizeof name - 1u);
             name[sizeof name - 1u] = 0;
@@ -6757,7 +7010,7 @@ static void ps2xSetupItemHook4405(uint8_t *rdram, R5900Context *ctx, PS2Runtime 
     {
         char name[48] = "?";
         const uint32_t np = ld32(item + 0xCCu);
-        if (np != 0u && np < 0x2000000u)
+        if (np != 0u && np < g_ps2xRamBytes9711)
         {
             std::memcpy(name, rdram + np, sizeof name - 1u);
             name[sizeof name - 1u] = 0;
@@ -6801,9 +7054,9 @@ static PS2Runtime::GameFunction g_ps2xCollectItem4900 = nullptr;
 static void ps2xCollectItemHook4900(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
 {
     const uint32_t item = getRegU32(ctx, 4);
-    if (ps2xPickup3dOn() && item != 0u && item < 0x2000000u - 0x110u)
+    if (ps2xPickup3dOn() && item != 0u && item < g_ps2xRamBytes9711 - 0x110u)
     {
-        auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
+        auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
         if (ld32(item + 0xD4u) != 0u && ld32(item + 0x108u) == 0u && ld32(item + 0x10Cu) == 0u)
         {
             const uint32_t one = 1u;
@@ -6812,6 +7065,75 @@ static void ps2xCollectItemHook4900(uint8_t *rdram, R5900Context *ctx, PS2Runtim
         }
     }
     g_ps2xCollectItem4900(rdram, ctx, rt);
+}
+// port 9201 (12-14: "reload button is black or missing until highlighted in inventory"): the inventory's
+// choice list (DrawChoiceLabels_1BC758: Use / Equip / Reload / Examine) draws a choice that isn't highlighted in a dim
+// colour from the table at 0x69D7A8.. : grey 0x80 for most, dark red 0x80 0x05 0x0F for state 2 (Reload). 7955 sends
+// letters whose ink is below 64 to the paper pages' black atlas (7956), and the dim red's ink is 43, so Reload came
+// out as black letters on the inventory's dark backdrop until highlighted (bright red). Letters drawn inside
+// DrawChoiceLabels now always take the light atlas, so the game's own colour shows. PS2X_9201_OFF=1: as 7955
+static std::atomic<int> g_choiceLabels9201{0};
+static PS2Runtime::GameFunction g_ps2xDrawChoiceLabels9201 = nullptr;
+static void ps2xDrawChoiceLabelsHook9201(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+{
+    g_choiceLabels9201.fetch_add(1, std::memory_order_relaxed);
+    g_ps2xDrawChoiceLabels9201(rdram, ctx, rt);
+    g_choiceLabels9201.fetch_sub(1, std::memory_order_relaxed);
+}
+static bool ps2xInChoiceLabels9201()
+{
+    return g_choiceLabels9201.load(std::memory_order_relaxed) > 0;
+}
+static void ps2xChoiceLabelsInstall9201(PS2Runtime &runtime)
+{
+    const char *e = std::getenv("PS2X_9201_OFF");
+    if (e && *e == '1')
+    {
+        std::fprintf(stderr, "[hdfont] port 9201: OFF (PS2X_9201_OFF=1): the inventory's dim choices take 7955's ink rule\n");
+        return;
+    }
+    g_ps2xDrawChoiceLabels9201 = runtime.lookupFunction(0x1BC758u);
+    if (g_ps2xDrawChoiceLabels9201 && runtime.replaceFunction(0x1BC758u, &ps2xDrawChoiceLabelsHook9201))
+        std::fprintf(stderr, "[hdfont] port 9201: the inventory's choices (Reload) drawn with the light letters, in the game's own colour\n");
+}
+// port 9207 (12-17: "any reason why the colour doesn't go away instantly when scrolling through the menus?
+// ... do it instantly"): the game's menu text buttons (the class set up by Setup_1B5D10: Init_1C41A0 / 1C4B48 /
+// 1C50C0) start a colour fade when their state changes (SetMode15AndNotify_1B5F38: time +0x2B8 = 0, running
+// +0x2B4 = 1) and Update_1B5FB0 steps it with FadeColor_1B4198 over 0.35 s (colour +0x250 to the parent's +0x140,
+// out at +0x2BC). Now that coloured letters show again (9205) that slow change is easy to see. A running fade's time
+// is set to its end before the step, so the step writes the final colour at once and stops the fade (the game's own
+// ending path). PS2X_9207_OFF=1: the game's 0.35 s fade
+static PS2Runtime::GameFunction g_ps2xButtonUpdate9207 = nullptr;
+static std::atomic<int> g_ps2xButtonFadeLogged9207{0};
+static void ps2xButtonUpdateHook9207(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+{
+    const uint32_t obj = getRegU32(ctx, 4);
+    if (obj != 0u && (ps2xRamOff9711(obj)) + 0x2C0u <= g_ps2xRamBytes9711)
+    {
+        uint32_t enabled = 0, running = 0;
+        std::memcpy(&enabled, rdram + (ps2xRamOff9711(obj + 0x2B0u)), 4);
+        std::memcpy(&running, rdram + (ps2xRamOff9711(obj + 0x2B4u)), 4);
+        if (enabled != 0u && running != 0u)
+        {
+            const uint32_t end = 0x3EB33333u; // 0.35f, the end time Update_1B5FB0 passes
+            std::memcpy(rdram + (ps2xRamOff9711(obj + 0x2B8u)), &end, 4);
+            if (g_ps2xButtonFadeLogged9207.exchange(1, std::memory_order_relaxed) == 0)
+                std::fprintf(stderr, "[menu] port 9207: menu button colour fade made instant (first at 0x%08X)\n", obj);
+        }
+    }
+    g_ps2xButtonUpdate9207(rdram, ctx, rt);
+}
+static void ps2xButtonFadeInstall9207(PS2Runtime &runtime)
+{
+    const char *e = std::getenv("PS2X_9207_OFF");
+    if (e && *e == '1')
+    {
+        std::fprintf(stderr, "[menu] port 9207: OFF (PS2X_9207_OFF=1): menu buttons keep the game's 0.35 s colour fade\n");
+        return;
+    }
+    g_ps2xButtonUpdate9207 = runtime.lookupFunction(0x1B5FB0u);
+    if (g_ps2xButtonUpdate9207 && runtime.replaceFunction(0x1B5FB0u, &ps2xButtonUpdateHook9207))
+        std::fprintf(stderr, "[menu] port 9207: menu buttons change colour at once (no 0.35 s fade)\n");
 }
 static void ps2xPickup3dInstall(PS2Runtime &runtime)
 {
@@ -6866,12 +7188,42 @@ static void flare4407For(uint64_t flip, std::vector<Flare4407> &out)
     }
 }
 static PS2Runtime::GameFunction g_ps2xFlare4407 = nullptr;
+// port 10224 (12-19 on native Vulkan: "can you clamp the glow as well ... that also seems to jiggle a bit when
+// running specifically"; the glow = the game's lens flare round the torch, not 10221's dot). 4407 pins the flare's 2D
+// pieces to the light librw draws, but (found 12-18 by 10202/10203, taken out again with the other tries by 10222):
+// 1) the flare function runs as decomp C, so its Im2D calls don't return into it and 4407 never recognised them;
+//    while the flare function runs (a wrapper round the game's function, set at install), every Im2D call is now
+//    noted as coming from it (0x1459D4);
+// 2) 4407's target is the light where the game frame had it, while Travis and his torch are drawn between two game
+//    frames (7662): a light within 1.5 units of the picture's drawn torch now uses that drawn torch (10223 makes it
+//    the same moment as his body). Same projection on both sides (12-18 logs: the game's and ours agree to 0.1 px).
+// PS2X_10224_OFF=1: as before
+static std::atomic<int> g_inFlare10224{0};
+static PS2Runtime::GameFunction g_flareGame10224 = nullptr;
+static int fix10224On(void)
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *e = std::getenv("PS2X_10224_OFF");
+        on = (e && e[0] == '1') ? 0 : 1;
+        std::fprintf(stderr, "[fixes] port 10224: the flashlight's glow found again and pinned to the drawn torch%s\n",
+                     on ? " (PS2X_10224_OFF=1: off)" : " - OFF (PS2X_10224_OFF)");
+    }
+    return on;
+}
+static void flareMarked10224(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+{
+    g_inFlare10224.fetch_add(1, std::memory_order_relaxed);
+    g_flareGame10224(rdram, ctx, rt);
+    g_inFlare10224.fetch_sub(1, std::memory_order_relaxed);
+}
 static void ps2xFlareHook4407(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
 {
     const uint32_t fx = getRegU32(ctx, 4), camera = getRegU32(ctx, 5);
-    auto ok = [](uint32_t a, uint32_t n) { return a != 0u && (a & 0x1FFFFFFu) + n <= 0x2000000u; };
-    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
-    auto ldf = [&](uint32_t a) { float v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
+    auto ok = [](uint32_t a, uint32_t n) { return a != 0u && (ps2xRamOff9711(a)) + n <= g_ps2xRamBytes9711; };
+    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
+    auto ldf = [&](uint32_t a) { float v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
     if (ok(fx, 0x1C4u) && ldf(fx + 0x18Cu) > 0.0f)
     {
         Flare4407 r;
@@ -6887,7 +7239,7 @@ static void ps2xFlareHook4407(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
         const uint32_t cf = ok(rwCam, 0x70u) ? ld32(rwCam + 4u) : 0u;
         if (ok(cf, 0x90u))
         {
-            std::memcpy(r.ltm, rdram + ((cf + 0x50u) & 0x1FFFFFFu), sizeof r.ltm);
+            std::memcpy(r.ltm, rdram + (ps2xRamOff9711(cf + 0x50u)), sizeof r.ltm);
             r.window[0] = ldf(rwCam + 0x68u);
             r.window[1] = ldf(rwCam + 0x6Cu);
             r.camOk = r.window[0] > 0.0f && r.window[1] > 0.0f && r.window[0] < 100.0f && r.window[1] < 100.0f;
@@ -6908,6 +7260,11 @@ static void ps2xFlare4407Install(PS2Runtime &runtime)
     if (!fix4407On())
         return;
     g_ps2xFlare4407 = runtime.lookupFunction(0x1459D0u);
+    if (g_ps2xFlare4407 && fix10224On()) // port 10224: the game's function wrapped, its Im2D calls marked as the glow's
+    {
+        g_flareGame10224 = g_ps2xFlare4407;
+        g_ps2xFlare4407 = &flareMarked10224;
+    }
     if (g_ps2xFlare4407 && runtime.replaceFunction(0x1459D0u, &ps2xFlareHook4407))
         std::fprintf(stderr, "[fixes] port 4407: the flashlight's glow (lens flare) pinned to the light librw draws\n");
 }
@@ -6998,7 +7355,7 @@ static std::shared_ptr<const Ps2xUi2DTexture> mapTex4416(const uint8_t *rdram, i
     static uint32_t s_raster[3] = {};
     static std::shared_ptr<const Ps2xUi2DTexture> s_tex[3];
     static uint64_t s_hash6801[3] = {}, s_seen6801[3] = {~0ull, ~0ull, ~0ull};
-    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
+    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
     if (which < 0 || which > 2)
         return nullptr;
     const uint32_t raster = ld32(0x338B98u + 4u * static_cast<uint32_t>(which));
@@ -7020,7 +7377,7 @@ static std::shared_ptr<const Ps2xUi2DTexture> mapTex4416(const uint8_t *rdram, i
             for (uint32_t k = 0; k + 8u <= bytes; k += 8u)
             {
                 uint64_t v = 0;
-                std::memcpy(&v, rdram + ((at + k) & 0x1FFFFFFu), 8);
+                std::memcpy(&v, rdram + (ps2xRamOff9711(at + k)), 8);
                 hh = (hh ^ v) * 0x100000001B3ull;
                 hh ^= hh >> 29;
             }
@@ -7038,7 +7395,7 @@ static std::shared_ptr<const Ps2xUi2DTexture> mapTex4416(const uint8_t *rdram, i
     uint8_t clut[16][4];
     for (int i = 0; i < 16; ++i)
     {
-        const uint8_t *c = rdram + ((pal + 4u * static_cast<uint32_t>(i)) & 0x1FFFFFFu);
+        const uint8_t *c = rdram + (ps2xRamOff9711(pal + 4u * static_cast<uint32_t>(i)));
         clut[i][0] = c[0];
         clut[i][1] = c[1];
         clut[i][2] = c[2];
@@ -7057,7 +7414,7 @@ static std::shared_ptr<const Ps2xUi2DTexture> mapTex4416(const uint8_t *rdram, i
             for (int row = 0; row < 8; ++row, src += 16u)
                 for (int k = 0; k < 16; ++k)
                 {
-                    const uint8_t b = rdram[(src + static_cast<uint32_t>(k)) & 0x1FFFFFFu];
+                    const uint8_t b = rdram[ps2xRamOff9711(src + static_cast<uint32_t>(k))];
                     const int y = by * 8 + row, x = bx * 32 + k * 2;
                     for (int n = 0; n < 2; ++n)
                         std::memcpy(&t->rgba[(static_cast<size_t>(y) * w + x + n) * 4u], clut[n ? b >> 4 : b & 15u], 4);
@@ -7112,8 +7469,8 @@ static void mapOrigin4416(const uint8_t *rdram, float &left, float &top)
 }
 static void ps2xMapQuadsHook4416(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
 {
-    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
-    auto ld16 = [&](uint32_t a) { uint16_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 2); return static_cast<float>(v); };
+    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
+    auto ld16 = [&](uint32_t a) { uint16_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 2); return static_cast<float>(v); };
     const uint32_t base = ld32(0x338BB8u);
     const int32_t n = 0xFE - static_cast<int32_t>(ld32(0x338BB4u));
     if (base != 0u && n > 0 && n <= 0xFE)
@@ -7158,8 +7515,8 @@ static void ps2xMapPacketHook4416(uint8_t *rdram, R5900Context *ctx, PS2Runtime 
     {
         if (!fix6804On())
             g_mapDraws6801.fetch_add(1u, std::memory_order_relaxed); // port 6801: a new map draw: the textures checked again
-        auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
-        auto ld64 = [&](uint32_t a) { uint64_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 8); return v; };
+        auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
+        auto ld64 = [&](uint32_t a) { uint64_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 8); return v; };
         const uint32_t start = ld32(0x33E774u), end = ld32(0x33E76Cu);
         Ps2xIm2DCall c;
         c.entry = 0x195C18u;
@@ -7228,7 +7585,7 @@ static void ps2xMapViewHook6804(uint8_t *rdram, R5900Context *ctx, PS2Runtime *r
 static PS2Runtime::GameFunction g_ps2xSpriteMenu6800 = nullptr;
 static void ps2xSpriteMenuHook6800(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
 {
-    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
+    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
     const uint32_t menu = getRegU32(ctx, 4), args = getRegU32(ctx, 5);
     const bool map = menu >= 0x1000u && args != 0u && ld32(menu + 0x274u) != 0u && ld32(menu + 0x30Cu) != 0u;
     if (map)
@@ -7302,11 +7659,11 @@ static void clear4870(const uint8_t *rdram, uint32_t camera, uint32_t colour, ui
     static const bool on = [] { const char *e = std::getenv("PS2X_4870_OFF"); return !(e && *e == '1') && callsOnly4416(); }();
     if (!on || !rdram || (flags & 1u) == 0u || colour == 0u || (ps2xUi2DModels4870() != 0u && !off4876On()))
         return; // (port 4876: models drawn before it by the torch's or a shadow's camera no longer stop it)
-    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
-    const uint32_t r = ld32(camera + 0x60u) & 0x1FFFFFFu; // (the camera's picture raster)
-    if (r < 0x1000u || r + 0x14u > 0x2000000u || ld32(r + 0xCu) < 512u || ld32(r + 0x10u) < 400u)
+    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
+    const uint32_t r = ps2xRamOff9711(ld32(camera + 0x60u)); // (the camera's picture raster)
+    if (r < 0x1000u || r + 0x14u > g_ps2xRamBytes9711 || ld32(r + 0xCu) < 512u || ld32(r + 0x10u) < 400u)
         return; // (the screen only: not the torch's map or a picture view)
-    const uint8_t *rgb = rdram + (colour & 0x1FFFFFFu);
+    const uint8_t *rgb = rdram + (ps2xRamOff9711(colour));
     Ps2xIm2DCall c;
     c.entry = 0x225070u;
     c.from = camera;
@@ -7371,7 +7728,7 @@ static void w6301Note(uint32_t raster, bool image)
     std::lock_guard<std::mutex> lock(g_w6301Mutex);
     if (g_w6301.size() > 512u)
         g_w6301.clear();
-    W6301 &w = g_w6301[raster & 0x1FFFFFFu];
+    W6301 &w = g_w6301[ps2xRamOff9711(raster)];
     (image ? w.image : w.copy4439) = n;
 }
 static bool w6301ImageNewest(uint32_t raster) // an image set after the raster's last 4439 copy
@@ -7379,13 +7736,13 @@ static bool w6301ImageNewest(uint32_t raster) // an image set after the raster's
     if (!on6301() || raster == 0u)
         return false;
     std::lock_guard<std::mutex> lock(g_w6301Mutex);
-    const auto it = g_w6301.find(raster & 0x1FFFFFFu);
+    const auto it = g_w6301.find(ps2xRamOff9711(raster));
     return it != g_w6301.end() && it->second.image != 0u && it->second.image > it->second.copy4439;
 }
 static void w6301Forget(uint32_t raster)
 {
     std::lock_guard<std::mutex> lock(g_w6301Mutex);
-    g_w6301.erase(raster & 0x1FFFFFFu);
+    g_w6301.erase(ps2xRamOff9711(raster));
 }
 bool ps2xLibrwRasterHasModels6301(uint32_t raster); // (ps2x_librw_bridge.cpp: a camera drew models into it lately)
 // port 4896: 2D DRAWN INTO A CAMERA'S OWN PICTURE, ON THE PC (11-27, calls-only test: "Accolades shows wrong
@@ -7661,14 +8018,14 @@ static void clear4896(const uint8_t *rdram, uint32_t camera, uint32_t colour, ui
 {
     if (!on4896() || !rdram || (flags & 1u) == 0u || colour == 0u)
         return;
-    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
-    const uint32_t r = ld32(camera + 0x60u) & 0x1FFFFFFu;
-    if (r < 0x1000u || r + 0x14u > 0x2000000u)
+    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
+    const uint32_t r = ps2xRamOff9711(ld32(camera + 0x60u));
+    if (r < 0x1000u || r + 0x14u > g_ps2xRamBytes9711)
         return;
     const uint32_t w = ld32(r + 0xCu), h = ld32(r + 0x10u);
     if (w >= 512u && h >= 400u)
         return; // (the screen: 4870)
-    const uint8_t *rgb = rdram + (colour & 0x1FFFFFFu);
+    const uint8_t *rgb = rdram + (ps2xRamOff9711(colour));
     std::lock_guard<std::mutex> lock(g_off4896Mutex);
     Off4896 *o = off4896Get(r, w, h);
     if (!o)
@@ -7726,7 +8083,7 @@ static std::shared_ptr<const Ps2xUi2DTexture> pic4896(uint32_t raster)
 static void forget4896(uint32_t raster)
 {
     std::lock_guard<std::mutex> lock(g_off4896Mutex);
-    g_off4896.erase(raster & 0x1FFFFFFu);
+    g_off4896.erase(ps2xRamOff9711(raster));
 }
 static const bool s_set4896 = [] { ps2xUi2DSetOffscreen4896(&draw4896); return true; }();
 static bool fix6900On() // port 6900: the wipe hides the game's own frames (ps2x_ui2d_calls.cpp says why)
@@ -7782,11 +8139,11 @@ static void grain4871(const uint8_t *rdram, uint32_t gp)
     static const bool off = [] { const char *e = std::getenv("PS2X_4871_OFF"); return e && *e == '1'; }();
     if (off || !rdram)
         return;
-    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
-    const uint32_t st = (ld32(gp - 0x77C0u) + 0x730FC8u) & 0x1FFFFFFu;
-    const uint32_t start = ld32(st) & 0x1FFFFFFu, end = ld32(st + 0xCu) & 0x1FFFFFFu;
-    uint32_t front = ld32(st + 4u) & 0x1FFFFFFu, rear = ld32(st + 8u) & 0x1FFFFFFu;
-    if (start < 0x1000u || end <= start || end - start > 0x1000u || end > 0x2000000u)
+    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
+    const uint32_t st = ps2xRamOff9711(ld32(gp - 0x77C0u) + 0x730FC8u);
+    const uint32_t start = ps2xRamOff9711(ld32(st)), end = ps2xRamOff9711(ld32(st + 0xCu));
+    uint32_t front = ps2xRamOff9711(ld32(st + 4u)), rear = ps2xRamOff9711(ld32(st + 8u));
+    if (start < 0x1000u || end <= start || end - start > 0x1000u || end > g_ps2xRamBytes9711)
         return;
     std::vector<uint32_t> table((end - start) / 4u);
     for (size_t i = 0; i < table.size(); ++i)
@@ -7867,7 +8224,7 @@ static void ps2xNoiseFxHook4827(uint8_t *rdram, R5900Context *ctx, PS2Runtime *r
     g_ps2xNoiseFx4827(rdram, ctx, rt);
     if (g_wipe4827Inside.load(std::memory_order_relaxed) == 0 || fx == 0u)
         return;
-    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
+    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
     const float ox = static_cast<float>(ld32(fx + 8u) & 0x7FFu) / 16.0f, oy = static_cast<float>(ld32(fx + 0xCu) & 0x7FFu) / 16.0f;
     const uint32_t col = ld32(fx + 0x20u);
     const float k = 255.0f / 128.0f;
@@ -7890,7 +8247,7 @@ static void ps2xNoiseFxHook4827(uint8_t *rdram, R5900Context *ctx, PS2Runtime *r
     };
     const float c1[4] = {static_cast<float>((col >> 1) & 0x7Fu) * k, static_cast<float>((col >> 9) & 0x7Fu) * k,
                          static_cast<float>((col >> 17) & 0x7Fu) * k, 255.0f};
-    pass(static_cast<uint64_t>(rdram[(fx + 0x24u) & 0x1FFFFFFu] / 7u), c1, 512.0f, 448.0f, ox, oy, 512.0f, 448.0f);
+    pass(static_cast<uint64_t>(rdram[ps2xRamOff9711(fx + 0x24u)] / 7u), c1, 512.0f, 448.0f, ox, oy, 512.0f, 448.0f);
     const int32_t level = static_cast<int32_t>(ld32(fx + 0x14u));
     if (level > 0)
     {
@@ -7958,8 +8315,8 @@ static void ps2xCreateNoiseHook4879(uint8_t *rdram, R5900Context *ctx, PS2Runtim
 static void ps2xWipeHook4827(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
 {
     const uint32_t fx = getRegU32(ctx, 4), from = getRegU32(ctx, 31);
-    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
-    auto ld16 = [&](uint32_t a) { uint16_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 2); return static_cast<uint32_t>(v); };
+    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
+    auto ld16 = [&](uint32_t a) { uint16_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 2); return static_cast<uint32_t>(v); };
     {
         std::lock_guard<std::mutex> lock(g_wipe4827Mutex);
         g_wipe4827Grain.clear();
@@ -8117,8 +8474,8 @@ static std::unordered_map<uint32_t, uint64_t> g_picSize4867;
 static uint64_t rasterSize4867(const uint8_t *rdram, uint32_t raster)
 {
     uint32_t w = 0, h = 0;
-    const uint32_t r = raster & 0x1FFFFFFu;
-    if (!rdram || r < 0x1000u || r + 0x14u > 0x2000000u)
+    const uint32_t r = ps2xRamOff9711(raster);
+    if (!rdram || r < 0x1000u || r + 0x14u > g_ps2xRamBytes9711)
         return 0u;
     std::memcpy(&w, rdram + r + 0xCu, 4);
     std::memcpy(&h, rdram + r + 0x10u, 4);
@@ -8147,17 +8504,17 @@ static void img4859Mark(uint32_t raster, bool fromImage)
     {
         if (g_img4859.size() >= 4096u)
             g_img4859.clear();
-        g_img4859.insert(raster & 0x1FFFFFFu);
+        g_img4859.insert(ps2xRamOff9711(raster));
     }
     else
-        g_img4859.erase(raster & 0x1FFFFFFu);
+        g_img4859.erase(ps2xRamOff9711(raster));
 }
 static bool img4859Has(uint32_t raster)
 {
     if (!img4859On())
         return false;
     std::lock_guard<std::mutex> lock(g_img4859Mutex);
-    return g_img4859.count(raster & 0x1FFFFFFu) != 0u;
+    return g_img4859.count(ps2xRamOff9711(raster)) != 0u;
 }
 // port 4869: a picture padded to the GS's power-of-two size. The GS holds a 512x448 picture in a 512x512 texture and the
 // game's u v (0..1) cover the whole texture, so the picture fills only its top 448 / 512; drawn unpadded it was stretched
@@ -8193,7 +8550,7 @@ static void ps2xRasterFromImageHook4830(uint8_t *rdram, R5900Context *ctx, PS2Ru
 // menus kept an older backdrop: 11-27 8:21 PM CT "the backgrounds still get dropped")
 static void fromImage4830Make(const uint8_t *rdram, uint32_t raster, uint32_t image)
 {
-    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
+    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
     if (raster == 0u || image == 0u)
         return;
     // RwImage: +4 width, +8 height, +0xC depth, +0x10 stride, +0x14 pixels, +0x18 palette (RGBA bytes)
@@ -8220,15 +8577,15 @@ static void fromImage4830Make(const uint8_t *rdram, uint32_t raster, uint32_t im
             if (depth == 32u)
                 a = px + static_cast<uint32_t>(y) * stride + static_cast<uint32_t>(x) * 4u;
             else if (depth == 8u)
-                a = pal + static_cast<uint32_t>(rdram[(px + static_cast<uint32_t>(y) * stride + static_cast<uint32_t>(x)) & 0x1FFFFFFu]) * 4u;
+                a = pal + static_cast<uint32_t>(rdram[ps2xRamOff9711(px + static_cast<uint32_t>(y) * stride + static_cast<uint32_t>(x))]) * 4u;
             else // port 5523: 4-bit
             {
-                const uint8_t b = rdram[(px + static_cast<uint32_t>(y) * stride + static_cast<uint32_t>(x) / 2u) & 0x1FFFFFFu];
+                const uint8_t b = rdram[ps2xRamOff9711(px + static_cast<uint32_t>(y) * stride + static_cast<uint32_t>(x) / 2u)];
                 a = pal + static_cast<uint32_t>((x & 1) ? b >> 4 : b & 15u) * 4u;
             }
             uint8_t *o = &t->rgba[(static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)) * 4u];
             for (int k = 0; k < 4; ++k)
-                o[k] = rdram[(a + static_cast<uint32_t>(k)) & 0x1FFFFFFu];
+                o[k] = rdram[ps2xRamOff9711(a + static_cast<uint32_t>(k))];
             o[3] = static_cast<uint8_t>((o[3] + 1u) / 2u); // 0..255 -> the GS's 0..0x80
         }
     pad4869(*t); // port 4869
@@ -8327,15 +8684,15 @@ static void ps2xGlyph4831Note(const uint8_t *rdram, uint32_t font)
 {
     if (!own4831On() || !rdram)
         return;
-    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
-    font &= 0x1FFFFFFu;
-    if (font < 0x1000u || font + 0x298u > 0x2000000u)
+    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
+    font = ps2xRamOff9711(font);
+    if (font < 0x1000u || font + 0x298u > g_ps2xRamBytes9711)
         return;
-    const uint32_t raster = ld32(font + 0x290u) & 0x1FFFFFFu;
-    if (raster < 0x1000u || raster + 0x1Cu > 0x2000000u)
+    const uint32_t raster = ps2xRamOff9711(ld32(font + 0x290u));
+    if (raster < 0x1000u || raster + 0x1Cu > g_ps2xRamBytes9711)
         return;
     Glyph4831 g;
-    g.pixels = ld32(font + 0x294u) & 0x1FFFFFFu;
+    g.pixels = ps2xRamOff9711(ld32(font + 0x294u));
     g.w = ld32(raster + 0xCu);
     g.h = ld32(raster + 0x10u);
     g.stride = ld32(raster + 0x18u);
@@ -8356,12 +8713,12 @@ static void noPicture4832(const uint8_t *rdram, const Ps2xIm2DCall &c)
     static std::mutex s_m;
     static std::map<std::string, uint64_t> s_seen;
     static auto s_since = std::chrono::steady_clock::now();
-    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
-    const uint32_t r = c.raster & 0x1FFFFFFu;
+    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
+    const uint32_t r = ps2xRamOff9711(c.raster);
     char key[160];
     std::snprintf(key, sizeof key, "%ux%u depth %u type %u flags 0x%02X, drawn from 0x%X", ld32(r + 0xCu), ld32(r + 0x10u),
-                  ld32(r + 0x14u), static_cast<unsigned>(rdram[(r + 0x20u) & 0x1FFFFFFu]),
-                  static_cast<unsigned>(rdram[(r + 0x21u) & 0x1FFFFFFu]), c.from);
+                  ld32(r + 0x14u), static_cast<unsigned>(rdram[ps2xRamOff9711(r + 0x20u)]),
+                  static_cast<unsigned>(rdram[ps2xRamOff9711(r + 0x21u)]), c.from);
     std::lock_guard<std::mutex> lock(s_m);
     ++s_seen[key];
     const auto now = std::chrono::steady_clock::now();
@@ -8409,9 +8766,9 @@ static void cpu4834Build(const uint8_t *rdram, uint32_t raster)
             return;
         n = it->second;
     }
-    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
-    const uint32_t r = raster & 0x1FFFFFFu;
-    if (r < 0x1000u || r + 0x24u > 0x2000000u || n.pixels == 0u || (rdram[r + 0x20u] & 7u) != 4u)
+    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
+    const uint32_t r = ps2xRamOff9711(raster);
+    if (r < 0x1000u || r + 0x24u > g_ps2xRamBytes9711 || n.pixels == 0u || (rdram[r + 0x20u] & 7u) != 4u)
         return; // (a texture only: camera rasters locked to read the frame back aren't pictures the CPU wrote)
     if (font4864Kept(r)) // port 4864: the font with the chosen button icons stays
         return;
@@ -8449,15 +8806,15 @@ static void cpu4834Build(const uint8_t *rdram, uint32_t raster)
             if (depth == 32u && !pal4 && !pal8)
                 a = row + static_cast<uint32_t>(x) * 4u;
             else if (pal8)
-                a = n.palette + static_cast<uint32_t>(rdram[(row + static_cast<uint32_t>(x)) & 0x1FFFFFFu]) * 4u;
+                a = n.palette + static_cast<uint32_t>(rdram[ps2xRamOff9711(row + static_cast<uint32_t>(x))]) * 4u;
             else
             {
-                const uint8_t b = rdram[(row + static_cast<uint32_t>(x) / 2u) & 0x1FFFFFFu];
+                const uint8_t b = rdram[ps2xRamOff9711(row + static_cast<uint32_t>(x) / 2u)];
                 a = n.palette + static_cast<uint32_t>((x & 1) ? b >> 4 : b & 15u) * 4u;
             }
             uint8_t *o = &t->rgba[(static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)) * 4u];
             for (int k = 0; k < 4; ++k)
-                o[k] = rdram[(a + static_cast<uint32_t>(k)) & 0x1FFFFFFu];
+                o[k] = rdram[ps2xRamOff9711(a + static_cast<uint32_t>(k))];
         }
     pad4869(*t); // port 4869
     // the key from the picture itself: the same picture again (a raster rewritten the same) isn't a new upload
@@ -8522,12 +8879,12 @@ static void fontPic4861(const uint8_t *rdram, uint32_t raster)
         cpu4834Build(rdram, raster);
         return;
     }
-    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
-    const uint32_t r = raster & 0x1FFFFFFu;
-    if (r < 0x1000u || r + 0x24u > 0x2000000u)
+    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
+    const uint32_t r = ps2xRamOff9711(raster);
+    if (r < 0x1000u || r + 0x24u > g_ps2xRamBytes9711)
         return;
     const int w = static_cast<int>(ld32(r + 0xCu)), h = static_cast<int>(ld32(r + 0x10u));
-    const uint32_t pix = ld32(r + 4u) & 0x1FFFFFFu, pal = ld32(r + 8u) & 0x1FFFFFFu;
+    const uint32_t pix = ps2xRamOff9711(ld32(r + 4u)), pal = ps2xRamOff9711(ld32(r + 8u));
     if (w != 256 || h != 64 || ld32(r + 0x14u) != 8u || pix < 0x1000u || pal < 0x1000u)
         return;
     auto t = std::make_shared<Ps2xUi2DTexture>();
@@ -8542,11 +8899,11 @@ static void fontPic4861(const uint8_t *rdram, uint32_t raster)
             const int py = (((y & ~3) >> 1) + (y & 1)) & 7;
             const int column = py * w * 2 + ((x + swap) & 7) * 4;
             const int byte = ((y >> 1) & 1) + ((x >> 2) & 2);
-            uint32_t i = rdram[(pix + static_cast<uint32_t>(block + column + byte)) & 0x1FFFFFFu];
+            uint32_t i = rdram[ps2xRamOff9711(pix + static_cast<uint32_t>(block + column + byte))];
             i = (i & 0xE7u) | ((i & 8u) << 1) | ((i & 16u) >> 1);
             uint8_t *o = &t->rgba[(static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)) * 4u];
             for (int k = 0; k < 4; ++k)
-                o[k] = rdram[(pal + i * 4u + static_cast<uint32_t>(k)) & 0x1FFFFFFu];
+                o[k] = rdram[ps2xRamOff9711(pal + i * 4u + static_cast<uint32_t>(k))];
         }
     uint64_t key = 0xCBF29CE484222325ull ^ r;
     for (const uint8_t b : t->rgba)
@@ -8582,21 +8939,21 @@ void ps2xRasterSeen4864(const uint8_t *rdram, uint32_t pc, uint32_t raster, uint
     }
     rasterForget4864(raster);
     std::lock_guard<std::mutex> lock(g_font4864Mutex);
-    g_font4864.erase(raster & 0x1FFFFFFu);
+    g_font4864.erase(ps2xRamOff9711(raster));
 }
 static void font4864Mark(uint32_t raster)
 {
     if (!on4864())
         return;
     std::lock_guard<std::mutex> lock(g_font4864Mutex);
-    g_font4864.insert(raster & 0x1FFFFFFu);
+    g_font4864.insert(ps2xRamOff9711(raster));
 }
 static bool font4864Kept(uint32_t raster)
 {
     if (!on4864())
         return false;
     std::lock_guard<std::mutex> lock(g_font4864Mutex);
-    return g_font4864.count(raster & 0x1FFFFFFu) != 0u;
+    return g_font4864.count(ps2xRamOff9711(raster)) != 0u;
 }
 static void ps2xLockHook4834(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
 {
@@ -8608,7 +8965,7 @@ static void ps2xLockHook4834(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
     if (raster != 0u && level == 0u && px != 0u)
     {
         std::lock_guard<std::mutex> lock(g_cpu4834Mutex);
-        g_cpu4834[raster].pixels = px & 0x1FFFFFFu;
+        g_cpu4834[raster].pixels = ps2xRamOff9711(px);
     }
 }
 static void glyph4836OnUnlock(const uint8_t *rdram, uint32_t raster); // port 4836
@@ -8626,7 +8983,7 @@ static void ps2xLockPalHook4834(uint8_t *rdram, R5900Context *ctx, PS2Runtime *r
     if (raster != 0u && pal != 0u)
     {
         std::lock_guard<std::mutex> lock(g_cpu4834Mutex);
-        g_cpu4834[raster].palette = pal & 0x1FFFFFFu;
+        g_cpu4834[raster].palette = ps2xRamOff9711(pal);
     }
 }
 static void ps2xUnlockPalHook4834(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
@@ -8726,7 +9083,7 @@ static void pauseOpened7636()
 }
 static void ps2xShrinkFrameHook4833(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
 {
-    const uint32_t raster = getRegU32(ctx, 4) & 0x1FFFFFFu;
+    const uint32_t raster = ps2xRamOff9711(getRegU32(ctx, 4));
     if (t_snap4833Lights > 0 || (fix4836On() && raster != 0u && view4836Raster(rdram, raster))) // (port 4836: by the views)
         g_snap4833Items.fetch_add(1);
     else if (raster != 0u)
@@ -8769,7 +9126,7 @@ static void ps2xUpdateLightsHook4833(uint8_t *rdram, R5900Context *ctx, PS2Runti
 static void snap4833Forget(uint32_t raster)
 {
     std::lock_guard<std::mutex> lock(g_snap4833Mutex);
-    g_snap4833Key.erase(raster & 0x1FFFFFFu);
+    g_snap4833Key.erase(ps2xRamOff9711(raster));
 }
 // port 5906: whether a still's key still belongs to a raster: 4833's pause stills (0x1000-0x103F) and 4865's camera
 // pictures (0x1040-0x107F) are handed out in turn to new rasters; once a key's raster is destroyed (4864) or the key
@@ -8901,7 +9258,7 @@ static void ps2xRasterPic4835Note(uint32_t raster, uint32_t tbp0)
     static const bool off7201 = [] { const char *e = std::getenv("PS2X_7201_OFF"); return e && *e == '1'; }();
     if (g_rasterPic4835.size() > 64u && off7201)
         g_rasterPic4835.clear();
-    else if (g_rasterPic4835.size() > 64u && g_rasterPic4835.find(raster & 0x1FFFFFFu) == g_rasterPic4835.end())
+    else if (g_rasterPic4835.size() > 64u && g_rasterPic4835.find(ps2xRamOff9711(raster)) == g_rasterPic4835.end())
     {
         auto oldest = g_rasterPic4835.begin();
         uint64_t oldestFlip = ~0ull;
@@ -8918,10 +9275,10 @@ static void ps2xRasterPic4835Note(uint32_t raster, uint32_t tbp0)
         g_rasterPic4882Flip.erase(oldest->first);
         g_rasterPic4835.erase(oldest);
     }
-    const bool fresh = g_rasterPic4835.find(raster & 0x1FFFFFFu) == g_rasterPic4835.end();
+    const bool fresh = g_rasterPic4835.find(ps2xRamOff9711(raster)) == g_rasterPic4835.end();
     if (g_rasterPic4882Flip.size() > 256u && (off7201 || g_rasterPic4882Flip.size() > 4u * g_rasterPic4835.size() + 64u)) // port 4882
         g_rasterPic4882Flip.clear(); // (7201: only once it holds far more than the photos mapped)
-    g_rasterPic4882Flip[raster & 0x1FFFFFFu] = g_ps2xGsDisplayFlips.load(std::memory_order_relaxed);
+    g_rasterPic4882Flip[ps2xRamOff9711(raster)] = g_ps2xGsDisplayFlips.load(std::memory_order_relaxed);
     if (fix4837On()) // port 4837: a picture key of the raster's own (0x2000 ..), not the GS block
     {
         static uint32_t s_next = 0;
@@ -8930,11 +9287,11 @@ static void ps2xRasterPic4835Note(uint32_t raster, uint32_t tbp0)
             const uint32_t key = 0x2000u + (s_next++ % 64u);
             for (auto it = g_rasterPic4835.begin(); it != g_rasterPic4835.end();)
                 it = it->second == key ? g_rasterPic4835.erase(it) : std::next(it);
-            g_rasterPic4835[raster & 0x1FFFFFFu] = key;
+            g_rasterPic4835[ps2xRamOff9711(raster)] = key;
         }
     }
     else
-        g_rasterPic4835[raster & 0x1FFFFFFu] = tbp0 & 0x3FFFu;
+        g_rasterPic4835[ps2xRamOff9711(raster)] = tbp0 & 0x3FFFu;
     {
         uint64_t mask8130 = 0; // port 8130: the item photos' keys now
         for (const auto &kv : g_rasterPic4835)
@@ -9179,10 +9536,10 @@ static void log5525(const uint8_t *rdram, uint32_t targetPc, uint32_t sourcePc, 
 {
     if (!rdram || !log5525On())
         return;
-    auto ok = [](uint32_t a, uint32_t n) { a &= 0x1FFFFFFu; return a >= 0x1000u && a + n <= 0x2000000u; };
-    auto ld32 = [&](uint32_t a) { uint32_t v = 0; if (ok(a, 4u)) std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
-    auto ldF = [&](uint32_t a) { float v = 0; if (ok(a, 4u)) std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
-    auto str = [&](uint32_t a) { std::string o; for (uint32_t i = 0; i < 64u && ok(a + i, 1u); ++i) { const char ch = static_cast<char>(rdram[(a + i) & 0x1FFFFFFu]); if (!ch) break; o += (ch >= 32 && ch < 127) ? ch : '?'; } return o; };
+    auto ok = [](uint32_t a, uint32_t n) { a = ps2xRamOff9711(a); return a >= 0x1000u && a + n <= g_ps2xRamBytes9711; };
+    auto ld32 = [&](uint32_t a) { uint32_t v = 0; if (ok(a, 4u)) std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
+    auto ldF = [&](uint32_t a) { float v = 0; if (ok(a, 4u)) std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
+    auto str = [&](uint32_t a) { std::string o; for (uint32_t i = 0; i < 64u && ok(a + i, 1u); ++i) { const char ch = static_cast<char>(rdram[ps2xRamOff9711(a + i)]); if (!ch) break; o += (ch >= 32 && ch < 127) ? ch : '?'; } return o; };
     auto camSize = [&](uint32_t &w, uint32_t &h) { const uint32_t cam = ld32(0x730FC8u), r = cam ? ld32(cam + 0x60u) : 0u; w = r ? ld32(r + 0xCu) : 0u; h = r ? ld32(r + 0x10u) : 0u; return cam; };
     static std::mutex s_m;
     static std::unordered_map<uint32_t, uint64_t> s_pkt, s_quad, s_clear;
@@ -9250,12 +9607,12 @@ static bool screenCamera5403(const uint8_t *rdram, uint32_t camera = 0u)
 {
     if (!rdram)
         return true;
-    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
-    const uint32_t cam = (camera != 0u ? camera : ld32(0x730FC8u)) & 0x1FFFFFFu;
-    if (cam < 0x1000u || cam + 0x64u > 0x2000000u)
+    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
+    const uint32_t cam = ps2xRamOff9711(camera != 0u ? camera : ld32(0x730FC8u));
+    if (cam < 0x1000u || cam + 0x64u > g_ps2xRamBytes9711)
         return true; // (not known: counted, as before)
-    const uint32_t r = ld32(cam + 0x60u) & 0x1FFFFFFu;
-    if (r < 0x1000u || r + 0x14u > 0x2000000u)
+    const uint32_t r = ps2xRamOff9711(ld32(cam + 0x60u));
+    if (r < 0x1000u || r + 0x14u > g_ps2xRamBytes9711)
         return true;
     return ld32(r + 0xCu) >= 512u && ld32(r + 0x10u) >= 400u;
 }
@@ -9275,7 +9632,7 @@ static uint32_t ps2xRasterPic4835(uint32_t raster)
         bool still = false;
         {
             std::lock_guard<std::mutex> lock(g_snap4833Mutex);
-            still = g_snap4833Key.find(raster & 0x1FFFFFFu) != g_snap4833Key.end();
+            still = g_snap4833Key.find(ps2xRamOff9711(raster)) != g_snap4833Key.end();
         }
         if (still)
         {
@@ -9286,7 +9643,7 @@ static uint32_t ps2xRasterPic4835(uint32_t raster)
         }
     }
     std::lock_guard<std::mutex> lock(g_rasterPic4835Mutex);
-    const auto it = g_rasterPic4835.find(raster & 0x1FFFFFFu);
+    const auto it = g_rasterPic4835.find(ps2xRamOff9711(raster));
     // port 5617: THE INVENTORY PHOTOS BLACK AGAIN (Ally 12-03, 5614-5616 probes: 4439's pictures were right, drawn on
     // screen for the first frames, then the photo calls stopped finding them). 4882 counted a raster's photo only while
     // 4439 had drawn it in the last 120 flips, on the belief that 4439 draws every slot each frame the inventory is up; it
@@ -9296,7 +9653,7 @@ static uint32_t ps2xRasterPic4835(uint32_t raster)
     // made again at that address (4836). PS2X_5617_OFF=1: 4882's 120 flips as before
     if (it != g_rasterPic4835.end() && fix4882On() && !photoKept5617()) // port 4882: only while 4439 keeps drawing it
     {
-        const auto f = g_rasterPic4882Flip.find(raster & 0x1FFFFFFu);
+        const auto f = g_rasterPic4882Flip.find(ps2xRamOff9711(raster));
         const uint64_t now = g_ps2xGsDisplayFlips.load(std::memory_order_relaxed);
         if (f == g_rasterPic4882Flip.end() || now > f->second + 120u)
         {
@@ -9314,7 +9671,7 @@ static uint32_t ps2xRasterPic4835(uint32_t raster)
 static void ps2xRasterPic4835Forget(uint32_t raster)
 {
     std::lock_guard<std::mutex> lock(g_rasterPic4835Mutex);
-    g_rasterPic4835.erase(raster & 0x1FFFFFFu);
+    g_rasterPic4835.erase(ps2xRamOff9711(raster));
 }
 // port 4836: three fixes from the 11-27 1:15 AM CT run of 4831-4835 ("the text looks scrambled", "the items are
 // the wrong images and the background is wrong"; the Ally log of that run).
@@ -9364,7 +9721,7 @@ static void glyph4836OnUnlock(const uint8_t *rdram, uint32_t raster)
 {
     if (!fix4836On() || !rdram)
         return;
-    const uint32_t r = raster & 0x1FFFFFFu;
+    const uint32_t r = ps2xRamOff9711(raster);
     {
         std::lock_guard<std::mutex> lock(g_glyph4836Mutex);
         if (!g_glyphRasters4836.count(r))
@@ -9377,9 +9734,9 @@ static void glyph4836OnUnlock(const uint8_t *rdram, uint32_t raster)
         if (it != g_cpu4834.end())
             px = it->second.pixels;
     }
-    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
+    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
     const uint32_t h = ld32(r + 0x10u), stride = ld32(r + 0x18u);
-    if (px == 0u || h == 0u || h > 1024u || stride == 0u || stride > 1024u || px + h * stride > 0x2000000u)
+    if (px == 0u || h == 0u || h > 1024u || stride == 0u || stride > 1024u || px + h * stride > g_ps2xRamBytes9711)
         return;
     auto page = std::make_shared<std::vector<uint8_t>>(rdram + px, rdram + px + h * stride);
     std::lock_guard<std::mutex> lock(g_glyph4836Mutex);
@@ -9394,7 +9751,7 @@ static std::shared_ptr<const std::vector<uint8_t>> glyph4836Page(uint32_t raster
     if (!fix4836On())
         return nullptr;
     std::lock_guard<std::mutex> lock(g_glyph4836Mutex);
-    const auto it = g_glyphPage4836.find(raster & 0x1FFFFFFu);
+    const auto it = g_glyphPage4836.find(ps2xRamOff9711(raster));
     return it != g_glyphPage4836.end() ? it->second : nullptr;
 }
 // port 4857: the glyph cache's page kept by the PC itself. 4856's bytes (the 11-27 7:35 PM CT run) showed the
@@ -9416,10 +9773,10 @@ void ps2xGlyphUnpack4857(const uint8_t *rdram, uint32_t font, uint32_t glyph)
 {
     if (!glyph4857On() || !rdram || font == 0u || glyph == 0u)
         return;
-    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
-    auto ld16 = [&](uint32_t a) { uint16_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 2); return v; };
-    auto ld8 = [&](uint32_t a) { return rdram[a & 0x1FFFFFFu]; };
-    const uint32_t raster = ld32(font + 0x290u) & 0x1FFFFFFu;
+    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
+    auto ld16 = [&](uint32_t a) { uint16_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 2); return v; };
+    auto ld8 = [&](uint32_t a) { return rdram[ps2xRamOff9711(a)]; };
+    const uint32_t raster = ps2xRamOff9711(ld32(font + 0x290u));
     if (raster < 0x1000u)
         return;
     const uint32_t h = ld32(raster + 0x10u), stride = ld32(raster + 0x18u);
@@ -9431,14 +9788,14 @@ void ps2xGlyphUnpack4857(const uint8_t *rdram, uint32_t font, uint32_t glyph)
         std::memcpy(&sx, &bits, 4);
     }
     const int32_t scaleInt = static_cast<int32_t>(sx); // (cvt.w.s: toward zero)
-    const uint32_t bitmap = ld32(glyph + 0xCu) & 0x1FFFFFFu;
+    const uint32_t bitmap = ps2xRamOff9711(ld32(glyph + 0xCu));
     if (bitmap < 0x1000u)
         return;
     const uint32_t rowBytes = ld8(bitmap + 6u) >> 1;
     if (rowBytes == 0u || rowBytes > stride)
         return;
     const uint32_t skip = stride - rowBytes;
-    uint32_t src = ld32(bitmap + 8u) & 0x1FFFFFFu;
+    uint32_t src = ps2xRamOff9711(ld32(bitmap + 8u));
     const uint32_t end = src + static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(ld16(bitmap + 0xCu))));
     const int32_t at = static_cast<int32_t>(ld16(glyph + 2u)) + static_cast<int32_t>(static_cast<int16_t>(ld16(glyph + 4u))) * scaleInt;
     if (at < 0 || end < src || end - src > 0x10000u)
@@ -9488,7 +9845,7 @@ static std::shared_ptr<const std::vector<uint8_t>> glyph4857Page(uint32_t raster
     if (!glyph4857On())
         return nullptr;
     std::lock_guard<std::mutex> lock(g_glyphPc4857Mutex);
-    const auto it = g_glyphPc4857.find(raster & 0x1FFFFFFu);
+    const auto it = g_glyphPc4857.find(ps2xRamOff9711(raster));
     return it != g_glyphPc4857.end() ? it->second : nullptr;
 }
 // port 4838: the glyph cache's page copied at every RwRasterUnlock the game makes of it, seen where the game calls it
@@ -9500,7 +9857,7 @@ void ps2xGlyph4838OnUnlock(const uint8_t *rdram, uint32_t raster)
     static const bool on = [] { const char *e = std::getenv("PS2X_4838_OFF"); return !(e && *e == '1') && callsOnly4416(); }();
     if (!on || !rdram || raster == 0u)
         return;
-    const uint32_t r = raster & 0x1FFFFFFu;
+    const uint32_t r = ps2xRamOff9711(raster);
     Glyph4831 g;
     {
         std::lock_guard<std::mutex> lock(g_glyph4831Mutex);
@@ -9509,12 +9866,12 @@ void ps2xGlyph4838OnUnlock(const uint8_t *rdram, uint32_t raster)
             return;
         g = it->second;
     }
-    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
-    if (g.font == 0u || (ld32(g.font + 0x290u) & 0x1FFFFFFu) != r)
+    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
+    if (g.font == 0u || (ps2xRamOff9711(ld32(g.font + 0x290u))) != r)
         return;
-    const uint32_t px = ld32(g.font + 0x294u) & 0x1FFFFFFu;
+    const uint32_t px = ps2xRamOff9711(ld32(g.font + 0x294u));
     const uint32_t h = ld32(r + 0x10u), stride = ld32(r + 0x18u);
-    if (px < 0x1000u || h == 0u || h > 1024u || stride == 0u || stride > 1024u || px + h * stride > 0x2000000u)
+    if (px < 0x1000u || h == 0u || h > 1024u || stride == 0u || stride > 1024u || px + h * stride > g_ps2xRamBytes9711)
         return;
     auto page = std::make_shared<std::vector<uint8_t>>(rdram + px, rdram + px + h * stride);
     std::lock_guard<std::mutex> lock(g_glyph4836Mutex);
@@ -9531,7 +9888,7 @@ static void glyph4837Known(uint32_t raster)
     if (!fix4837On() || !fix4836On())
         return;
     std::lock_guard<std::mutex> lock(g_glyph4836Mutex);
-    if (g_glyphRasters4836.insert(raster & 0x1FFFFFFu).second)
+    if (g_glyphRasters4836.insert(ps2xRamOff9711(raster)).second)
         std::fprintf(stderr, "[ui2d] port 4837: raster 0x%X is a glyph cache (seen drawing letters)\n", raster);
 }
 static PS2Runtime::GameFunction g_ps2xGlyphInit4836 = nullptr, g_ps2xRasterCreate4836 = nullptr;
@@ -9540,11 +9897,11 @@ static void ps2xGlyphInitHook4836(uint8_t *rdram, R5900Context *ctx, PS2Runtime 
     const uint32_t font = getRegU32(ctx, 4);
     g_ps2xGlyphInit4836(rdram, ctx, rt);
     uint32_t raster = 0;
-    std::memcpy(&raster, rdram + ((font + 0x290u) & 0x1FFFFFFu), 4);
+    std::memcpy(&raster, rdram + (ps2xRamOff9711(font + 0x290u)), 4);
     if (raster != 0u)
     {
         std::lock_guard<std::mutex> lock(g_glyph4836Mutex);
-        g_glyphRasters4836.insert(raster & 0x1FFFFFFu);
+        g_glyphRasters4836.insert(ps2xRamOff9711(raster));
     }
     std::fprintf(stderr, "[ui2d] port 4836: font 0x%X's glyph cache is raster 0x%X\n", font, raster);
 }
@@ -9560,12 +9917,12 @@ static void ps2xRasterCreateHook4836(uint8_t *rdram, R5900Context *ctx, PS2Runti
     }
     {
         std::lock_guard<std::mutex> lock(g_glyph4831Mutex);
-        g_glyph4831.erase(raster & 0x1FFFFFFu);
+        g_glyph4831.erase(ps2xRamOff9711(raster));
     }
     {
         std::lock_guard<std::mutex> lock(g_glyph4836Mutex);
-        g_glyphRasters4836.erase(raster & 0x1FFFFFFu);
-        g_glyphPage4836.erase(raster & 0x1FFFFFFu);
+        g_glyphRasters4836.erase(ps2xRamOff9711(raster));
+        g_glyphPage4836.erase(ps2xRamOff9711(raster));
     }
     cpu4834Forget(raster);
     snap4833Forget(raster);
@@ -9574,10 +9931,10 @@ static void ps2xRasterCreateHook4836(uint8_t *rdram, R5900Context *ctx, PS2Runti
 // (2) a picture view's raster (an item photo)?
 static bool view4836Raster(const uint8_t *rdram, uint32_t raster)
 {
-    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
+    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
     int n = 0;
-    for (uint32_t v = ld32(0x33E950u); v != 0u && n < 64 && (v & 0x1FFFFFFu) + 0x90u <= 0x2000000u; v = ld32(v + 4u), ++n)
-        if ((ld32(v + 0xCu) & 0x1FFFFFFu) == (raster & 0x1FFFFFFu))
+    for (uint32_t v = ld32(0x33E950u); v != 0u && n < 64 && (ps2xRamOff9711(v)) + 0x90u <= g_ps2xRamBytes9711; v = ld32(v + 4u), ++n)
+        if ((ps2xRamOff9711(ld32(v + 0xCu))) == (ps2xRamOff9711(raster)))
             return true;
     return false;
 }
@@ -9600,12 +9957,12 @@ void ps2xCameraEnd4865(const uint8_t *rdram, uint32_t camera)
     static const bool off = [] { const char *e = std::getenv("PS2X_4865_OFF"); return e && *e == '1'; }();
     if (off || !snap4833On() || !rdram || camera == 0u)
         return;
-    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
-    const uint32_t c = camera & 0x1FFFFFFu;
-    if (c < 0x1000u || c + 0x64u > 0x2000000u)
+    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
+    const uint32_t c = ps2xRamOff9711(camera);
+    if (c < 0x1000u || c + 0x64u > g_ps2xRamBytes9711)
         return;
-    const uint32_t raster = ld32(c + 0x60u) & 0x1FFFFFFu;
-    if (raster < 0x1000u || raster + 0x24u > 0x2000000u)
+    const uint32_t raster = ps2xRamOff9711(ld32(c + 0x60u));
+    if (raster < 0x1000u || raster + 0x24u > g_ps2xRamBytes9711)
         return;
     if ((rdram[raster + 0x20u] & 7u) != 5u || (rdram[raster + 0x23u] & 0x60u) == 0u)
         return; // (not a camera texture: the screen's own camera)
@@ -9651,12 +10008,12 @@ static void cam4865LiveKeys5906(bool *out) // port 5906
 static void cam4865Forget(uint32_t raster)
 {
     std::lock_guard<std::mutex> lock(g_snap4833Mutex);
-    g_cam4865.erase(raster & 0x1FFFFFFu);
+    g_cam4865.erase(ps2xRamOff9711(raster));
 }
 static bool cam4865Call(Ps2xIm2DCall &c)
 {
     // port 6301: the 2D the game drew into this camera's raster (4896's picture), when no model was drawn into it
-    if (on6301() && pic4896(c.raster) && !ps2xLibrwRasterHasModels6301(c.raster & 0x1FFFFFFu))
+    if (on6301() && pic4896(c.raster) && !ps2xLibrwRasterHasModels6301(ps2xRamOff9711(c.raster)))
     {
         static std::atomic<int> s_logs6301{0};
         if (s_logs6301.fetch_add(1) < 40)
@@ -9666,7 +10023,7 @@ static bool cam4865Call(Ps2xIm2DCall &c)
     Cam4865 n;
     {
         std::lock_guard<std::mutex> lock(g_snap4833Mutex);
-        const auto it = g_cam4865.find(c.raster & 0x1FFFFFFu);
+        const auto it = g_cam4865.find(ps2xRamOff9711(c.raster));
         if (it == g_cam4865.end())
             return false;
         n = it->second;
@@ -9691,7 +10048,7 @@ static bool snap4833Call(Ps2xIm2DCall &c)
     uint32_t key = 0;
     {
         std::lock_guard<std::mutex> lock(g_snap4833Mutex);
-        const auto it = g_snap4833Key.find(c.raster & 0x1FFFFFFu);
+        const auto it = g_snap4833Key.find(ps2xRamOff9711(c.raster));
         if (it == g_snap4833Key.end())
             return false;
         key = it->second;
@@ -9732,20 +10089,20 @@ static bool nameBad4868(uint32_t raster)
     if (!on4868())
         return false;
     std::lock_guard<std::mutex> lock(g_sig4868Mutex);
-    const auto it = g_nameBad4868.find(raster & 0x1FFFFFFu);
+    const auto it = g_nameBad4868.find(ps2xRamOff9711(raster));
     return it != g_nameBad4868.end() && it->second != 0u;
 }
 static void sig4868Read(const uint8_t *rdram, uint32_t r, Sig4868 &s)
 {
-    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
+    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
     s.head[0] = ld32(r + 4u);
     s.head[1] = ld32(r + 0xCu);
     s.head[2] = ld32(r + 0x10u);
     s.head[3] = ld32(r + 0x14u);
     s.head[4] = ld32(r + 0x20u);
-    const uint32_t px = s.head[0] & 0x1FFFFFFu, stride = ld32(r + 0x18u), h = s.head[2];
+    const uint32_t px = ps2xRamOff9711(s.head[0]), stride = ld32(r + 0x18u), h = s.head[2];
     const uint64_t bytes = static_cast<uint64_t>(stride) * h;
-    s.haveWords = px >= 0x1000u && bytes >= 256u && bytes <= 0x400000u && px + bytes <= 0x2000000u;
+    s.haveWords = px >= 0x1000u && bytes >= 256u && bytes <= 0x400000u && px + bytes <= g_ps2xRamBytes9711;
     if (s.haveWords)
         for (uint32_t i = 0; i < 64u; ++i)
             s.words[i] = ld32(px + static_cast<uint32_t>((bytes * i / 64u) & ~3ull));
@@ -9754,8 +10111,8 @@ static void pixels4868(const uint8_t *rdram, uint32_t raster)
 {
     if (!on4868() || !rdram)
         return;
-    const uint32_t r = raster & 0x1FFFFFFu;
-    if (r < 0x1000u || r + 0x24u > 0x2000000u)
+    const uint32_t r = ps2xRamOff9711(raster);
+    if (r < 0x1000u || r + 0x24u > g_ps2xRamBytes9711)
         return;
     // the texture name: a picture of another size is an older raster's
     {
@@ -9883,7 +10240,7 @@ static void ps2xOwnTex4831(const uint8_t *rdram, Ps2xIm2DCall &c)
     Glyph4831 g;
     {
         std::lock_guard<std::mutex> lock(g_glyph4831Mutex);
-        const auto it = g_glyph4831.find(c.raster & 0x1FFFFFFu);
+        const auto it = g_glyph4831.find(ps2xRamOff9711(c.raster));
         if (it == g_glyph4831.end())
         {
             static const bool log4832 = [] { const char *e = std::getenv("PS2X_4832_OFF"); return !(e && *e == '1'); }();
@@ -9927,7 +10284,7 @@ static void ps2xOwnTex4831(const uint8_t *rdram, Ps2xIm2DCall &c)
         {
             const uint32_t tx = static_cast<uint32_t>(x0 + x), ty = static_cast<uint32_t>(y0 + y);
             const size_t at = static_cast<size_t>(ty) * g.stride + tx / 2u;
-            const uint8_t b = page4836 ? (at < page4836->size() ? (*page4836)[at] : 0u) : rdram[(g.pixels + at) & 0x1FFFFFFu];
+            const uint8_t b = page4836 ? (at < page4836->size() ? (*page4836)[at] : 0u) : rdram[ps2xRamOff9711(g.pixels + at)];
             const uint8_t i = (tx & 1u) ? static_cast<uint8_t>(b >> 4) : static_cast<uint8_t>(b & 15u);
             idx[static_cast<size_t>(y) * static_cast<size_t>(bw) + static_cast<size_t>(x)] = i;
             key = (key ^ i) * 0x100000001B3ull;
@@ -9976,7 +10333,7 @@ static void glyphDump4856(uint32_t raster, const std::string &path)
     Glyph4831 g;
     {
         std::lock_guard<std::mutex> lock(g_glyph4831Mutex);
-        const auto it = g_glyph4831.find(raster & 0x1FFFFFFu);
+        const auto it = g_glyph4831.find(ps2xRamOff9711(raster));
         if (it == g_glyph4831.end())
             return;
         g = it->second;
@@ -9987,12 +10344,12 @@ static void glyphDump4856(uint32_t raster, const std::string &path)
         return;
     // layout: "SH0GLYPH" | u32 raster, pixels, stride, w, h, font, pageCopyBytes, liveBytes | raster 0x40 | font 0x300 |
     // page copy | live page (h * stride from pixels)
-    const uint32_t r = raster & 0x1FFFFFFu, live = g.pixels + g.h * g.stride <= 0x2000000u ? g.h * g.stride : 0u;
+    const uint32_t r = ps2xRamOff9711(raster), live = g.pixels + g.h * g.stride <= g_ps2xRamBytes9711 ? g.h * g.stride : 0u;
     const uint32_t hdr[8] = {r, g.pixels, g.stride, g.w, g.h, g.font, page ? static_cast<uint32_t>(page->size()) : 0u, live};
     std::fwrite("SH0GLYPH", 1, 8, f);
     std::fwrite(hdr, 4, 8, f);
     std::fwrite(rdram + r, 1, 0x40, f);
-    std::fwrite(rdram + (g.font & 0x1FFFFFFu), 1, g.font + 0x300u <= 0x2000000u ? 0x300u : 0u, f);
+    std::fwrite(rdram + (ps2xRamOff9711(g.font)), 1, g.font + 0x300u <= g_ps2xRamBytes9711 ? 0x300u : 0u, f);
     if (page)
         std::fwrite(page->data(), 1, page->size(), f);
     if (live)
@@ -10025,7 +10382,7 @@ static void rasterForget4864(uint32_t raster)
     }
     {
         std::lock_guard<std::mutex> lock(g_glyph4831Mutex);
-        g_glyph4831.erase(raster & 0x1FFFFFFu);
+        g_glyph4831.erase(ps2xRamOff9711(raster));
     }
     {
         std::lock_guard<std::mutex> lock(g_bootImage4830Mutex);
@@ -10485,8 +10842,11 @@ void ps2xPause7629(const uint8_t *rdram)
     g_pausedAt7629.store(now, std::memory_order_relaxed);
 }
 // librwPreviewRender, each window picture (window thread): which game frame it drew
+std::atomic<uint64_t> g_ps2xShownFlip9314{0}; // port 9314: the newest game flip the window has shown (ps2x_gfx_ogl)
 void ps2xWindowPicture7629(uint64_t flip, bool game3D, size_t levels)
 {
+    if (flip > g_ps2xShownFlip9314.load(std::memory_order_relaxed)) // port 9314 (even with 7629's log off)
+        g_ps2xShownFlip9314.store(flip, std::memory_order_relaxed);
     if (!on7629() || flip == 0u)
         return;
     const int64_t now = ns7629();
@@ -10737,8 +11097,8 @@ namespace
     uint32_t rd7641(uint8_t *rdram, uint32_t a)
     {
         uint32_t v = 0u;
-        if (a != 0u && (a & PS2_RAM_MASK) + 4u <= PS2_RAM_SIZE)
-            std::memcpy(&v, rdram + (a & PS2_RAM_MASK), 4u);
+        if (a != 0u && (ps2xRamOff9711(a)) + 4u <= g_ps2xRamBytes9711)
+            std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4u);
         return v;
     }
     int64_t now7641()
@@ -10831,8 +11191,8 @@ void ps2xStick7647(uint8_t *rdram, uint32_t button, float &value)
     const uint32_t pad = t_feedPad7647;
     if (pad == 0u || (button != 0xCu && button != 0xDu))
         return;
-    const uint32_t at = (pad + (button == 0xDu ? 0x4Cu : 0x4Du)) & PS2_RAM_MASK;
-    if (at + 3u > PS2_RAM_SIZE)
+    const uint32_t at = ps2xRamOff9711(pad + (button == 0xDu ? 0x4Cu : 0x4Du));
+    if (at + 3u > g_ps2xRamBytes9711)
         return;
     const float left = stickValue7647(rdram[at]), right = stickValue7647(rdram[at + 2u]);
     const float best = std::fabs(left) >= std::fabs(right) ? left : right;
@@ -11095,16 +11455,16 @@ namespace
     uint32_t saveText7900Rd32(const uint8_t *rdram, uint32_t a)
     {
         uint32_t v = 0;
-        a &= PS2_RAM_MASK;
-        if (a + 4u <= PS2_RAM_SIZE)
+        a = ps2xRamOff9711(a);
+        if (a + 4u <= g_ps2xRamBytes9711)
             std::memcpy(&v, rdram + a, 4u);
         return v;
     }
     uint16_t saveText7900Rd16(const uint8_t *rdram, uint32_t a)
     {
         uint16_t v = 0;
-        a &= PS2_RAM_MASK;
-        if (a + 2u <= PS2_RAM_SIZE)
+        a = ps2xRamOff9711(a);
+        if (a + 2u <= g_ps2xRamBytes9711)
             std::memcpy(&v, rdram + a, 2u);
         return v;
     }
@@ -11126,13 +11486,13 @@ void ps2xSaveText7900(uint8_t *rdram)
         return;
     if (table == g_saveText7900Table &&
         (g_saveText7900CheckWords.empty() || // nothing of ours in it
-         (g_saveText7900Check + g_saveText7900CheckWords.size() * 2u <= PS2_RAM_SIZE &&
+         (g_saveText7900Check + g_saveText7900CheckWords.size() * 2u <= g_ps2xRamBytes9711 &&
           std::memcmp(rdram + g_saveText7900Check, g_saveText7900CheckWords.data(), g_saveText7900CheckWords.size() * 2u) == 0)))
         return; // done already (the fast way out of every lookup)
     const uint32_t lang = saveText7900Rd32(rdram, table + 0xCu);
-    const uint32_t pairs = saveText7900Rd32(rdram, table + 4u) & PS2_RAM_MASK;
+    const uint32_t pairs = ps2xRamOff9711(saveText7900Rd32(rdram, table + 4u));
     const uint32_t count = saveText7900Rd32(rdram, saveText7900Rd32(rdram, table) + 4u);
-    if (lang > 5u || count == 0u || count > 0x10000u || pairs + count * 8u > PS2_RAM_SIZE)
+    if (lang > 5u || count == 0u || count > 0x10000u || pairs + count * 8u > g_ps2xRamBytes9711)
         return;
     struct Line
     {
@@ -11159,14 +11519,14 @@ void ps2xSaveText7900(uint8_t *rdram)
                 continue;
             Line ln;
             ln.pair = pair;
-            ln.old = saveText7900Rd32(rdram, pair + 4u) & PS2_RAM_MASK;
+            ln.old = ps2xRamOff9711(saveText7900Rd32(rdram, pair + 4u));
             ln.words = saveText7900Encode(t);
             if (ln.old == 0u || (ln.old & 1u))
                 break;
             if (!rooms.count(ln.old))
             {
                 uint32_t e = ln.old;
-                while (e + 2u <= PS2_RAM_SIZE && saveText7900Rd16(rdram, e) != 0u && e - ln.old < 0x4000u)
+                while (e + 2u <= g_ps2xRamBytes9711 && saveText7900Rd16(rdram, e) != 0u && e - ln.old < 0x4000u)
                     e += 2u;
                 rooms[ln.old] = Room{ln.old, e + 2u, false, -1};
             }
@@ -11184,7 +11544,7 @@ void ps2xSaveText7900(uint8_t *rdram)
     for (uint32_t k = 0; k < count; ++k)
     {
         const uint32_t pair = pairs + k * 8u;
-        const uint32_t v = saveText7900Rd32(rdram, pair + 4u) & PS2_RAM_MASK;
+        const uint32_t v = ps2xRamOff9711(saveText7900Rd32(rdram, pair + 4u));
         bool ours = false;
         for (const Line &ln : lines)
             ours = ours || ln.pair == pair;
@@ -11923,7 +12283,7 @@ void ps2xChar7649(uint8_t *rdram, uint32_t pc, uint32_t a0, uint32_t a1, uint32_
     static int s_more[2] = {0, 0};
     static uint32_t s_enemies[16] = {}; // port 7650: the last 16 characters 0x127718 made (0x2D90 bytes each)
     static int s_nextEnemy = 0;
-    auto w32 = [&](uint32_t a) { return *reinterpret_cast<const uint32_t *>(rdram + (a & PS2_RAM_MASK & ~3u)); };
+    auto w32 = [&](uint32_t a) { return *reinterpret_cast<const uint32_t *>(rdram + (ps2xRamOff9711(a) & ~3u)); };
     if (kind == 0)
         s_enemies[s_nextEnemy++ & 15] = a0;
     static bool s_hit7651 = false;
@@ -11973,7 +12333,7 @@ void ps2xChar7649(uint8_t *rdram, uint32_t pc, uint32_t a0, uint32_t a1, uint32_
         size_t n = 0;
         for (; n + 1 < sizeof name; ++n)
         {
-            const char c = static_cast<char>(rdram[(0x68CED0u + n) & PS2_RAM_MASK]);
+            const char c = static_cast<char>(rdram[ps2xRamOff9711(0x68CED0u + n)]);
             if (c == 0 || c < 0x20 || c > 0x7E)
                 break;
             name[n] = c;
@@ -12009,8 +12369,8 @@ void ps2xSpawner7652(uint8_t *rdram, uint32_t obj, bool disengage)
     static int s_lines = 0;
     if (s_lines >= 200 || obj == 0u)
         return;
-    auto w32 = [&](uint32_t a) { return *reinterpret_cast<const uint32_t *>(rdram + (a & PS2_RAM_MASK & ~3u)); };
-    auto f32 = [&](uint32_t a) { float f; std::memcpy(&f, rdram + (a & PS2_RAM_MASK & ~3u), 4); return f; };
+    auto w32 = [&](uint32_t a) { return *reinterpret_cast<const uint32_t *>(rdram + (ps2xRamOff9711(a) & ~3u)); };
+    auto f32 = [&](uint32_t a) { float f; std::memcpy(&f, rdram + (ps2xRamOff9711(a) & ~3u), 4); return f; };
     struct Pos { float x, y, z; bool ok; };
     auto posOf = [&](uint32_t o) -> Pos { // GetPart40Vec40: *(o + 0x40) + 0x40
         if (o == 0u) return {0, 0, 0, false};
@@ -12288,8 +12648,8 @@ void ps2xPauseLast7654(uint8_t *rdram)
     }();
     if (!s_on)
         return;
-    auto w32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (a & PS2_RAM_MASK & ~3u), 4); return v; };
-    auto s32 = [&](uint32_t a, uint32_t v) { std::memcpy(rdram + (a & PS2_RAM_MASK & ~3u), &v, 4); };
+    auto w32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a) & ~3u), 4); return v; };
+    auto s32 = [&](uint32_t a, uint32_t v) { std::memcpy(rdram + (ps2xRamOff9711(a) & ~3u), &v, 4); };
     // port 8134 (12-11: grey-screen freeze after the burning-house cutscene, gone with play_7654_off.bat): the
     // static door wipe (4879, handler 0x33E850) flips from its own vblank handler, so its lists don't follow the
     // one-pause-per-frame shape 7654 was made for; moving entries there lost a GS transfer's end ("[rw-dma] ... hasn't
@@ -12526,7 +12886,7 @@ void ps2xEvent7638(const char *kind, uint8_t *rdram, int32_t mode, uint64_t tick
                 std::memcpy(&be, r + 0x6B412Cu, 4), std::memcpy(&et, r + 0x6B4160u, 4);
                 e.mode = (st ? 1 : 0) | (ch ? 2 : 0) | (be ? 4 : 0) | (et ? 8 : 0);
             }
-            auto w32 = [&](uint32_t a) { uint32_t v = 0; if ((a & PS2_RAM_MASK) + 4u <= PS2_RAM_SIZE) std::memcpy(&v, r + (a & PS2_RAM_MASK), 4); return v; };
+            auto w32 = [&](uint32_t a) { uint32_t v = 0; if ((ps2xRamOff9711(a)) + 4u <= g_ps2xRamBytes9711) std::memcpy(&v, r + (ps2xRamOff9711(a)), 4); return v; };
             uint32_t at = e.given;
             for (int n = 0; n < 4096 && at != e.reached && at != 0u; ++n)
             {
@@ -12544,8 +12904,8 @@ void ps2xEvent7638(const char *kind, uint8_t *rdram, int32_t mode, uint64_t tick
         }
         uint32_t gp = 0u;
         std::memcpy(&gp, r + 0x6B3F14u, 4);
-        if (gp >= 0x7BFCu && ((gp - 0x7BFCu) & PS2_RAM_MASK) < PS2_RAM_SIZE)
-            e.vblLimit = r[(gp - 0x7BFCu) & PS2_RAM_MASK];
+        if (gp >= 0x7BFCu && (ps2xRamOff9711(gp - 0x7BFCu)) < g_ps2xRamBytes9711)
+            e.vblLimit = r[ps2xRamOff9711(gp - 0x7BFCu)];
     }
     std::lock_guard<std::mutex> lock(g_m7638);
     if (g_cur7638.size() < 512u) // port 7641: 256 -> 512 (5 s load frames)
@@ -12967,7 +13327,7 @@ bool ps2xPcSettingsOnCall(uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, 
     if (targetPc == 0x1F3040u && sourcePc == 0x1AFF04u) // a UI screen file is looked up by name (a0)
     {
         const uint32_t name = getRegU32(ctx, 4);
-        if (name == 0u || rdram[name & PS2_RAM_MASK] != 0)
+        if (name == 0u || rdram[ps2xRamOff9711(name)] != 0)
             return false;
         ++g_pcEmptyLoads;
         if (g_pcEmptyLoads == 2 && ps2xCtlOn7940()) // port 7942: the second empty entry: the CONTROLS page's screen
@@ -13347,6 +13707,11 @@ bool ps2xPcSettingsOnCall(uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, 
             g_pcFramePacing = cycle(std::clamp(g_pcFramePacing.load(), 0, 1), 2); // port 8100: PS2, PSP
             ps2xSetFramePacing8100(g_pcFramePacing.load(), "PC SETTINGS"); // port 8100
         } // port 8100
+        else if (opt == kOptFogRes8905) // port 8905 (at once: the next big effect drawn)
+        { // port 8905
+            g_pcFogRes8905 = cycle(std::clamp(g_pcFogRes8905.load(), 0, 1), 2); // port 8905: FULL, HALF
+            ps2xSetFogRes8905(g_pcFogRes8905.load(), 0); // port 8905
+        } // port 8905
         else if (opt == kOptShadowDist) // port 2135 (at once)
         {
             g_pcShadowDist = cycle(g_pcShadowDist.load(), 4);
@@ -13537,7 +13902,9 @@ bool ps2xPcSettingsOnCall(uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, 
                          restart7930 ? "at the next start: Japanese and the other languages use different fonts, port 7930"
                          : g_pcLanguage.load() >= 0 && g_ps2xLangNow.load() >= 0 ? "the text at once, port 3022" : "at the next start");
             if (g_pcLanguage.load() == kPcJapanese7930)
-                std::fprintf(stderr, "[lang] port 7930: JAPANESE chosen in PC SETTINGS (used from the next start)\n");
+                std::fprintf(stderr, "[lang] port 7930: JAPANESE chosen in PC SETTINGS (%s)\n",
+                             restart7930 || g_ps2xLangNow.load() < 0 ? "used from the next start"
+                                                                     : "switched now, with FontJAP: port 10000");
         }
         else if (opt == kOptLevelHint) // sho patch 0171: only a note
         {
@@ -13600,17 +13967,19 @@ static const MenuPart *ps2xMenuSlotDraw(uint8_t *rdram, uint32_t verts, uint32_t
     float x[4], y[4], u[4], v[4];
     for (uint32_t i = 0; i < 4; ++i)
     {
-        const uint32_t a = (verts + i * 0x40u) & PS2_RAM_MASK;
+        const uint32_t a = ps2xRamOff9711(verts + i * 0x40u);
         std::memcpy(&x[i], rdram + a, 4u);
         std::memcpy(&y[i], rdram + a + 4u, 4u);
         std::memcpy(&u[i], rdram + a + 0x10u, 4u);
         std::memcpy(&v[i], rdram + a + 0x14u, 4u);
     }
-    if (static_cast<size_t>(slot) >= want.parts.size()) // not a letter in this language: folded to a point
+    // port 10000: the game runs in Japanese: no letters (the real buttons say the words as text, in FontJAP)
+    const bool japanese10000 = ps2xLangLive10000() && g_ps2xLangNow.load() == kPcJapanese7930;
+    if (japanese10000 || static_cast<size_t>(slot) >= want.parts.size()) // not a letter in this language: folded to a point
     {
         for (uint32_t i = 1; i < 4; ++i)
         {
-            const uint32_t a = (verts + i * 0x40u) & PS2_RAM_MASK;
+            const uint32_t a = ps2xRamOff9711(verts + i * 0x40u);
             std::memcpy(rdram + a, &x[0], 4u);
             std::memcpy(rdram + a + 4u, &y[0], 4u);
         }
@@ -13664,7 +14033,7 @@ static const MenuPart *ps2xMenuSlotDraw(uint8_t *rdram, uint32_t verts, uint32_t
     {
         const bool left = x[i] < cx, top = y[i] < cy;
         const float X = left ? nx0 : nx1, Y = top ? ny0 : ny1, U = (left ? nu0 : nu1) * k.ku, V = (top ? nv0 : nv1) * k.kv;
-        const uint32_t a = (verts + i * 0x40u) & PS2_RAM_MASK;
+        const uint32_t a = ps2xRamOff9711(verts + i * 0x40u);
         std::memcpy(rdram + a, &X, 4u);
         std::memcpy(rdram + a + 4u, &Y, 4u);
         std::memcpy(rdram + a + 0x10u, &U, 4u);
@@ -13702,7 +14071,9 @@ static int ps2xMenuXmlLang(uint8_t *rdram)
 {
     const int now = ps2xMenuLang(rdram);
     const int pic = g_ps2xPicLang.load();
-    const int lang = pic >= 0 && pic < kPcNumLanguages ? pic : now;
+    int lang = pic >= 0 && pic < kPcNumLanguages ? pic : now;
+    if (ps2xLangLive10000() && lang == kPcJapanese7930) // port 10000: Japanese has no letters: laid out as English's,
+        lang = 0;                                         // shown once the game switches out of Japanese
     g_ps2xMenuXmlLang = lang;
     if (lang != now)
         std::fprintf(stderr, "[menu] port 3066: the letters laid out in %s (the word pictures the game loaded), drawn in %s in "
@@ -13716,10 +14087,10 @@ void ps2xMenuOnXmlParse(uint8_t *rdram, R5900Context *ctx)
     ps2xButtonIconsLate(rdram); // sho patch 0165
     if (!ps2xMenuEditEnabled() || !rdram)
         return;
-    const uint32_t addr = getRegU32(ctx, 5) & PS2_RAM_MASK;
+    const uint32_t addr = ps2xRamOff9711(getRegU32(ctx, 5));
     const char *text = reinterpret_cast<const char *>(rdram + addr);
     size_t len = 0;
-    const size_t maxLen = std::min<size_t>(PS2_RAM_SIZE - addr, 0x40000u);
+    const size_t maxLen = std::min<size_t>(g_ps2xRamBytes9711 - addr, 0x40000u);
     while (len < maxLen && text[len] != 0)
         ++len;
     const std::string xml(text, len);
@@ -13873,7 +14244,7 @@ static void ps2xLanguageMove(uint8_t *rdram, uint32_t oldT, uint32_t newT, int l
     {
         at = rd32(rdram, t + 4u);
         count = rd32(rdram, rd32(rdram, t) + 4u);
-        if (count > 0x40000u || (at & PS2_RAM_MASK) + count * 8u > PS2_RAM_SIZE)
+        if (count > 0x40000u || (ps2xRamOff9711(at)) + count * 8u > g_ps2xRamBytes9711)
             count = 0u;
     };
     uint32_t newAt = 0u, newCount = 0u, oldAt = 0u, oldCount = 0u;
@@ -13901,13 +14272,20 @@ static void ps2xLanguageMove(uint8_t *rdram, uint32_t oldT, uint32_t newT, int l
     {
         uint32_t at = 0u, count = 0u;
         pairsOf(t.second, at, count);
-        skip.push_back({at & PS2_RAM_MASK, (at & PS2_RAM_MASK) + count * 8u});
-        skip.push_back({t.second & PS2_RAM_MASK, (t.second & PS2_RAM_MASK) + 0x10u});
+        skip.push_back({ps2xRamOff9711(at), (ps2xRamOff9711(at)) + count * 8u});
+        skip.push_back({ps2xRamOff9711(t.second), (ps2xRamOff9711(t.second)) + 0x10u});
     }
     uint32_t moved = 0u;
+    static unsigned char s_written9713[PS2X_WINDOW_SIZE_9711 / 4096u]; // port 9713: pages never written skipped
+    const bool known9713 = !move.empty() && ps2xRamWritten9704(rdram, s_written9713);
     if (!move.empty())
-        for (uint32_t a = 0u; a + 4u <= PS2_RAM_SIZE; a += 4u)
+        for (uint32_t a = 0u; a + 4u <= g_ps2xRamBytes9711; a += 4u) // 9713: the heap in the window too
         {
+            if (known9713 && !s_written9713[a >> 12])
+            {
+                a = ((a >> 12) + 1u) * 4096u - 4u;
+                continue;
+            }
             uint32_t v;
             std::memcpy(&v, rdram + a, 4);
             if (v < lo || v > hi)
@@ -13933,6 +14311,168 @@ static void ps2xLanguageMove(uint8_t *rdram, uint32_t oldT, uint32_t newT, int l
 }
 
 
+// port 10000 (12-18: "can you make Japanese not have to restart to switch to it?"): to and from Japanese
+// while the game runs. Japanese draws with FontJAP, the other five languages with FontEUR, and the game loads the
+// one its language needs once, at InitGame 0x1D78B0 (LoadFile_2052A8 of the language entry's +8, kept: +0x24 = 1).
+// Now, when LANGUAGE crosses between them: first the game thread loads the other font's file, in place of one
+// button draw as 3023 does for the text (the call to func_001B5830 turned into LoadFile_2052A8(name, 0, 0)); the
+// wrapper around LoadFile empties the game's font list for that one load, so the file's KFONT makes a new font
+// (CreateFirstIfEmpty_702D34 only makes one while the list is empty), then puts the list back and keeps the new
+// font (ps2x_lang_10000.c). Then the text is switched as before (3022 / 3023), and as it lands the game's font is
+// switched too: the font list's item and every word in EE RAM that held the old font (text windows, the text
+// helper, menus) point at the other one, its button glyph slots set as the game's Japanese buttons word
+// (0x33EAEC, 7931) has them, and the PC SETTINGS letters (ps2x_game_font) read again. Both fonts are kept for the
+// run (each loaded at most once, never freed). The main menu's OPTIONS / EXIT GAME: letters in five languages, the
+// words as text in Japanese (both are in the XML now). PS2X_10000_OFF=1: port 7930 as before (RESTART).
+namespace
+{
+    struct LangFontLoad10000
+    {
+        bool active = false; // LoadFile_2052A8 of `name` is the font load (the wrapper below)
+        int family = 0;      // 0 FontEUR, 1 FontJAP
+        uint32_t name = 0u;  // the language entry's font name (guest string)
+    };
+    LangFontLoad10000 g_langFontLoad10000;
+    uint32_t g_langFontCall10000 = 0u;          // the button draw to turn into LoadFile_2052A8(this, 0, 0)
+    uint32_t g_langFonts10000[2] = {0u, 0u};    // FontEUR's / FontJAP's font object, once known
+    int g_langFamily10000 = -1;                 // the font the game draws with now (0 / 1; -1 = not looked at yet)
+    PS2Runtime::GameFunction g_loadFile10000 = nullptr;
+
+    std::string ps2xGuestText10000(uint8_t *rdram, uint32_t addr)
+    {
+        std::string s;
+        for (uint32_t i = 0; addr != 0u && i < 32u; ++i)
+        {
+            const uint32_t a = ps2xRamOff9711(addr + i);
+            if (a >= g_ps2xRamBytes9711 || rdram[a] == 0u)
+                break;
+            s += static_cast<char>(rdram[a]);
+        }
+        return s;
+    }
+}
+
+// LoadFile_2052A8, wrapped: the font load above runs with the game's font list empty (then put back as it was)
+static void ps2xLoadFileHook10000(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+{
+    LangFontLoad10000 &l = g_langFontLoad10000;
+    if (!l.active || getRegU32(ctx, 4) != l.name)
+    {
+        g_loadFile10000(rdram, ctx, rt);
+        return;
+    }
+    l.active = false;
+    Ps2xFontList10000 saved{};
+    ps2xFontListEmpty10000(rdram, &saved);
+    struct PutBack // (also if the load is left by an exception: the game's own font list back)
+    {
+        uint8_t *ram;
+        Ps2xFontList10000 *saved;
+        uint32_t font = 0u;
+        bool done = false;
+        ~PutBack()
+        {
+            if (!done)
+                ps2xFontListRestore10000(ram, saved);
+        }
+    } putBack{rdram, &saved};
+    g_loadFile10000(rdram, ctx, rt);
+    const uint32_t result = getRegU32(ctx, 2);
+    putBack.font = ps2xFontListRestore10000(rdram, &saved);
+    putBack.done = true;
+    if (result != 0u)
+        wr32(rdram, result + 0x24u, 1u); // kept loaded, as InitGame keeps its font
+    const std::string name = ps2xGuestText10000(rdram, l.name);
+    if (putBack.font == 0u)
+    {
+        g_langFontFailed10000 = true;
+        std::fprintf(stderr, "[lang] port 10000: %s didn't load (no font made, file result 0x%X): to or from Japanese at the next "
+                             "start (port 7930)\n", name.c_str(), result);
+        return;
+    }
+    g_langFonts10000[l.family] = putBack.font;
+    std::fprintf(stderr, "[lang] port 10000: %s loaded (font 0x%X, file 0x%X kept); the game's font list as it was\n", name.c_str(),
+                 putBack.font, result);
+}
+
+static void ps2xLangFontInstall10000(PS2Runtime &runtime)
+{
+    if (!ps2xLangLive10000() || !ps2xJapanese7930())
+    {
+        std::fprintf(stderr, "[lang] port 10000: off (%s): to or from Japanese at the next start\n",
+                     ps2xLangLive10000() ? "PS2X_7930_OFF=1" : "PS2X_10000_OFF=1");
+        return;
+    }
+    g_loadFile10000 = runtime.lookupFunction(0x2052A8u);
+    const bool ok = g_loadFile10000 && runtime.replaceFunction(0x2052A8u, &ps2xLoadFileHook10000);
+    if (!ok)
+    {
+        g_loadFile10000 = nullptr;
+        g_langFontFailed10000 = true;
+    }
+    std::fprintf(stderr, "[lang] port 10000: LANGUAGE to and from Japanese while the game runs%s\n",
+                 ok ? "" : ": NOT on, LoadFile_2052A8 0x2052A8 not found (at the next start, port 7930)");
+}
+
+// port 10000: true = the language's font isn't the one the game draws with and isn't loaded yet (`oldLang` = the
+// language the game's text is in now, so its font)
+static bool ps2xLangFontNeeded10000(uint8_t *rdram, int lang, uint32_t oldLang)
+{
+    if (!ps2xLangLive10000() || !g_loadFile10000 || g_langFontFailed10000.load())
+        return false;
+    const uint32_t cur = ps2xFontCurrent10000(rdram);
+    if (cur == 0u)
+        return false;
+    if (g_langFamily10000 < 0)
+    {
+        g_langFamily10000 = ps2xLangFontFamily10000(static_cast<int>(oldLang));
+        g_langFonts10000[g_langFamily10000] = cur;
+    }
+    const int want = ps2xLangFontFamily10000(lang);
+    return want != g_langFamily10000 && g_langFonts10000[want] == 0u;
+}
+
+// port 10000: sets up the font load; false = it can't be (then at the next start)
+static bool ps2xLangFontLoadStart10000(uint8_t *rdram, int lang)
+{
+    const uint32_t name = rd32(rdram, 0x33EA30u + static_cast<uint32_t>(lang) * 0x14u + 8u); // the entry's font, as InitGame
+    if (name == 0u)
+    {
+        g_langFontFailed10000 = true;
+        std::fprintf(stderr, "[lang] port 10000: %s has no font name in the game's table: at the next start\n", kPcLanguages[lang].name);
+        return false;
+    }
+    g_langFontLoad10000.active = true;
+    g_langFontLoad10000.family = ps2xLangFontFamily10000(lang);
+    g_langFontLoad10000.name = name;
+    g_langFontCall10000 = name;
+    std::fprintf(stderr, "[lang] port 10000: the game thread loads %s for %s (LoadFile_2052A8, in place of one button draw)\n",
+                 ps2xGuestText10000(rdram, name).c_str(), kPcLanguages[lang].name);
+    return true;
+}
+
+// port 10000: the text is in `lang` now: the game's font follows it (when it is the other font)
+static void ps2xLangFontUse10000(uint8_t *rdram, int lang)
+{
+    if (!ps2xLangLive10000() || g_langFamily10000 < 0)
+        return;
+    const int want = ps2xLangFontFamily10000(lang);
+    const uint32_t font = g_langFonts10000[want];
+    if (want == g_langFamily10000 || font == 0u)
+        return;
+    const uint32_t old = ps2xFontCurrent10000(rdram);
+    const uint32_t moved = ps2xFontSwitch10000(rdram, old, font);
+    const bool swapped = rd32(rdram, 0x33EAECu) != 0u; // the game's Japanese buttons word (7931 sets it)
+    ps2xFontButtonSlots10000(rdram, font, swapped ? 1 : 0);
+    g_langFamily10000 = want;
+    ps2xfont::Forget10000(rdram, g_ps2xRamBytes9711, font); // PC SETTINGS' letters from this font now
+    ps2xPcWriteText(rdram, kPcNumTexts);                    // the main menu's text words (only written in Japanese)
+    ps2xPcWriteText(rdram, kPcNumTexts + 1);
+    std::fprintf(stderr, "[lang] port 10000: the game draws with %s now (font 0x%X, was 0x%X; %u words pointed at it; button "
+                         "glyphs %s)\n",
+                 want == 1 ? "FontJAP" : "FontEUR", font, old, moved, swapped ? "circle / cross swapped" : "as they are");
+}
+
 // port 3022 / 3023: true = the game thread is to run func_001F31D0 now (the language is set; see above)
 static bool ps2xLanguageSwitchNow(uint8_t *rdram)
 {
@@ -13953,6 +14493,7 @@ static bool ps2xLanguageSwitchNow(uint8_t *rdram)
             wr32(rdram, 0x338AB8u, l.helper); // the one the game already uses (its words are moved too)
         g_pcLangTables[l.lang] = newT;
         ps2xLanguageMove(rdram, l.oldT, newT, l.lang, l.oldLang);
+        ps2xLangFontUse10000(rdram, l.lang); // port 10000
         return false;
     }
     const int lang = g_pcLangPending.exchange(-1);
@@ -13972,6 +14513,14 @@ static bool ps2xLanguageSwitchNow(uint8_t *rdram)
         ps2xHdPicsSetMenuLanguage(g_ps2xLangNow.load()); // port 3066
         return false;
     }
+    // port 10000: to or from Japanese the other font is loaded first (in place of this button draw), the text after
+    if (ps2xLangFontNeeded10000(rdram, lang, oldLang))
+    {
+        if (!ps2xLangFontLoadStart10000(rdram, lang))
+            return false;
+        g_pcLangPending = lang; // (the text at the next button drawn, once the font is in)
+        return true;
+    }
     g_pcLangTables[static_cast<int>(oldLang)] = oldT;
     wr32(rdram, 0x33EAC4u, static_cast<uint32_t>(lang));
     const auto kept = g_pcLangTables.find(lang);
@@ -13980,6 +14529,7 @@ static bool ps2xLanguageSwitchNow(uint8_t *rdram)
         wr32(rdram, 0x33EABCu, kept->second);
         wr32(rdram, 0x5C02ACu, rd32(rdram, 0x33EA30u + static_cast<uint32_t>(lang) * 0x14u + 0xCu)); // as func_00216F18
         ps2xLanguageMove(rdram, oldT, kept->second, lang, oldLang);
+        ps2xLangFontUse10000(rdram, lang); // port 10000
         return false;
     }
     g_pcLangLoad.lang = lang;
@@ -14022,7 +14572,7 @@ bool ps2xMenuOnCall(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint
             if (drawn7942 == kCtlFocus7942)
             {
                 g_pcScreenSeenNs = ps2xPcSteadyNs();
-                ps2xfont::LoadFromRam(rdram, PS2_RAM_SIZE);
+                ps2xfont::LoadFromRam(rdram, g_ps2xRamBytes9711); // 9713
                 return false;
             }
             if (rd32(rdram, el + 0x4Cu) == kFocus)
@@ -14033,7 +14583,7 @@ bool ps2xMenuOnCall(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint
                     g_pcEditing = false; // port 2706: the screen opens with nothing being changed
                 }
                 g_pcScreenSeenNs = ps2xPcSteadyNs();
-                ps2xfont::LoadFromRam(rdram, PS2_RAM_SIZE);
+                ps2xfont::LoadFromRam(rdram, g_ps2xRamBytes9711); // 9713
                 return false;
             }
         }
@@ -14072,6 +14622,32 @@ bool ps2xMenuOnCall(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint
         if (it->second.part < 0)
         {
             g_ps2xMenuReal[it->second.word] = el;
+            // port 10003 (12-18: the Japanese OPTIONS / EXIT GAME text "doesn't match the colors of the rest of
+            // the main menu"): a button without a picture draws its text in its own colour (+0x260, white) when not
+            // chosen; the word pictures take the menu's colour (the block's +0x13C) then, and +0x250 when chosen.
+            // While the words are text (Japanese), the real button's text gets that same colour, as its letters do in
+            // the other languages (below). PS2X_10003_OFF=1: white as 10002.
+            static const bool k10003 = [] { const char *e = std::getenv("PS2X_10003_OFF"); return !(e && *e && std::atoi(e) != 0); }();
+            static bool s_set10003[2] = {false, false};
+            const int w10003 = it->second.word % 2;
+            if (k10003 && ps2xLangLive10000() && g_ps2xLangNow.load() == kPcJapanese7930)
+            {
+                uint32_t colour = rd32(rdram, el + 0x250u);
+                if (rd32(rdram, el + 0x10u) == 0u)
+                {
+                    const uint32_t screenEl = rd32(rdram, el + 0x44u);
+                    if (screenEl != 0u)
+                        colour = rd32(rdram, screenEl + 0x13Cu);
+                }
+                wr32(rdram, el + 0x2B4u, 1u);
+                wr32(rdram, el + 0x2BCu, colour);
+                s_set10003[w10003] = true;
+            }
+            else if (s_set10003[w10003])
+            {
+                wr32(rdram, el + 0x2B4u, 0u);
+                s_set10003[w10003] = false;
+            }
             return false;
         }
         const uint32_t real = g_ps2xMenuReal[it->second.word % 2]; // port 3063: words 2.. are other languages' copies
@@ -14110,8 +14686,8 @@ bool ps2xMenuOnCall(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint
         float cx = 0, cy = 0;
         for (int i = 0; i < 4; ++i)
         {
-            std::memcpy(&xy[i][0], rdram + ((verts + i * 0x40u) & PS2_RAM_MASK), 4u);
-            std::memcpy(&xy[i][1], rdram + ((verts + i * 0x40u + 4u) & PS2_RAM_MASK), 4u);
+            std::memcpy(&xy[i][0], rdram + (ps2xRamOff9711(verts + i * 0x40u)), 4u);
+            std::memcpy(&xy[i][1], rdram + (ps2xRamOff9711(verts + i * 0x40u + 4u)), 4u);
             cx += xy[i][0] * 0.25f;
             cy += xy[i][1] * 0.25f;
         }
@@ -14123,8 +14699,8 @@ bool ps2xMenuOnCall(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint
         {
             const float dx = xy[i][0] - cx, dy = xy[i][1] - cy;
             const float nx = cx + dx * c - dy * s, ny = cy + dx * s + dy * c;
-            std::memcpy(rdram + ((verts + i * 0x40u) & PS2_RAM_MASK), &nx, 4u);
-            std::memcpy(rdram + ((verts + i * 0x40u + 4u) & PS2_RAM_MASK), &ny, 4u);
+            std::memcpy(rdram + (ps2xRamOff9711(verts + i * 0x40u)), &nx, 4u);
+            std::memcpy(rdram + (ps2xRamOff9711(verts + i * 0x40u + 4u)), &ny, 4u);
         }
         return false;
     }
@@ -14329,10 +14905,12 @@ bool PS2Runtime::syncCoreSubsystems()
         if (uint8_t *ram = m_memory.getRDRAM())
         {
             int packedSize = 0;
-            unsigned char *packed = app::CompressData(ram, static_cast<int>(PS2_RAM_SIZE), &packedSize);
+            // port 9714: all of the window's part in use (32 MB + the game heap 9713 moved to guest 0x02000000 up);
+            // the record says its size, so a reader indexes it by guest address as before
+            const uint32_t rawSize = g_ps2xRamBytes9711;
+            unsigned char *packed = app::CompressData(ram, static_cast<int>(rawSize), &packedSize);
             if (packed && packedSize > 0)
             {
-                const uint32_t rawSize = PS2_RAM_SIZE;
                 ps2xCaptureRecord(20, &rawSize, sizeof(rawSize), packed, static_cast<uint32_t>(packedSize));
             }
             if (packed)
@@ -14353,6 +14931,7 @@ bool PS2Runtime::syncCoreSubsystems()
 
 bool ps2xLibrwOpenOnWindow(void *window); // sho-decomp-clean port 2100 (ps2x_librw_bridge.cpp)
 void ps2xLibrwOff6622(); // port 6622 (ps2x_librw_bridge.cpp)
+#include "native/ps2x_render.h" // port 8503: pxrOff8503()
 void ps2xBeforeWindow5549(); // port 5549 (Kernel/ps2x_before_window_5549.cpp)
 
 namespace
@@ -14376,6 +14955,15 @@ namespace
         const std::string on = ps2xIniGet(ps2xPcIniPath(), "vulkan_native");
         if (!on.empty() && on[0] == '1')
             ps2xSetEnv8501("PS2X_8501_NATIVE", "1");
+        else if (!on.empty() && on[0] == '0') // port 8503: native is the default now; vulkan_native=0: the older way
+            ps2xSetEnv8501("PS2X_8501_NATIVE", "0");
+        // port 10518 (12-19: "if it is in the source code it should be off and have a toggle like vulkanpicturetest=1
+        // for on"): 10501's window pictures are off by default; sho_pc.ini vulkanpicturetest=1 turns them on
+        {
+            const std::string pic = ps2xIniGet(ps2xPcIniPath(), "vulkanpicturetest");
+            if (!pic.empty() && pic[0] == '1')
+                ps2xSetEnv8501("PS2X_10518_ON", "1");
+        }
         std::string g;
         for (char c : gpu)
             if (!std::isspace(static_cast<unsigned char>(c)))
@@ -14452,12 +15040,11 @@ namespace
         }
 #endif
 #if defined(PS2X_HAS_GLFW)
-        using GetString = const unsigned char *(*)(unsigned int);
-        if (const auto get = reinterpret_cast<GetString>(ps2x::glw::proc("glGetString")))
+        if (pxuCan(PXU_STRINGS)) // (port 10500)
         {
-            const unsigned char *vendor = get(0x1F00u), *renderer = get(0x1F01u), *version = get(0x1F02u); // GL_VENDOR / GL_RENDERER / GL_VERSION
-            std::fprintf(stderr, "[gpu] port 6600: OPENGL is drawing on: %s (%s, %s)\n", renderer ? reinterpret_cast<const char *>(renderer) : "?",
-                         vendor ? reinterpret_cast<const char *>(vendor) : "?", version ? reinterpret_cast<const char *>(version) : "?");
+            const char *vendor = pxuString(0x1F00u), *renderer = pxuString(0x1F01u), *version = pxuString(0x1F02u); // GL_VENDOR / GL_RENDERER / GL_VERSION
+            std::fprintf(stderr, "[gpu] port 6600: OPENGL is drawing on: %s (%s, %s)\n", renderer ? renderer : "?",
+                         vendor ? vendor : "?", version ? version : "?");
         }
 #endif
     }
@@ -14506,7 +15093,7 @@ bool PS2Runtime::initialize(const char *title)
             const char *off6651 = std::getenv("PS2X_6651_OFF");
             const bool d3d9NoLibrw = std::strcmp(app::graphicsDriver(), "direct3d9") == 0 && (off6651 && off6651[0] == '1') &&
                                      !(librw6650 && librw6650[0] == '1');
-            if (ps2x::gfxvk::on()) // port 8501: native VULKAN: librw's 3D isn't on it yet (8503), the GS draws the picture
+            if (ps2x::gfxvk::on() && pxrOff8503()) // port 8501: native VULKAN without librw (port 8503: only with PS2X_8503_OFF=1)
             {
                 std::fprintf(stderr, "[gpu] port 8501: native VULKAN: librw off for now, the GS draws the picture on the CPU\n");
                 ps2xLibrwOff6622();
@@ -15049,17 +15636,17 @@ bool allRooms6700()
 uint32_t ld32_6700(const uint8_t *rdram, uint32_t a)
 {
     uint32_t v = 0;
-    std::memcpy(&v, rdram + (a & PS2_RAM_MASK & ~3u), 4);
+    std::memcpy(&v, rdram + (ps2xRamOff9711(a) & ~3u), 4);
     return v;
 }
 float ldf_6700(const uint8_t *rdram, uint32_t a)
 {
     float f = 0.0f;
-    std::memcpy(&f, rdram + (a & PS2_RAM_MASK & ~3u), 4);
+    std::memcpy(&f, rdram + (ps2xRamOff9711(a) & ~3u), 4);
     return std::isfinite(f) ? f : 0.0f;
 }
-void stf_6700(uint8_t *rdram, uint32_t a, float f) { std::memcpy(rdram + (a & PS2_RAM_MASK & ~3u), &f, 4); }
-bool okAddr6700(uint32_t a) { return a != 0u && (a & PS2_RAM_MASK) + 0x110u <= PS2_RAM_SIZE; }
+void stf_6700(uint8_t *rdram, uint32_t a, float f) { std::memcpy(rdram + (ps2xRamOff9711(a) & ~3u), &f, 4); }
+bool okAddr6700(uint32_t a) { return a != 0u && (ps2xRamOff9711(a)) + 0x110u <= g_ps2xRamBytes9711; }
 // the diagonal of the room's level box, or 0 when it can't be read
 float levelDiag6700(const uint8_t *rdram, uint32_t zone)
 {
@@ -15166,6 +15753,50 @@ void ps2xRenderDistanceInstall6700(PS2Runtime &runtime)
     std::fprintf(stderr, ok ? "[pc] port 6700: RENDER DISTANCE (outdoor rooms; PS2X_6700_OFF=1 off, PS2X_6700_ALL_ROOMS=1 every room)\n"
                             : "[pc] port 6700: could not hook ClampCameraRange_176D70 / RenderAll_179C80\n");
 }
+// port 10300: the intro road's fog sheets made like the town's (12-18; the reasons and numbers are in
+// native/ps2x_introfog_10300.h, plain C). RenderSceneWithReflection_1792E8 (a0 = the room) says which room is drawn;
+// DrawAll_160468 (a1..a3 = the sheets' colour, the room's fog colour bytes +0xF8..+0xFA) gets the intro's colour and,
+// once, the town's numbers (the old point array handed back to the game first). PS2X_10300_OFF=1: as the disc.
+namespace
+{
+PS2Runtime::GameFunction g_prevScene10300 = nullptr, g_prevFogDraw10300 = nullptr;
+void sceneHook10300(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    ps2xIntroFog10300Room(rdram, getRegU32(ctx, 4));
+    g_prevScene10300(rdram, ctx, runtime);
+}
+void fogDrawHook10300(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    uint32_t r = getRegU32(ctx, 5), g = getRegU32(ctx, 6), b = getRegU32(ctx, 7);
+    const uint32_t handBack = ps2xIntroFog10300Draw(rdram, &r, &g, &b);
+    if (handBack != 0u)
+    {
+        bool ok = false; // OperatorDeleteArray, as ReadRecords_15F2E0 frees the array of an older count
+        ps2xLsCall(runtime, rdram, ctx, 0x202350u, getRegU32(ctx, 31), {handBack}, ok);
+        if (!ok)
+        {
+            static int s_fail = 0;
+            if (s_fail++ < 3)
+                std::fprintf(stderr, "[fog] port 10300: OperatorDeleteArray didn't come back at once (0x%X left)\n", handBack);
+        }
+    }
+    ctx->r[5] = _mm_set_epi64x(0, static_cast<int64_t>(r));
+    ctx->r[6] = _mm_set_epi64x(0, static_cast<int64_t>(g));
+    ctx->r[7] = _mm_set_epi64x(0, static_cast<int64_t>(b));
+    g_prevFogDraw10300(rdram, ctx, runtime);
+}
+} // namespace
+void ps2xIntroFogInstall10300(PS2Runtime &runtime)
+{
+    if (!ps2xIntroFog10300On())
+        return;
+    g_prevScene10300 = runtime.lookupFunction(0x1792E8u);
+    g_prevFogDraw10300 = runtime.lookupFunction(0x160468u);
+    const bool ok = g_prevScene10300 && g_prevFogDraw10300 && runtime.replaceFunction(0x1792E8u, &sceneHook10300) &&
+                    runtime.replaceFunction(0x160468u, &fogDrawHook10300);
+    std::fprintf(stderr, ok ? "[fog] port 10300: hooked RenderSceneWithReflection_1792E8 + DrawAll_160468\n"
+                            : "[fog] port 10300: could not hook RenderSceneWithReflection_1792E8 / DrawAll_160468: off\n");
+}
 // port 5104 (PS2 BUG FIXES): the main menu's cursor sounds after quitting to the menu. OpenMovie_1807D8 turns the
 // sound player (*0x3382F0) off for a movie (StopAll_10C278 sets +0xC = 0) and only the movie's end (Stop_180A38)
 // turns it back on; the looping \MOVIES\M\MENUW.PSS after a quit never ends while the menu is up, so every
@@ -15183,7 +15814,7 @@ void menuSoundOpen5104(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         const uint32_t a = getRegU32(ctx, 4);
         for (uint32_t i = 0; i < 128u; ++i)
         {
-            const uint8_t ch = rdram[(a + i) & PS2_RAM_MASK];
+            const uint8_t ch = rdram[ps2xRamOff9711(a + i)];
             if (!ch)
                 break;
             n += static_cast<char>(std::toupper(ch));
@@ -15192,10 +15823,10 @@ void menuSoundOpen5104(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         if (mv != std::string::npos && n.find("MENU", mv) != std::string::npos)
         {
             uint32_t player = 0;
-            std::memcpy(&player, rdram + (0x3382F0u & PS2_RAM_MASK), 4u);
-            player &= PS2_RAM_MASK;
+            std::memcpy(&player, rdram + (ps2xRamOff9711(0x3382F0u)), 4u);
+            player = ps2xRamOff9711(player);
             uint32_t on = 0;
-            if (player && player + 0x10u <= PS2_RAM_SIZE)
+            if (player && player + 0x10u <= g_ps2xRamBytes9711)
             {
                 std::memcpy(&on, rdram + player + 0xCu, 4u);
                 if (on == 0u)
@@ -15239,7 +15870,7 @@ bool off7202()
 void confirmHook7202(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     const uint32_t menu = getRegU32(ctx, 4);
-    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (a & PS2_RAM_MASK), 4); return v; };
+    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
     uint32_t item = 0u;
     if (menu != 0u)
     {
@@ -15262,7 +15893,7 @@ void stepHook7202(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     if (g_inConfirm7202 && g_confirmItem7202 != 0u && !off7202() && ps2xPs2FixesOn())
     {
         const uint32_t menu = getRegU32(ctx, 4);
-        auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (a & PS2_RAM_MASK), 4); return v; };
+        auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
         bool still = false;
         uint32_t node = menu != 0u ? ld32(ld32(menu + 0x2DCu) + 4u) : 0u;
         for (uint32_t i = 0; node != 0u && i < 4096u && !still; ++i, node = ld32(node + 4u))
@@ -15322,8 +15953,8 @@ void markerHook7207(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     float x = 0.0f, y = 0.0f;
     if (ps2xMousePanelPoint7207(x, y) && pos != 0u)
     {
-        auto ldf = [&](uint32_t a) { float v = 0.0f; std::memcpy(&v, rdram + (a & PS2_RAM_MASK), 4); return v; };
-        auto stf = [&](uint32_t a, float v) { std::memcpy(rdram + (a & PS2_RAM_MASK), &v, 4); };
+        auto ldf = [&](uint32_t a) { float v = 0.0f; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
+        auto stf = [&](uint32_t a, float v) { std::memcpy(rdram + (ps2xRamOff9711(a)), &v, 4); };
         x = std::clamp(x, 2.0f, 510.0f);
         const float top = ldf(pos + 0xCu), bottom = ldf(pos + 0x10u);
         if (y < top)
@@ -15450,7 +16081,7 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
     auto readGuestU32At = [rdram](uint32_t addr, uint32_t &out) -> bool
     {
         // TODO this !rdram exist only because of test fix those test later
-        if (!rdram || addr > PS2_RAM_SIZE - sizeof(uint32_t))
+        if (!rdram || addr > g_ps2xRamBytes9711 - sizeof(uint32_t))
         {
             out = 0u;
             return false;
@@ -15462,7 +16093,7 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
 
     auto readGuestU32Offset = [&readGuestU32At](uint32_t base, uint32_t offset, uint32_t &out) -> bool
     {
-        if (base > PS2_RAM_SIZE - sizeof(uint32_t) || offset > PS2_RAM_SIZE - sizeof(uint32_t) - base)
+        if (base > g_ps2xRamBytes9711 - sizeof(uint32_t) || offset > g_ps2xRamBytes9711 - sizeof(uint32_t) - base)
         {
             out = 0u;
             return false;
@@ -15916,8 +16547,8 @@ static void ps2xEnforceAspect(uint8_t *rdram)
     ps2xMainMenu43Apply7302(rdram); // port 7302
     if (!rdram || !ps2xMenuEditEnabled())
         return;
-    const uint32_t settings = rd32(rdram, 0x33830Cu) & PS2_RAM_MASK;
-    if (settings < 0x100000u || settings + 0x19Cu > PS2_RAM_SIZE)
+    const uint32_t settings = ps2xRamOff9711(rd32(rdram, 0x33830Cu));
+    if (settings < 0x100000u || settings + 0x19Cu > g_ps2xRamBytes9711)
         return;
     const uint32_t want = ps2xWantWidescreen() ? 1u : 0u;
     if (rd32(rdram, settings + 0x198u) != want)
@@ -15960,7 +16591,7 @@ namespace
         std::string tag;
         for (uint32_t i = 0; i < 4096u; ++i)
         {
-            const uint32_t a = (p + i) & PS2_RAM_MASK;
+            const uint32_t a = ps2xRamOff9711(p + i);
             const char c = static_cast<char>(rdram[a]);
             if (c == 0 || c == '>')
                 break;
@@ -15995,16 +16626,16 @@ namespace
             return;
         char k[8] = {};
         for (int i = 0; i < 7; ++i)
-            k[i] = static_cast<char>(rdram[(key + static_cast<uint32_t>(i)) & PS2_RAM_MASK]);
+            k[i] = static_cast<char>(rdram[ps2xRamOff9711(key + static_cast<uint32_t>(i))]);
         const bool isX = std::strcmp(k, "xpos") == 0, isY = std::strcmp(k, "ypos") == 0;
         if (!isX && !isY)
             return;
         uint32_t text = 0;
-        std::memcpy(&text, rdram + ((reader + 0xCu) & PS2_RAM_MASK), 4u);
+        std::memcpy(&text, rdram + (ps2xRamOff9711(reader + 0xCu)), 4u);
         float wide = 0.0f, f43 = 0.0f;
         if (text == 0u || !tagFloat7302(rdram, text, isX ? "xpos" : "ypos", wide) || !tagFloat7302(rdram, text, isX ? "xpos4x3" : "ypos4x3", f43))
             return;
-        MainMenuPos7302 &r = g_pos7302[out & PS2_RAM_MASK];
+        MainMenuPos7302 &r = g_pos7302[ps2xRamOff9711(out)];
         r.wide = wide;
         r.f43 = f43;
         r.applied = 0;
@@ -16027,10 +16658,10 @@ namespace
     bool ps2xLook43On7302();
     void lightHook7303(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        const uint32_t obj = getRegU32(ctx, 4) & PS2_RAM_MASK;
+        const uint32_t obj = ps2xRamOff9711(getRegU32(ctx, 4));
         uint32_t a[2] = {}, b[2] = {};
         bool swapped = false;
-        if (rdram && obj >= 0x100000u && obj + 0x280u <= PS2_RAM_SIZE && ps2xLook43On7302() && !ps2x7316On()) // (7316: the game does it)
+        if (rdram && obj >= 0x100000u && obj + 0x280u <= g_ps2xRamBytes9711 && ps2xLook43On7302() && !ps2x7316On()) // (7316: the game does it)
         {
             std::memcpy(a, rdram + obj, 8u);
             std::memcpy(b, rdram + obj + 0x278u, 8u);
@@ -16104,8 +16735,8 @@ namespace
         {
             uint32_t base = 0u;
             std::memcpy(&base, rdram + 0x33830Cu, 4u);
-            base &= PS2_RAM_MASK;
-            if (base >= 0x100000u && base + 0x19Cu <= PS2_RAM_SIZE)
+            base = ps2xRamOff9711(base);
+            if (base >= 0x100000u && base + 0x19Cu <= g_ps2xRamBytes9711)
             {
                 at = base + 0x198u;
                 std::memcpy(&old, rdram + at, 4u);
@@ -16205,7 +16836,7 @@ static void ps2xMainMenu43Apply7302(uint8_t *rdram)
         if (r.applied == want)
             continue;
         const float v = want ? r.f43 : r.wide;
-        if (addr + 4u <= PS2_RAM_SIZE)
+        if (addr + 4u <= g_ps2xRamBytes9711)
             std::memcpy(rdram + addr, &v, 4u);
         r.applied = want;
         ++changed;
@@ -16392,8 +17023,8 @@ static void ps2xSceneViewWindow(uint8_t *rdram, uint32_t camera)
 {
     auto u32 = [&](uint32_t a) -> uint32_t
     {
-        a &= PS2_RAM_MASK;
-        if (a + 4u > PS2_RAM_SIZE)
+        a = ps2xRamOff9711(a);
+        if (a + 4u > g_ps2xRamBytes9711)
             return 0u;
         uint32_t v;
         std::memcpy(&v, rdram + a, 4u);
@@ -16408,8 +17039,8 @@ static void ps2xSceneViewWindow(uint8_t *rdram, uint32_t camera)
     };
     auto put32 = [&](uint32_t a, uint32_t v)
     {
-        a &= PS2_RAM_MASK;
-        if (a + 4u <= PS2_RAM_SIZE)
+        a = ps2xRamOff9711(a);
+        if (a + 4u <= g_ps2xRamBytes9711)
             std::memcpy(rdram + a, &v, 4u);
     };
     auto putF = [&](uint32_t a, float f)
@@ -16418,7 +17049,7 @@ static void ps2xSceneViewWindow(uint8_t *rdram, uint32_t camera)
         std::memcpy(&w, &f, 4u);
         put32(a, w);
     };
-    if (!rdram || camera == 0u || (camera & PS2_RAM_MASK) != (u32(0x6F89DCu) & PS2_RAM_MASK))
+    if (!rdram || camera == 0u || (ps2xRamOff9711(camera)) != (ps2xRamOff9711(u32(0x6F89DCu))))
         return;
     static float s_baseX = 0.0f, s_baseY = 0.0f, s_appliedX = -1.0f, s_appliedY = -1.0f;
     const float cx = f32(camera + 0x68u), cy = f32(camera + 0x6Cu);
@@ -16567,7 +17198,7 @@ static void ps2xSceneViewWindow(uint8_t *rdram, uint32_t camera)
         const uint32_t root = frame ? u32(frame + 0xA0u) : 0u;
         if (frame != 0u && root != 0u)
         {
-            uint8_t &rootDirty = rdram[(root + 3u) & PS2_RAM_MASK];
+            uint8_t &rootDirty = rdram[ps2xRamOff9711(root + 3u)];
             if ((rootDirty & 3u) == 0u)
             {
                 const uint32_t head = 0x731084u, first = u32(head);
@@ -16577,7 +17208,7 @@ static void ps2xSceneViewWindow(uint8_t *rdram, uint32_t camera)
                 put32(head, root + 0x08u);
             }
             rootDirty |= 3u;
-            rdram[(frame + 3u) & PS2_RAM_MASK] |= 0x0Cu;
+            rdram[ps2xRamOff9711(frame + 3u)] |= 0x0Cu;
         }
     }
     s_appliedX = newX;
@@ -17061,6 +17692,9 @@ namespace
         int lightPicDownW = 0, lightPicDownH = 0;
         int locLightPicSoft = -1;
         int locLightPicCut = -1; // sho patch 0263
+        int locLightPicDim9603 = -1; // port 9603
+        uint64_t dim9603Key[2] = {};  // port 9603: the normal level's and the dark copy's serials the dim was worked out for
+        float dim9603 = 0.0f;
         int locLightPicPart = -1; // sho patch 0273
         int groundShadowsInPic = 0; // sho patch 0273 (F9: ground shadows subtracted from the light picture this frame)
         int lightPicCutMeshes = 0; // sho patch 0263 (F9: meshes drawn cut in the last light picture)
@@ -17403,6 +18037,7 @@ namespace
 
 #if __has_include("ps2x_mem_5900.h") // (port 5900's RAM counter, once it is in)
 #include "ps2x_mem_5900.h"
+#include "native/ps2x_cpu_9980.h" // port 9980: CPU time by thread and part
     static void ps2xGeoCount5606(int64_t bytes) { ps2xMemAdd5900(PS2X_MEM_GEOMETRY, bytes); }
 #else
     static void ps2xGeoCount5606(int64_t) {}
@@ -17989,10 +18624,12 @@ uniform vec2 uLightPicSize; // the screen picture's size (the buffer is sampled 
 uniform int uLightPicSoft;
 // sho patch 0263: the light picture's level cut where the game's level is cut (wires, grilles); < 0: none
 uniform float uLightPicCut;
+uniform float uLightPicDim9603; // port 9603: 0 = the colours as stored; else x (1 - this) (9202's extra props)
 out vec4 finalColor;
 float unpackDepth(vec3 c) { return dot(c, vec3(1.0, 1.0 / 255.0, 1.0 / 65025.0)); }
 // port 2127: what the light picture's torch shadow test saw (PS2X_LIBRW_LIGHT_PICTURE_DEBUG=1 writes it as the picture)
 uniform int uLightPicDebug;
+uniform int uLightPicDepth9990; // port 9990: 1 = the light picture's depth only (black, the clear colour; cut as below)
 int gDbgFlags = 0;
 float gDbgHeld4 = 0.0, gDbgMine4 = 0.0;
 // port 2156: the screen's change of world position per pixel (main()'s, where derivatives are defined), the blur's step
@@ -18494,6 +19131,11 @@ void main()
     {
         if (uLightPicCut >= 0.0 && texture(texture0, uv).a < uLightPicCut) // sho patch 0263
             discard;
+        if (uLightPicDepth9990 != 0) // port 9990: the depth pass (its colours come in the next pass)
+        {
+            finalColor = vec4(0.0, 0.0, 0.0, 1.0);
+            return;
+        }
         if (uLightPicPsp != 0) // sho patch 0217
         {
             vec3 lp = col.rgb;
@@ -18513,6 +19155,7 @@ void main()
         // corridor floor by the save point: dark copy 78 on the PS2, librw's picture 39 there (the "small shadow in
         // front of the save location"), the same half wherever the torch doesn't reach. PS2X_LIBRW_LIGHT_BASE_OLD=1: half
         float light = uLightPicPart == 2 ? 0.0 : col.g * (uLightBaseOld != 0 ? 128.0 : 255.0);
+        light *= 1.0 - uLightPicDim9603; // port 9603
         if (uTorchMode == 1 && uLightPicPart != 1)
         {
             vec3 n0 = length(wnrm) > 1e-6 ? normalize(wnrm) : vec3(0.0, 0.0, 1.0);
@@ -18970,6 +19613,7 @@ void main()
             g.locLightPicSize = gfx::GetShaderLocation(g.shader, "uLightPicSize");
             g.locLightPicSoft = gfx::GetShaderLocation(g.shader, "uLightPicSoft"); // sho patch 0236
             g.locLightPicCut = gfx::GetShaderLocation(g.shader, "uLightPicCut"); // sho patch 0263
+            g.locLightPicDim9603 = gfx::GetShaderLocation(g.shader, "uLightPicDim9603"); // port 9603 (0 = off, GLSL's default)
             g.locLightPicPart = gfx::GetShaderLocation(g.shader, "uLightPicPart"); // sho patch 0273
             {
                 const float off = -1.0f;
@@ -19778,9 +20422,60 @@ void main()
     // its transform (rlScalef), raylib's texture as it is (with its own filter and wrap). false: raylib draws it
     // sho-decomp-clean port 2106: screen = one of the screen passes' (PS2X_LIBRW_DRAW_SCREEN=0: raylib's as before),
     // with its raylib-style vertex shader (vs; null = raylib's default) and the extra textures given to its program
+    // port 8165 (12-12, log only: the walk-up cutscene's ~54,000 tiny librw draws a second are neither the 2D
+    // (8161: ~1,000) nor the effects (8164: ~1,200)): each of these draws counted by the place that sent it (the caller
+    // names it in g_tag8165 just before; none: by its shader), "[librw] port 8165: draws a second by place" every 5 s
+    // when any were sent. PS2X_8165_OFF=1: no lines
+    thread_local const char *g_tag8165 = nullptr;
+    void count8165(const char *fs, bool screen, size_t verts)
+    {
+        static const bool on = [] { const char *e = std::getenv("PS2X_8165_OFF"); return !(e && e[0] && e[0] != '0'); }();
+        const char *tag = g_tag8165;
+        g_tag8165 = nullptr;
+        if (!on)
+            return;
+        struct Row
+        {
+            uint64_t n = 0, v = 0;
+        };
+        static std::map<std::string, Row> rows;
+        static int64_t at = 0;
+        char u8165[64];
+        std::snprintf(u8165, sizeof u8165, "untagged, shader text %p", static_cast<const void *>(fs));
+        std::string k = tag ? tag : u8165;
+        if (!tag && screen)
+            k += " (screen)";
+        Row &r = rows[k];
+        ++r.n;
+        r.v += verts;
+        const int64_t now = static_cast<int64_t>(ps2xNowNs() / 1000000ull);
+        if (at == 0)
+            at = now;
+        else if (now - at >= 5000)
+        {
+            const double secs = static_cast<double>(now - at) / 1000.0;
+            std::vector<std::pair<uint64_t, std::string>> top;
+            for (const auto &kv : rows)
+                top.push_back({kv.second.n, kv.first});
+            std::sort(top.rbegin(), top.rend());
+            std::string line;
+            for (size_t i = 0; i < top.size() && i < 8u; ++i)
+            {
+                const Row &q = rows[top[i].second];
+                char b[160];
+                std::snprintf(b, sizeof b, "%s%s %.0f (%.1f corners each)", i ? ", " : "", top[i].second.c_str(),
+                              static_cast<double>(q.n) / secs, q.n ? static_cast<double>(q.v) / static_cast<double>(q.n) : 0.0);
+                line += b;
+            }
+            std::fprintf(stderr, "[librw] port 8165: draws a second by place: %s\n", line.c_str());
+            rows.clear();
+            at = now;
+        }
+    }
     bool librwHostTrisEx(unsigned program, const char *vs, const char *fs, const std::vector<float> &pos,
                          const std::vector<float> &uv, const std::vector<unsigned char> &rgba, unsigned texGl, bool screen)
     {
+        count8165(fs, screen, pos.size() / 3u); // port 8165 (log only)
         static const bool kScreen = []
         {
             return true; // port 2120: librw always draws it (PS2X_LIBRW_DRAW_SCREEN is no more)
@@ -19949,6 +20644,7 @@ void main()
                 T.insert(T.end(), {cu[k], cv[k]});
                 C.insert(C.end(), {tint.r, tint.g, tint.b, tint.a});
             }
+            g_tag8165 = "screen paste (TexturePro)"; // port 8165
             if (librwTrisCurrent(program, vs, fs, P, T, C, texture.id))
                 return;
         }
@@ -20003,6 +20699,7 @@ void main()
         case kOptUpscale8000: return "Draws the 3D smaller and brings it up to the screen with AMD FSR: faster on weak PCs. QUALITY is sharpest, PERFORMANCE fastest. Turns SSAA off."; // port 8000
         case kOptRenderDist: return "How far you can see outdoors. NORMAL is the game's own. X2 and X3 push the view and its fog out 2 and 3 times. ZONE shows the whole area."; // port 6700
         case kOptFramePacing: return "PS2 runs the game at 30 frames a second like the PS2, with smooth in-between frames. PSP runs it at 60 like the PSP, where Travis turns faster."; // port 8100
+        case kOptFogRes8905: return "FULL draws thick fog and smoke at the picture's own size. HALF draws them at half size and lays them over the picture: faster on weaker GPUs, a little softer."; // port 8905
         case kOptShadowDist: return "How far from you the flashlight's shadows stay firm. PS2 is the PS2's distance; HIGH reaches farthest."; // port 2701
         case kOptBright: return "PS2 shows the picture as the PS2 does. PSP 1 to 4 are the PSP version's brightness steps (4 is brightest).";
         case kOptPspLight: return "ON uses the PSP version's light colors and lamps in every area. From the next area loaded."; // port 3077
@@ -20056,6 +20753,8 @@ void main()
         {"GAME", {"JEU", "GIOCO", "SPIEL", "JUEGO"}},
         {"DISPLAY", {"AFFICHAGE", "SCHERMO", "ANZEIGE", "PANTALLA"}},
         {"GRAPHICS", {"GRAPHISMES", "GRAFICA", "GRAFIK", "GRÁFICOS"}},
+        {"VIDEO", {"VIDÉO", "VIDEO", "VIDEO", "VÍDEO"}}, // port 9100
+        {"RENDERING", {"RENDU", "RENDERING", "RENDERING", "RENDERIZADO"}}, // port 9100
         {"HOW IT LOOKS", {"APPARENCE", "ASPETTO", "AUSSEHEN", "ASPECTO"}},
         {"ROOMS AND MODELS", {"PIÈCES ET MODÈLES", "STANZE E MODELLI", "RÄUME UND MODELLE", "SALAS Y MODELOS"}},
         {"SOUND", {"SON", "AUDIO", "TON", "SONIDO"}},
@@ -20225,6 +20924,10 @@ void main()
         {"Draws the 3D smaller and brings it up to the screen with AMD FSR: faster on weak PCs. QUALITY is sharpest, PERFORMANCE fastest. Turns SSAA off.", {"Dessine la 3D plus petite et l'agrandit à l'écran avec AMD FSR : plus rapide sur les PC modestes. QUALITÉ est la plus nette, PERFORMANCE la plus rapide. Coupe le SSAA.", "Disegna il 3D più piccolo e lo porta allo schermo con AMD FSR: più veloce sui PC deboli. QUALITÀ è il più nitido, PRESTAZIONI il più veloce. Spegne l'SSAA.", "Zeichnet das 3D kleiner und skaliert es mit AMD FSR auf den Bildschirm: schneller auf schwachen PCs. QUALITÄT ist am schärfsten, LEISTUNG am schnellsten. Schaltet SSAA aus.", "Dibuja el 3D más pequeño y lo lleva a la pantalla con AMD FSR: más rápido en PC modestos. CALIDAD es lo más nítido, RENDIMIENTO lo más rápido. Apaga el SSAA."}}, // port 8000
         {"How far you can see outdoors. NORMAL is the game's own. X2 and X3 push the view and its fog out 2 and 3 times. ZONE shows the whole area.", {"Jusqu'où vous voyez dehors. NORMAL est celle du jeu. X2 et X3 repoussent la vue et son brouillard 2 et 3 fois plus loin. ZONE montre toute la zone.", "Quanto lontano vedi all'aperto. NORMALE è quella del gioco. X2 e X3 spingono la vista e la sua nebbia 2 e 3 volte più lontano. ZONA mostra tutta l'area.", "Wie weit du draußen siehst. NORMAL ist die des Spiels. X2 und X3 schieben die Sicht und ihren Nebel 2- und 3-mal weiter hinaus. BEREICH zeigt den ganzen Bereich.", "Hasta dónde ves en exteriores. NORMAL es la del juego. X2 y X3 alejan la vista y su niebla 2 y 3 veces. ZONA muestra toda la zona."}}, // port 6700
         {"FRAME PACING", {"CADENCE D'IMAGES", "CADENZA FOTOGRAMMI", "BILDTAKT", "RITMO DE FOTOGRAMAS"}}, // port 8100
+        {"FOG RESOLUTION", {"RÉSOLUTION DU BROUILLARD", "RISOLUZIONE NEBBIA", "NEBELAUFLÖSUNG", "RESOLUCIÓN DE LA NIEBLA"}}, // port 8905
+        {"FULL", {"PLEINE", "PIENA", "VOLL", "COMPLETA"}}, // port 8905
+        {"HALF", {"DEMI", "METÀ", "HALB", "MITAD"}}, // port 8905
+        {"FULL draws thick fog and smoke at the picture's own size. HALF draws them at half size and lays them over the picture: faster on weaker GPUs, a little softer.", {"PLEINE dessine le brouillard épais et la fumée à la taille de l'image. DEMI les dessine à moitié taille et les pose sur l'image : plus rapide sur les cartes graphiques modestes, un peu plus doux.", "PIENA disegna la nebbia fitta e il fumo alla dimensione dell'immagine. METÀ li disegna a metà dimensione e li stende sull'immagine: più veloce sulle schede video deboli, un po' più morbido.", "VOLL zeichnet dichten Nebel und Rauch in der Größe des Bildes. HALB zeichnet sie in halber Größe und legt sie über das Bild: schneller auf schwächeren Grafikkarten, etwas weicher.", "COMPLETA dibuja la niebla espesa y el humo al tamaño de la imagen. MITAD los dibuja a la mitad y los pone sobre la imagen: más rápido en tarjetas gráficas modestas, algo más suave."}}, // port 8905
         {"PS2 runs the game at 30 frames a second like the PS2, with smooth in-between frames. PSP runs it at 60 like the PSP, where Travis turns faster.", {"PS2 fait tourner le jeu à 30 images par seconde comme sur PS2, avec des images intermédiaires fluides. PSP le fait tourner à 60 comme sur PSP, où Travis tourne plus vite.", "PS2 fa girare il gioco a 30 fotogrammi al secondo come su PS2, con fotogrammi intermedi fluidi. PSP lo fa girare a 60 come su PSP, dove Travis si gira più in fretta.", "PS2 lässt das Spiel mit 30 Bildern pro Sekunde laufen wie auf der PS2, mit flüssigen Zwischenbildern. PSP lässt es mit 60 laufen wie auf der PSP, wo Travis sich schneller dreht.", "PS2 ejecuta el juego a 30 fotogramas por segundo como en PS2, con fotogramas intermedios fluidos. PSP lo ejecuta a 60 como en PSP, donde Travis gira más rápido."}}, // port 8100
         // port 7940: the CONTROLS page (the launcher's Controls tab words, sho_launcher.cpp)
         {"In the Game", {"En jeu", "Nel gioco", "Im Spiel", "En el juego"}},
@@ -20324,6 +21027,8 @@ void main()
         {"GAME", "ゲーム"},
         {"DISPLAY", "画面"},
         {"GRAPHICS", "グラフィック"},
+        {"VIDEO", "ビデオ"}, // port 9100
+        {"RENDERING", "描画"}, // port 9100
         {"HOW IT LOOKS", "見た目"},
         {"ROOMS AND MODELS", "部屋とモデル"},
         {"SOUND", "サウンド"},
@@ -20456,6 +21161,10 @@ void main()
         {"ZONE", "エリア全体"},
         {"How far you can see outdoors. NORMAL is the game's own. X2 and X3 push the view and its fog out 2 and 3 times. ZONE shows the whole area.", "外でどこまで見えるか。通常はゲームそのもの。X2とX3は見える距離と霧を2倍、3倍遠くします。エリア全体はエリアをすべて見せます。"},
         {"FRAME PACING", "フレームのペース"}, // port 8100
+        {"FOG RESOLUTION", "霧の解像度"}, // port 8905
+        {"FULL", "フル"}, // port 8905
+        {"HALF", "ハーフ"}, // port 8905
+        {"FULL draws thick fog and smoke at the picture's own size. HALF draws them at half size and lays them over the picture: faster on weaker GPUs, a little softer.", "フルは こい霧とけむりを 画面と同じ大きさで えがきます。ハーフは 半分の大きさで えがいて 画面にかさねます: 弱いGPUでは速くなり 少しやわらかく見えます。"}, // port 8905
         {"PS2 runs the game at 30 frames a second like the PS2, with smooth in-between frames. PSP runs it at 60 like the PSP, where Travis turns faster.", "PS2はPS2と同じく1びょうに30フレームで動き、間のフレームをなめらかにします。PSPはPSPと同じく60で動き、トラヴィスが速く向きを変えます。"}, // port 8100
         {"LIGHT SMOOTHING", "光のなめらかさ"},
         {"VSYNC", "Vシンク"},
@@ -20624,6 +21333,7 @@ void main()
                 return;
             unsigned program = 0u;
             const char *vs = nullptr, *fs = nullptr;
+            g_tag8165 = "PC settings shapes"; // port 8165
             if (!(librwCurrentShader(program, vs, fs) && librwTrisCurrent(program, vs, fs, P, T, C, texGl)))
             {
                 gfx::rlSetTexture(texGl);
@@ -22369,15 +23079,8 @@ void main()
         static int s_max = 0;
         if (s_max <= 0)
         {
-#if defined(_WIN32)
-            using GetInt = void(__stdcall *)(unsigned int, int *);
-#else
-            using GetInt = void (*)(unsigned int, int *);
-#endif
-            GetInt getInt = reinterpret_cast<GetInt>(ps2x::glw::proc("glGetIntegerv"));
             int v = 0;
-            if (getInt)
-                getInt(0x0D33u /* GL_MAX_TEXTURE_SIZE */, &v);
+            pxuGetInt(0x0D33u /* GL_MAX_TEXTURE_SIZE */, &v); // (port 10500)
             s_max = v >= 1024 ? v : 4096;
         }
         return s_max;
@@ -23255,8 +23958,71 @@ void main()
             }
             // port 7955: by the letter's ink (dark on paper pages), not its size; PS2X_7955_OFF=1: 7954's size test
             static const bool k7955 = [] { const char *e = std::getenv("PS2X_7955_OFF"); return !(e && *e && std::atoi(e) != 0); }();
-            const float lum = 0.3f * cv[0]->rgba[0] + 0.59f * cv[0]->rgba[1] + 0.11f * cv[0]->rgba[2];
-            if (auto small = k7955 ? ps2xHdFontTextureInk7955(clut, lum) : ps2xHdFontTextureSmall7954(clut, y1 - y0))
+            float lum = 0.3f * cv[0]->rgba[0] + 0.59f * cv[0]->rgba[1] + 0.11f * cv[0]->rgba[2];
+            if (ps2xInChoiceLabels9201()) // port 9201: the inventory's choice list is on a dark backdrop: light letters
+                lum = 255.0f;
+            bool colour9205 = false; // (port 9206)
+            { // port 9205 (12-14: "We can make things that are not supposed to be black their color"): 7955 / 7956
+              // send letters in dark ink to the paper pages' atlas and draw them black, which is right for the grey ink
+              // (0x20) of Options and the other paper pages, but a dark COLOURED ink (the inventory's unlit dim red
+              // Reload, 80 05 0F) is a colour the game means: it went black and, on a dark backdrop, invisible. Ink with a
+              // clear colour (its strongest channel at least twice its weakest's distance from it: max - min >= max / 2,
+              // max 16 or more) now keeps the Light atlas, drawn in the game's own colour. Grey ink as before.
+              // PS2X_9205_OFF=1: as before
+                static const bool on9205 = []
+                {
+                    const char *e = std::getenv("PS2X_9205_OFF");
+                    const bool on = !(e && *e == '1');
+                    std::fprintf(stderr, "[hdfont] port 9205: dark letters in a colour keep their colour (only grey ink goes black)%s\n",
+                                 on ? " (PS2X_9205_OFF=1: as 7956)" : " is OFF");
+                    return on;
+                }();
+                const float r = cv[0]->rgba[0], gr = cv[0]->rgba[1], b = cv[0]->rgba[2];
+                const float hi = std::max(r, std::max(gr, b)), lo = std::min(r, std::min(gr, b));
+                if (on9205 && hi >= 16.0f && hi - lo >= 0.5f * hi)
+                    colour9205 = true;
+            }
+            // port 9206 (12-17: "make sure the new text that has been colored remains the same font style,
+            // boldness size"): 9205 sent a coloured dark letter to the Light atlas (thinner, narrower than the SemiBold
+            // dark-ink letters around it on the same page). Now a coloured letter that 7955 counts as dark ink stays on
+            // that dark-ink atlas, drawn in its colour (ps2xHdFontTextureInkColour9206); the inventory's choices (9201)
+            // keep the Light atlas like the other choices there. PS2X_9206_OFF=1: 9205's Light atlas
+            static const bool on9206 = []
+            {
+                const char *e = std::getenv("PS2X_9206_OFF");
+                const bool on = !(e && *e == '1');
+                std::fprintf(stderr, "[hdfont] port 9206: coloured dark letters drawn with the same letters as the text around them%s\n",
+                             on ? " (PS2X_9206_OFF=1: 9205's Light letters)" : " is OFF");
+                return on;
+            }();
+            // port 9208 (12-17: "make the save/load screen text bold and black as well, to match the boldness from
+            // the red"): the save / load list (DrawSaveList: white page, lines in the grey 0x6A0D60, the current line in
+            // the red 0x6A0D68) has grey ink too light for 7955's dark-ink test, so its lines, headers and hint took the
+            // thin Light letters in grey, while the red current line (9205/9206) is on the SemiBold dark-ink letters.
+            // While the list is up (drawn in the last 0.25 s, 9004), grey letters that aren't near-white (ink below 200)
+            // count as dark ink: SemiBold and black (7955/7956), like the paper pages. Coloured ink keeps 9206.
+            // PS2X_9208_OFF=1: as before
+            {
+                static const bool on9208 = []
+                {
+                    const char *e = std::getenv("PS2X_9208_OFF");
+                    const bool on = !(e && *e == '1');
+                    std::fprintf(stderr, "[hdfont] port 9208: save / load screen text bold and black%s\n",
+                                 on ? " (PS2X_9208_OFF=1: thin grey as before)" : " is OFF");
+                    return on;
+                }();
+                if (on9208 && k7955 && !colour9205 && lum >= 64.0f && lum < 200.0f && ps2xSaveListUp9004())
+                {
+                    static std::atomic<int> logged9208{0};
+                    if (logged9208.exchange(1, std::memory_order_relaxed) == 0)
+                        std::fprintf(stderr, "[hdfont] port 9208: save / load screen grey letters (ink %.0f) drawn bold and black\n", lum);
+                    lum = 0.0f;
+                }
+            }
+            std::shared_ptr<const Ps2xUi2DTexture> small = k7955 ? ps2xHdFontTextureInk7955(clut, lum) : ps2xHdFontTextureSmall7954(clut, y1 - y0);
+            if (colour9205 && k7955)
+                small = on9206 && small ? ps2xHdFontTextureInkColour9206(clut) : nullptr; // (9205: none = the Light atlas)
+            if (small)
                 out.tex = small;
         }
         if (k7951)
@@ -23564,7 +24330,7 @@ void main()
         for (size_t q = 0; q < calls.calls.size(); ++q)
         {
             const Ps2xIm2DCall &c = calls.calls[q];
-            if (c.entry != 0x2448A0u || c.prim != 3u || c.from < 0x1459D0u || c.from >= 0x146000u || c.tris.empty() ||
+            if ((c.entry != 0x2448A0u && !(fix10224On() && c.from == 0x1459D4u)) || c.prim != 3u || c.from < 0x1459D0u || c.from >= 0x146000u || c.tris.empty() ||
                 c.tris.size() % 6u != 0u)
                 continue;
             ++fs.calls;
@@ -23607,6 +24373,12 @@ void main()
                     ++fs.own3d;
                     break;
                 }
+            if (fix10224On() && cam.torch) // port 10224: the light Travis's drawn torch is
+            {
+                const float tx = pos3d[0] - cam.torchPos[0], ty = pos3d[1] - cam.torchPos[1], tz = pos3d[2] - cam.torchPos[2];
+                if (tx * tx + ty * ty + tz * tz < 1.5f * 1.5f)
+                    pos3d = cam.torchPos;
+            }
             float gx, gy, lx3, ly3;
             if (!project4407(best->ltm + 0, best->ltm + 4, best->ltm + 8, best->ltm + 12, best->window, best->pos, gx, gy) ||
                 !project4407(cam.right, cam.up, cam.at, cam.pos, cam.viewWindow, pos3d, lx3, ly3))
@@ -24452,7 +25224,7 @@ void main()
                     // the name first, as before.
                     static const bool off4873 = [] { const char *e = std::getenv("PS2X_4873_OFF"); return e && *e == '1'; }();
                     std::shared_ptr<const Ps2xUi2DTexture> own4873;
-                    if (!off4873 && !pickTex && !ownTex && !drawnInto4837 && font4864Kept(c.raster & 0x1FFFFFFu))
+                    if (!off4873 && !pickTex && !ownTex && !drawnInto4837 && font4864Kept(ps2xRamOff9711(c.raster)))
                         own4873 = image4831(c.raster); // (the font only: other rasters' pictures from their lock's
                                                        // memory came out one colour before their names: 4873 v1)
                     tex = pickTex ? c.pick->tex : ownTex ? c.ownTex : pic4896v ? pic4896v : drawnInto4837 ? nullptr : own4873 ? own4873
@@ -24494,7 +25266,7 @@ void main()
                     bool known = false;
                     {
                         std::lock_guard<std::mutex> lock(g_rasterPic4835Mutex);
-                        known = g_rasterPic4835.count(c.raster & 0x1FFFFFFu) != 0u;
+                        known = g_rasterPic4835.count(ps2xRamOff9711(c.raster)) != 0u;
                     }
                     if (known)
                         g_probe5616Calls.fetch_add(1);
@@ -24867,7 +25639,22 @@ void main()
             std::lock_guard<std::mutex> lock(s_librwCamMutex);
             tag = s_librwPairTag;
         }
-        if (!ps2xUi2DLatestFor(tag, f)) // sho patch 0295: the list of the frame librw's 3D is from (was the newest)
+        // port 9604 (12-16 11:23 PM CT, play_5527_on.bat: "Missing text"): with the GS front end off (5527 / 5528)
+        // the GS list makes no new frames (no vertex kicks: the run's pictures all said "frame 3 (flip 0)", 2D 0 draws),
+        // but the last one from before 5527 took over was still found here, so 5404's stand-in never came and the calls'
+        // 2D was matched to that old flip (7603: none at or before it): every menu's words and pictures missing. Now,
+        // while the GS front end is off, the GS list is not asked: the frame is always the game's own (5404).
+        // PS2X_9604_OFF=1: the GS list asked, as before
+        static const bool on9604 = []
+        {
+            const char *e = std::getenv("PS2X_9604_OFF");
+            return !(e && *e == '1');
+        }();
+        const bool gsOff9604 = on9604 && ps2xGsFrontOff5527();
+        static std::atomic<bool> s_logged9604{false};
+        if (gsOff9604 && !s_logged9604.exchange(true))
+            std::fprintf(stderr, "[ui2d] port 9604: the GS front end is off: the 2D's frame is the game's own, the GS list not asked (PS2X_9604_OFF=1: asked)\n");
+        if (gsOff9604 || !ps2xUi2DLatestFor(tag, f)) // sho patch 0295: the list of the frame librw's 3D is from (was the newest)
         {
             // port 5404: NO GS LIST FRAME, THE GAME'S OWN. With the 2D from the game's calls (4885), a frame doesn't need
             // the GS list: when the list has none (PS2Recomp's GS front end not run, or not there yet), an empty frame
@@ -25171,6 +25958,7 @@ void main()
                     static const std::vector<unsigned char> C(24, 128);
                     unsigned program = 0u;
                     const char *vs = nullptr, *fs = nullptr;
+                    g_tag8165 = "2D backdrop"; // port 8165
                     bgByLibrw = librwCurrentShader(program, vs, fs) && librwTrisCurrent(program, vs, fs, P, T, C, id);
                 }
                 if (!bgByLibrw)
@@ -25225,6 +26013,7 @@ void main()
             {
                 if (q.P.size() < 9u)
                     return;
+                g_tag8165 = "2D wide sides"; // port 8165
                 if (librwHostTris(u.shader.id, kLibrwUiFs, q.P, q.T, q.C, tex))
                     return;
                 gfx::rlBegin(gfx::RL_TRIANGLES);
@@ -25276,6 +26065,70 @@ void main()
             if (it != u.textures.end() && it->second.tex.id != 0u)
                 movieSides(it->second.tex.width, it->second.tex.height, nullptr);
         }
+        // port 8161 (12-12, the draw queue, step 1: "Instead of having every game object immediately call OpenGL,
+        // let each object append its rendering instructions to a shared queue"): every 2D draw of the frame went to
+        // librw by itself (~10 us each: GL state saved, set, vertices sent, drawn, put back). Now a plain 2D draw (no
+        // picture, no HD letter, no backdrop) whose draw record matches the one before it in everything but its
+        // vertices (same texture, blend, alpha test, clamp, filter, depth test -- so this pass set the same state for
+        // it) is added to that one's vertices, and the run is drawn once, in the same place in the order, when a
+        // different draw comes or the pass ends: the same triangles in the same order with the same state, so the
+        // same picture. "[ui2d] port 8161" every 30 s. PS2X_8161_OFF=1: one draw each, as before
+        static const bool on8161 = []
+        {
+            const char *e = std::getenv("PS2X_8161_OFF");
+            const bool v = !(e && e[0] && e[0] != '0');
+            std::fprintf(stderr, "[ui2d] port 8161: neighbouring 2D draws with the same state drawn as one %s\n", v ? "(on)" : "(off: PS2X_8161_OFF=1)");
+            return v;
+        }();
+        struct Pend8161
+        {
+            bool on = false;
+            const Ps2xUi2DDraw *d = nullptr;
+            unsigned id = 0u;
+            std::vector<float> P, T;
+            std::vector<unsigned char> C;
+        };
+        static Pend8161 pend8161;
+        static uint64_t s_in8161 = 0, s_out8161 = 0;
+        static int64_t s_at8161 = 0;
+        auto joinable8161 = [](const Ps2xUi2DDraw &x)
+        {
+            return x.kind == Ps2xUi2DDraw::kPrim && x.pictureOf == 0u && x.hdKey == 0u && x.hdKind == 0u;
+        };
+        auto same8161 = [](const Ps2xUi2DDraw &a, const Ps2xUi2DDraw &b) // (all but first / count)
+        {
+            return a.texKey == b.texKey && a.tfx == b.tfx && a.tcc == b.tcc && a.abe == b.abe && a.a == b.a && a.b == b.b &&
+                   a.c == b.c && a.d == b.d && a.fix == b.fix && a.ate == b.ate && a.atst == b.atst && a.aref == b.aref &&
+                   a.afail == b.afail && a.linear == b.linear && a.wms == b.wms && a.wmt == b.wmt &&
+                   std::memcmp(a.clampBox, b.clampBox, sizeof a.clampBox) == 0 && a.alphaKept == b.alphaKept && a.ztst == b.ztst &&
+                   a.kind == b.kind && a.pass == b.pass && a.why == b.why && a.underScreen7001 == b.underScreen7001 &&
+                   a.opaqueFull == b.opaqueFull && a.sprite == b.sprite && a.pictureOf == b.pictureOf &&
+                   std::memcmp(a.picMap, b.picMap, sizeof a.picMap) == 0 && a.hdKey == b.hdKey && a.hdKind == b.hdKind;
+        };
+        auto flush8161 = [&]()
+        {
+            if (!pend8161.on)
+                return;
+            pend8161.on = false;
+            ++s_out8161;
+            g_tag8165 = "2D joined (8161)"; // port 8165
+            if (librwHostTris(u.shader.id, kLibrwUiFs, pend8161.P, pend8161.T, pend8161.C, pend8161.id))
+                return;
+            gfx::rlBegin(gfx::RL_TRIANGLES); // (librw not drawing: raylib's way, as each draw did)
+            gfx::rlSetTexture(pend8161.id);
+            for (size_t i = 0; i < pend8161.P.size() / 3u; ++i)
+            {
+                gfx::rlColor4ub(pend8161.C[i * 4], pend8161.C[i * 4 + 1], pend8161.C[i * 4 + 2], pend8161.C[i * 4 + 3]);
+                gfx::rlTexCoord2f(pend8161.T[i * 2], pend8161.T[i * 2 + 1]);
+                if (depth)
+                    gfx::rlVertex3f(pend8161.P[i * 3], pend8161.P[i * 3 + 1], pend8161.P[i * 3 + 2]);
+                else
+                    gfx::rlVertex2f(pend8161.P[i * 3], pend8161.P[i * 3 + 1]);
+            }
+            gfx::rlEnd();
+            gfx::rlSetTexture(0);
+            gfx::rlDrawRenderBatchActive();
+        };
         for (const Ps2xUi2DDraw &d : f.draws)
         {
             if (d.hdKind == 3u && d.count != 0u && !depth) // port 7300: a menu backdrop is up
@@ -25287,6 +26140,8 @@ void main()
             }
             if (d.count == 0u || !pick(d))
                 continue;
+            if (pend8161.on && !(joinable8161(d) && same8161(d, *pend8161.d))) // port 8161: a different draw: the run first
+                flush8161();
             wideFlush(); // port 2804 (the backdrop was the draw before)
             unsigned id = whiteId;
             const bool pic = d.pictureOf != 0u; // sho patch 0277
@@ -25486,6 +26341,31 @@ void main()
                     }
                     P.insert(P.end(), {widen7316 ? cx7316 + (p.x - cx7316) * (4.0f / 3.0f) : p.x, p.y, z}); // (port 7316)
                 }
+                if (on8161 && joinable8161(d) && P.size() >= 9u && P.size() % 9u == 0u && ps2xLibrwDrawOn()) // port 8161
+                {
+                    if (pend8161.on && pend8161.id != id)
+                        flush8161();
+                    ++s_in8161;
+                    if (!pend8161.on)
+                    {
+                        pend8161.on = true;
+                        pend8161.d = &d;
+                        pend8161.id = id;
+                        pend8161.P.assign(P.begin(), P.end());
+                        pend8161.T.assign(T.begin(), T.end());
+                        pend8161.C.assign(C.begin(), C.end());
+                    }
+                    else
+                    {
+                        pend8161.P.insert(pend8161.P.end(), P.begin(), P.end());
+                        pend8161.T.insert(pend8161.T.end(), T.begin(), T.end());
+                        pend8161.C.insert(pend8161.C.end(), C.begin(), C.end());
+                    }
+                    ++u.drawsShown;
+                    continue;
+                }
+                flush8161(); // port 8161: not joined: the run before it first
+                g_tag8165 = "2D"; // port 8165
                 if (P.size() >= 9u && P.size() % 9u == 0u && librwHostTris(u.shader.id, kLibrwUiFs, P, T, C, id))
                 {
                     ++u.drawsShown;
@@ -25517,6 +26397,17 @@ void main()
             gfx::rlSetTexture(0);
             gfx::rlDrawRenderBatchActive();
             ++u.drawsShown;
+        }
+        flush8161(); // port 8161: the last run
+        if (const int64_t now8161 = static_cast<int64_t>(ps2xNowNs() / 1000000ull); s_at8161 == 0)
+            s_at8161 = now8161;
+        else if (now8161 - s_at8161 >= 30000)
+        {
+            if (on8161)
+                std::fprintf(stderr, "[ui2d] port 8161: last 30 s: %llu 2D draws sent to librw as %llu\n",
+                             static_cast<unsigned long long>(s_in8161), static_cast<unsigned long long>(s_out8161));
+            s_in8161 = s_out8161 = 0u;
+            s_at8161 = now8161;
         }
         wideFlush(); // port 2804 (the backdrop the last draw)
         EndShaderMode();
@@ -26050,6 +26941,7 @@ void main() { vec3 c = texture(texture0, uv).rgb; finalColor = vec4(max(c - vec3
                             C[i * 4 + k] = d.rgba[i * 4 + k];
                         C[i * 4 + 3] = d.vertexAlpha ? d.rgba[i * 4 + 3] : 255;
                     }
+                    g_tag8165 = "heat haze"; // port 8165
                     if (d.pos.size() % 9u == 0u &&
                         librwHostTrisEx(gfx::rlGetShaderIdDefault(), nullptr, kRaylibDefaultFs, d.pos, T, C, g.fxCopy.texture.id, true))
                     {
@@ -26469,51 +27361,42 @@ void main() { vec3 c = texture(texture0, uv).rgb; finalColor = vec4(max(c - vec3
 #else
 #define PS2X_GLAPI
 #endif
-    // sho patch 0284: an occlusion query around one draw (GL_SAMPLES_PASSED); 0 when GL has none
-    using LibrwGenQueries = void(PS2X_GLAPI *)(int, unsigned *);
-    using LibrwDelQueries = void(PS2X_GLAPI *)(int, const unsigned *);
-    using LibrwQueryFn = void(PS2X_GLAPI *)(unsigned, unsigned);
-    using LibrwEndQuery = void(PS2X_GLAPI *)(unsigned);
-    using LibrwGetQueryUi = void(PS2X_GLAPI *)(unsigned, unsigned, unsigned *);
+    // sho patch 0284: an occlusion query around one draw (GL_SAMPLES_PASSED); 0 when the renderer has none
+    // (port 10500: through the universal calls)
     unsigned librwSeeQueryBegin()
     {
-        static LibrwGenQueries gen = reinterpret_cast<LibrwGenQueries>(ps2x::glw::proc("glGenQueries"));
-        static LibrwQueryFn begin = reinterpret_cast<LibrwQueryFn>(ps2x::glw::proc("glBeginQuery"));
-        if (!gen || !begin)
+        static const bool can = pxuCan(PXU_QUERIES);
+        if (!can)
             return 0u;
         gfx::rlDrawRenderBatchActive();
         unsigned q = 0u;
-        gen(1, &q);
+        pxuQueryGen(1, &q);
         if (q)
-            begin(0x8914u /* GL_SAMPLES_PASSED */, q);
+            pxuQueryBegin(0x8914u /* GL_SAMPLES_PASSED */, q);
         return q;
     }
     void librwSeeQueryEnd()
     {
-        static LibrwEndQuery end = reinterpret_cast<LibrwEndQuery>(ps2x::glw::proc("glEndQuery"));
         gfx::rlDrawRenderBatchActive();
-        if (end)
-            end(0x8914u);
+        pxuQueryEnd(0x8914u);
     }
     // the last frame's queries read (they're a frame old by now: no wait), then freed
     void librwSeeQueriesCollect(std::vector<LibrwPreviewGpu::GsBlendQuery> &qs, std::vector<LibrwPreviewGpu::GsBlendQuery> &last)
     {
-        static LibrwGetQueryUi get = reinterpret_cast<LibrwGetQueryUi>(ps2x::glw::proc("glGetQueryObjectuiv"));
-        static LibrwDelQueries del = reinterpret_cast<LibrwDelQueries>(ps2x::glw::proc("glDeleteQueries"));
         if (qs.empty())
             return;
         for (auto &q : qs)
         {
             unsigned avail = 0u, n = 0u;
-            if (get && q.query)
+            if (q.query) // (port 10500: the universal calls)
             {
-                get(q.query, 0x8867u /* GL_QUERY_RESULT_AVAILABLE */, &avail);
+                avail = pxuQueryReady(q.query) ? 1u : 0u;
                 if (avail)
-                    get(q.query, 0x8866u /* GL_QUERY_RESULT */, &n);
+                    n = pxuQueryValue(q.query);
             }
             q.samples = avail ? static_cast<int>(n) : -1;
-            if (del && q.query)
-                del(1, &q.query);
+            if (q.query)
+                pxuQueryDelete(1, &q.query);
             q.query = 0u;
         }
         last = std::move(qs);
@@ -26523,8 +27406,7 @@ void main() { vec3 c = texture(texture0, uv).rgb; finalColor = vec4(max(c - vec3
     // the bound target's middle (half its width and height): the mean of r g b, 0..255 (-1: can't be read)
     float librwTargetMean(int w, int h)
     {
-        using ReadPixels = void(PS2X_GLAPI *)(int, int, int, int, unsigned int, unsigned int, void *);
-        static ReadPixels readPixels = reinterpret_cast<ReadPixels>(ps2x::glw::proc("glReadPixels"));
+        static const auto readPixels = pxuCan(PXU_READ) ? pxuReadPixels : nullptr; // (port 10500)
         if (!readPixels || w < 4 || h < 4)
             return -1.0f;
         gfx::rlDrawRenderBatchActive();
@@ -26554,8 +27436,7 @@ void main() { vec3 c = texture(texture0, uv).rgb; finalColor = vec4(max(c - vec3
     LibrwStepShot s_stepShot;
     void librwStepShotSave(int w, int h, int step, int number)
     {
-        using ReadPixels = void(PS2X_GLAPI *)(int, int, int, int, unsigned int, unsigned int, void *);
-        static ReadPixels readPixels = reinterpret_cast<ReadPixels>(ps2x::glw::proc("glReadPixels"));
+        static const auto readPixels = pxuCan(PXU_READ) ? pxuReadPixels : nullptr; // (port 10500)
         if (!readPixels || w < 4 || h < 4)
             return;
         gfx::rlDrawRenderBatchActive();
@@ -26614,14 +27495,7 @@ void main() { vec3 c = texture(texture0, uv).rgb; finalColor = vec4(max(c - vec3
     struct Parts6004
     {
         enum { kMarks = 9, kParts = 8, kRing = 6, kHistory = 10 };
-        using GenQueries = void(PS2X_GLAPI *)(int, unsigned *);
-        using QueryCounter = void(PS2X_GLAPI *)(unsigned, unsigned);
-        using GetQueryiv = void(PS2X_GLAPI *)(unsigned, unsigned, int *);
-        using GetQueryu64 = void(PS2X_GLAPI *)(unsigned, unsigned, unsigned long long *);
-        bool started = false, off = false, gpuOn = false, inFrame = false;
-        QueryCounter counter = nullptr;
-        GetQueryiv getiv = nullptr;
-        GetQueryu64 getu64 = nullptr;
+        bool started = false, off = false, gpuOn = false, inFrame = false; // (port 10500: GPU timestamps through the universal calls)
         unsigned q[kRing][kMarks] = {};
         bool hit[kRing][kMarks] = {}, pending[kRing] = {};
         int slot = 0;
@@ -26663,13 +27537,9 @@ void main() { vec3 c = texture(texture0, uv).rgb; finalColor = vec4(max(c - vec3
             lastSlow = secStart - std::chrono::seconds(10);
             if (off)
                 return;
-            auto gen = reinterpret_cast<GenQueries>(ps2x::glw::proc("glGenQueries"));
-            counter = reinterpret_cast<QueryCounter>(ps2x::glw::proc("glQueryCounter"));
-            getiv = reinterpret_cast<GetQueryiv>(ps2x::glw::proc("glGetQueryObjectiv"));
-            getu64 = reinterpret_cast<GetQueryu64>(ps2x::glw::proc("glGetQueryObjectui64v"));
-            gpuOn = gen && counter && getiv && getu64;
+            gpuOn = pxuCan(PXU_TIMESTAMPS | PXU_TIMER_CHECK);
             if (gpuOn)
-                gen(kRing * kMarks, &q[0][0]);
+                pxuQueryGen(kRing * kMarks, &q[0][0]);
             std::fprintf(stderr, "[frame] port 6004: a second under 60%% of the usual frame rate is logged with librw's steps' times "
                                  "(GPU times %s; PS2X_6004_OFF=1 off)\n", gpuOn ? "from GL timestamps" : "not available");
         }
@@ -26679,14 +27549,13 @@ void main() { vec3 c = texture(texture0, uv).rgb; finalColor = vec4(max(c - vec3
             if (!pending[s])
                 return;
             pending[s] = false;
-            int ready = 0;
-            getiv(q[s][kMarks - 1], 0x8867u /* GL_QUERY_RESULT_AVAILABLE */, &ready);
+            const int ready = pxuQueryReadyInt(q[s][kMarks - 1]);
             if (!ready)
                 return;
             unsigned long long ts[kMarks] = {};
             for (int i = 0; i < kMarks; ++i)
                 if (hit[s][i])
-                    getu64(q[s][i], 0x8866u /* GL_QUERY_RESULT */, &ts[i]);
+                    ts[i] = pxuQueryValue64(q[s][i]);
             for (int i = 1; i < kMarks; ++i)
                 if (!hit[s][i])
                     ts[i] = ts[i - 1];
@@ -26729,7 +27598,7 @@ void main() { vec3 c = texture(texture0, uv).rgb; finalColor = vec4(max(c - vec3
             {
                 if (i != 0)
                     gfx::rlDrawRenderBatchActive(); // (raylib's queued draws first, so they land in the step that made them)
-                counter(q[slot][i], 0x8E28u /* GL_TIMESTAMP */);
+                pxuQueryTimestamp(q[slot][i]);
                 hit[slot][i] = true;
             }
             if (i == kMarks - 1)
@@ -26982,9 +27851,7 @@ void main() { vec3 c = texture(texture0, uv).rgb; finalColor = vec4(max(c - vec3
             for (const auto &s : wit->second.see)
                 see += s.on ? 1u : 0u;
         }
-        using GetError = unsigned int(PS2X_GLAPI *)();
-        static GetError getError = reinterpret_cast<GetError>(ps2x::glw::proc("glGetError"));
-        const unsigned int glErr = getError ? getError() : 0u;
+        const unsigned int glErr = pxuError(); // (port 10500)
         auto v = [](float x) { return x; };
         char probes[200] = "";
         if (black && drew3D)
@@ -27033,10 +27900,7 @@ void main() { vec3 c = texture(texture0, uv).rgb; finalColor = vec4(max(c - vec3
         gfx::rlDrawRenderBatchActive();
         gfx::rlEnableDepthMask();
         { // the viewer's RwCameraClear (2 or 7) clears the depth: the game's 3D under it doesn't hide the item
-            using ClearFn = void (*)(unsigned int);
-            static ClearFn clearFn = reinterpret_cast<ClearFn>(ps2x::glw::proc("glClear"));
-            if (clearFn)
-                clearFn(0x100u); // GL_DEPTH_BUFFER_BIT
+            pxuClear(0x100u); // GL_DEPTH_BUFFER_BIT (port 10500)
         }
         // port 7318: in a backdrop menu's 16:9 box, the item viewer's models with it
         // port 7320 (12-11 on 7318: the STATUS picture became an item icon after Options; black blinks in the
@@ -27050,10 +27914,9 @@ void main() { vec3 c = texture(texture0, uv).rgb; finalColor = vec4(max(c - vec3
         bool box7318 = g_box7318.on;
         if (box7318 && !off7320)
         {
-            using GetIntFn = void(PS2X_GLAPI *)(unsigned int, int *);
-            static GetIntFn getInt = reinterpret_cast<GetIntFn>(ps2x::glw::proc("glGetIntegerv"));
+            static const bool getInt = pxuCan(PXU_STATE); // (port 10500)
             if (getInt)
-                getInt(0x0BA2u, vp7320); // GL_VIEWPORT
+                pxuGetInt(0x0BA2u, vp7320); // GL_VIEWPORT
             box7318 = getInt && vp7320[0] == 0 && vp7320[1] == 0 && vp7320[2] == g_box7318.fw && vp7320[3] == g_box7318.fh;
             static int s_logs7320 = 0;
             if (!box7318 && s_logs7320 < 6)
@@ -27290,8 +28153,7 @@ void main() { vec3 c = texture(texture0, uv).rgb; finalColor = vec4(max(c - vec3
     // nearest pixel)
     void librwBlitScaled4439(unsigned fromFbo, int fw, int fh, unsigned toFbo, int tw, int th)
     {
-        using BlitFn = void (*)(int, int, int, int, int, int, int, int, unsigned, unsigned);
-        static BlitFn blitFn = reinterpret_cast<BlitFn>(ps2x::glw::proc("glBlitFramebuffer"));
+        static const auto blitFn = pxuCan(PXU_BLIT) ? pxuBlit : nullptr; // (port 10500)
         gfx::rlDrawRenderBatchActive();
         gfx::rlBindFramebuffer(gfx::RL_READ_FRAMEBUFFER, fromFbo);
         gfx::rlBindFramebuffer(gfx::RL_DRAW_FRAMEBUFFER, toFbo);
@@ -27436,12 +28298,7 @@ void main()
         // test on, and the 2D passes leave depth writes off, so ClearBackground didn't clear s_tmp's depth and
         // raylib's quad at depth ~1.0 failed against it: the photo came out empty. Both put back as they were after
         gfx::rlDrawRenderBatchActive();
-#if defined(_WIN32)
-        using IsEnabledFn4849 = unsigned char(__stdcall *)(unsigned int);
-#else
-        using IsEnabledFn4849 = unsigned char (*)(unsigned int);
-#endif
-        static IsEnabledFn4849 isOn4849 = reinterpret_cast<IsEnabledFn4849>(ps2x::glw::proc("glIsEnabled"));
+        static const auto isOn4849 = pxuCan(PXU_STATE) ? pxuIsEnabled : nullptr; // (port 10500)
         const bool fix4849 = !off4849();
         const bool depthWas = fix4849 && isOn4849 ? isOn4849(0x0B71u /* GL_DEPTH_TEST */) != 0 : true;
         const bool cullWas = fix4849 && isOn4849 ? isOn4849(0x0B44u /* GL_CULL_FACE */) != 0 : true;
@@ -27623,6 +28480,15 @@ void main()
                 }
     }
 
+    // port 9203 (12-14: "the theater stage mirror causes black blinks"; the run's log has no line from the mirror
+    // itself, only the doors' and menus' frames, so the blink can't be placed from it): BLACK BLINK PROBE, log only. While
+    // a mirror is in view (a second lit torch: the reflection's, 0226) and up to 1 s after, each picture as shown (after
+    // anti-aliasing / upscaling: 12-14, "with smaa on it caused geometry to turn black and blink") with a level
+    // in it is sampled at 3 x 3 pixels (OpenGL only); all 9 black, or 3+ more spots black than the picture before
+    // (8301 only reports 2 s of all black), is a blink: one line each (at most 40 a run) with the zone, the torch room's dark
+    // copy and light picture, the mirror spot, the flashlight / PSP switches, anti-aliasing and the triangles; a line every
+    // 30 s with the pictures checked and the blinks. PS2X_9203_OFF=1: no check, no lines
+    int64_t g_mirrorNs9203 = 0;   // (window thread) when a frame last had the reflection's torch lit
     void librwPreviewRender(int w, int h, float aspect)
     {
         const int64_t start7621 = nowNs7621(); // port 7621
@@ -27692,6 +28558,7 @@ void main()
             if (bc.sampling)
                 bc.lastSample = app::GetTime();
         }
+        ps2xLibrwPictureBegin10223(); // port 10223: one in-between state for this whole picture
         LibrwCam cam;
         {
             std::lock_guard<std::mutex> lock(s_librwCamMutex);
@@ -29010,19 +29877,14 @@ void main()
                     // kept, so no R11G11B10.) The order: RGBA16F, RGBA32F, RGBA8; 2160 logs the one got
                     if (smoothPic && !ps2xLightSmooth2161Old() && g.lightPic.texture.id)
                     {
-                        using GetTexLevelParam2 = void(PS2X_GLAPI *)(unsigned int, int, unsigned int, int *);
-                        using BindTex2 = void(PS2X_GLAPI *)(unsigned int, unsigned int);
-                        static GetTexLevelParam2 getLevel2 = reinterpret_cast<GetTexLevelParam2>(ps2x::glw::proc("glGetTexLevelParameteriv"));
-                        static BindTex2 bindTex2 = reinterpret_cast<BindTex2>(ps2x::glw::proc("glBindTexture"));
+                        static const bool canFormat2 = pxuCan(PXU_TEX_FORMAT); // (port 10500)
                         auto glFormatOf = [&](unsigned id)
                         {
                             int f = 0;
-                            if (getLevel2 && bindTex2 && id)
+                            if (canFormat2 && id)
                             {
                                 gfx::rlDrawRenderBatchActive();
-                                bindTex2(0x0DE1u, id);
-                                getLevel2(0x0DE1u, 0, 0x1003u, &f);
-                                bindTex2(0x0DE1u, 0u);
+                                f = pxuTexFormat(id);
                             }
                             return f;
                         };
@@ -29038,17 +29900,12 @@ void main()
                         gfx::SetTextureFilter(g.lightPic.texture, gfx::TEXTURE_FILTER_BILINEAR);
                     { // port 2160: the format the light picture really got (2158 asks for RGBA16F; librwPreviewTarget falls
                       // back to raylib's RGBA8 target when the framebuffer isn't complete), in the log and F9
-                        using GetTexLevelParam = void(PS2X_GLAPI *)(unsigned int, int, unsigned int, int *);
-                        using BindTex = void(PS2X_GLAPI *)(unsigned int, unsigned int);
-                        static GetTexLevelParam getLevel = reinterpret_cast<GetTexLevelParam>(ps2x::glw::proc("glGetTexLevelParameteriv"));
-                        static BindTex bindTex = reinterpret_cast<BindTex>(ps2x::glw::proc("glBindTexture"));
+                        static const bool canFormat = pxuCan(PXU_TEX_FORMAT); // (port 10500)
                         int fmtGl = 0;
-                        if (getLevel && bindTex && g.lightPic.texture.id)
+                        if (canFormat && g.lightPic.texture.id)
                         {
                             gfx::rlDrawRenderBatchActive();
-                            bindTex(0x0DE1u /* GL_TEXTURE_2D */, g.lightPic.texture.id);
-                            getLevel(0x0DE1u, 0, 0x1003u /* GL_TEXTURE_INTERNAL_FORMAT */, &fmtGl);
-                            bindTex(0x0DE1u, 0u);
+                            fmtGl = pxuTexFormat(g.lightPic.texture.id); // (GL_TEXTURE_INTERNAL_FORMAT)
                         }
                         g.lightPicGlFormat = fmtGl;
                         g.lightPicFloat = fmtGl == 0x881A /* GL_RGBA16F */ || fmtGl == 0x8814 /* GL_RGBA32F */;
@@ -29206,6 +30063,7 @@ void main()
                                     C[i * 4 + 2] = d.rgba[i * 4 + 2] >> 1;
                                     C[i * 4 + 3] = d.vertexAlpha ? d.rgba[i * 4 + 3] : 255;
                                 }
+                                g_tag8165 = "ground shadow in light picture"; // port 8165
                                 if (d.pos.size() % 9u == 0u && librwHostTris(gfx::rlGetShaderIdDefault(), kRaylibDefaultFs, d.pos, d.uv, C, texId))
                                 {
                                     g.groundShadowsInPic++;
@@ -29264,19 +30122,14 @@ void main()
                         gfx::rlEnableDepthMask();
                     }
                     {
-                        using IsEnabled = unsigned char(PS2X_GLAPI *)(unsigned int);
-                        using GetBool = void(PS2X_GLAPI *)(unsigned int, unsigned char *);
-                        using GetInt = void(PS2X_GLAPI *)(unsigned int, int *);
-                        static IsEnabled isEnabled = reinterpret_cast<IsEnabled>(ps2x::glw::proc("glIsEnabled"));
-                        static GetBool getBool = reinterpret_cast<GetBool>(ps2x::glw::proc("glGetBooleanv"));
-                        static GetInt getInt = reinterpret_cast<GetInt>(ps2x::glw::proc("glGetIntegerv"));
+                        static const bool canState = pxuCan(PXU_STATE); // (port 10500)
                         unsigned char m = 0;
                         int fn = 0;
-                        if (isEnabled && getBool && getInt)
+                        if (canState)
                         {
-                            getBool(0x0B72u /* GL_DEPTH_WRITEMASK */, &m);
-                            getInt(0x0B74u /* GL_DEPTH_FUNC */, &fn);
-                            g.lightPicZ[0] = isEnabled(0x0B71u /* GL_DEPTH_TEST */) ? 1 : 0;
+                            m = pxuGetBool(0x0B72u /* GL_DEPTH_WRITEMASK */) ? 1 : 0;
+                            pxuGetInt(0x0B74u /* GL_DEPTH_FUNC */, &fn);
+                            g.lightPicZ[0] = pxuIsEnabled(0x0B71u /* GL_DEPTH_TEST */) ? 1 : 0;
                             g.lightPicZ[1] = m ? 1 : 0;
                             g.lightPicZ[2] = fn;
                         }
@@ -29285,6 +30138,30 @@ void main()
                         const float vf[16] = {V.m0, V.m1, V.m2, V.m3, V.m4, V.m5, V.m6, V.m7, V.m8, V.m9, V.m10, V.m11, V.m12, V.m13, V.m14, V.m15};
                         std::memcpy(g.lightPicProj, pf, sizeof pf);
                         std::memcpy(g.lightPicView, vf, sizeof vf);
+                    }
+                    // port 9990 (redo of 8157: the mirror room's torch framedrop; see native/ps2x_lightpic_9990.c): the
+                    // dark copy drawn twice with the same program, first its depth only, then its colours with depth
+                    // LEQUAL and no depth writes, so the torch is worked out once per pixel and hidden pixels are thrown
+                    // away before shading. Only for the whole picture (part 0: part 2's torch is already depth equal,
+                    // no writes), with 2125's depth state, and not for the picture debug switch. PS2X_9990_OFF=1: one pass
+                    static const int locDepth9990 = gfx::GetShaderLocation(g.shader, "uLightPicDepth9990");
+                    static const auto glDepth9990 = pxuCan(PXU_STATE) ? pxuDepthFunc : nullptr; // (port 10500)
+                    const int passes9990 = partNow == 0 && !kPicDepthOld && kLightPicDebug() == 0 && locDepth9990 >= 0 &&
+                                                   glDepth9990 && ps2xLightPic9990On() ? 2 : 1;
+                    const int cutMeshes9990 = g.lightPicCutMeshes;
+                    for (int pass9990 = 0; pass9990 < passes9990; ++pass9990)
+                    {
+                    if (passes9990 == 2)
+                    {
+                        gfx::rlDrawRenderBatchActive();
+                        const int depthOnly = pass9990 == 0 ? 1 : 0;
+                        SetShaderValue(g.shader, locDepth9990, &depthOnly, gfx::SHADER_UNIFORM_INT);
+                        if (pass9990 == 1)
+                        {
+                            g.lightPicCutMeshes = cutMeshes9990; // (F9's count: the meshes of one pass)
+                            gfx::rlDisableDepthMask();
+                            glDepth9990(0x0203u /* GL_LEQUAL */);
+                        }
                     }
                     for (size_t mi = 0; mi < darkMeshes.size(); ++mi)
                     {
@@ -29330,6 +30207,152 @@ void main()
                             const float off = -1.0f;
                             SetShaderValue(g.shader, g.locLightPicCut, &off, gfx::SHADER_UNIFORM_FLOAT);
                             g.material.maps[gfx::MATERIAL_MAP_DIFFUSE].texture = g.white;
+                        }
+                    }
+                    }
+                    if (passes9990 == 2) // port 9990: back to 2125's state (depth writes on), uniform off
+                    {
+                        gfx::rlDrawRenderBatchActive();
+                        const int depthOff = 0;
+                        SetShaderValue(g.shader, locDepth9990, &depthOff, gfx::SHADER_UNIFORM_INT);
+                        gfx::rlEnableDepthMask();
+                        glDepth9990(g.lightPicZ[2] != 0 ? static_cast<unsigned int>(g.lightPicZ[2]) : 0x0203u); // (the function 2125 recorded)
+                    }
+                    ps2xLightPic9990Note(passes9990, static_cast<unsigned>(darkMeshes.size()));
+                    // port 9202 (12-14: "psp geometry causes a black area on the way back through the butcher's
+                    // shop"): PSP GEOMETRY adds the PSP's extra props into the room's normal level only (to_butchershop
+                    // front: 3560 triangles, its dark copy 3488), so the light picture has nothing for them, and where
+                    // nothing of the dark copy is behind a prop (a window, a doorway, the street) the picture stays the
+                    // clear black and the multiply turns the prop black. The normal level is now drawn into the light
+                    // picture after the dark copy, with its own colours, only where it is nearer than what the dark copy
+                    // left there (depth LESS and pushed back a little, so the walls both have keep the dark copy's light:
+                    // only the extra props, and holes, take it). Only when the normal level has more triangles than its
+                    // dark copy (PSP GEOMETRY on), so the PS2's own rooms are drawn as before. PS2X_9202_OFF=1: off
+                    static const bool on9202 = []
+                    {
+                        const char *e = std::getenv("PS2X_9202_OFF");
+                        const bool on = !(e && *e == '1');
+                        std::fprintf(stderr, "[librw] port 9202: PSP props in a torch room's light picture (PS2X_9202_OFF=1: off)%s\n", on ? "" : " - OFF");
+                        return on;
+                    }();
+                    if (on9202 && partNow != 2)
+                    {
+                        const uint32_t normal9202 = ps2xLibrwPreviewDarkNormal9202();
+                        const auto nw = normal9202 != 0u && normal9202 != g.darkWorld ? g.worlds.find(normal9202) : g.worlds.end();
+                        static const bool canState9202 = pxuCan(PXU_STATE); // (port 10500: the universal calls)
+                        if (nw != g.worlds.end() && !nw->second.meshes.empty() && nw->second.triangles > dw->second.triangles &&
+                            canState9202)
+                        {
+                            gfx::rlDrawRenderBatchActive();
+                            int fnWas = 0x0203; // (GL_LEQUAL)
+                            pxuGetInt(0x0B74u /* GL_DEPTH_FUNC */, &fnWas);
+                            gfx::rlEnableDepthTest();
+                            gfx::rlDisableDepthMask(); // (the dark copy's depth stays the picture's)
+                            pxuDepthFunc(0x0201u /* GL_LESS */);
+                            pxuEnable(0x8037u /* GL_POLYGON_OFFSET_FILL */, 1);
+                            pxuPolygonOffset(2.0f, 8.0f); // (pushed back: a surface both levels have fails, a prop in front passes)
+                            g.material.maps[gfx::MATERIAL_MAP_DIFFUSE].texture = g.white;
+                            // port 9603 (12-17, F9 01, ho_1_womensroom with PSP GEOMETRY: "the lighting looks bad"):
+                            // 9202 drew the normal level's extra props (the plant, the window panes, the bottle) into the
+                            // light picture with the normal level's own colours, the room as lit with its lights on, so
+                            // the multiply showed them white-washed in a dark room. Now they go in as dark as the dark
+                            // copy is next to the normal level: x (the dark copy's mean green / the normal level's),
+                            // worked out once per pair of levels from their colours. The torch still adds its light on
+                            // top. PS2X_9603_OFF=1: their own colours, as 9202
+                            static const bool on9603 = []
+                            {
+                                const char *e = std::getenv("PS2X_9603_OFF");
+                                const bool on = !(e && *e == '1');
+                                std::fprintf(stderr, "[librw] port 9603: PSP props in a torch room's light picture as dark as its dark copy (PS2X_9603_OFF=1: off)%s\n", on ? "" : " - OFF");
+                                return on;
+                            }();
+                            if (on9603 && g.locLightPicDim9603 >= 0)
+                            {
+                                if (g.dim9603Key[0] != nw->second.serial || g.dim9603Key[1] != dw->second.serial)
+                                {
+                                    auto meanGreen = [](const LibrwPreviewGpuWorld &gw, size_t &n)
+                                    {
+                                        double sum = 0.0;
+                                        n = 0;
+                                        for (const auto &m : gw.meshes)
+                                            if (m.first.colors != nullptr)
+                                                for (int v = 0; v < m.first.vertexCount; ++v)
+                                                {
+                                                    sum += m.first.colors[v * 4 + 1];
+                                                    ++n;
+                                                }
+                                        return n ? sum / static_cast<double>(n) : 0.0;
+                                    };
+                                    size_t nn = 0, nd = 0;
+                                    const double gn = meanGreen(nw->second, nn), gd = meanGreen(dw->second, nd);
+                                    float dim = 0.0f;
+                                    if (nn && nd && gn > 0.5 && gd < gn)
+                                        dim = static_cast<float>(1.0 - gd / gn);
+                                    g.dim9603Key[0] = nw->second.serial;
+                                    g.dim9603Key[1] = dw->second.serial;
+                                    g.dim9603 = dim;
+                                    std::fprintf(stderr, "[librw] port 9603: normal level 0x%x mean green %.1f (%zu vertices), dark copy 0x%x %.1f (%zu): its extra props x %.3f in the light picture\n",
+                                                 normal9202, gn, nn, g.darkWorld, gd, nd, 1.0f - dim);
+                                }
+                                SetShaderValue(g.shader, g.locLightPicDim9603, &g.dim9603, gfx::SHADER_UNIFORM_FLOAT);
+                            }
+                            // port 9606 (12-16 11:48 PM CT, F9 02 of ho_1_womensroom after 9603: "The lighting from the plant
+                            // still isn't fixed"): 9202 drew the extra props into the light picture as whole triangles, so a
+                            // plant's leaf cards (mostly clear texture) put their own dark square over the wall's light behind
+                            // them: lighter / darker squares around the leaves after the multiply. Each mesh is now cut by its
+                            // texture's alpha at the level's cut (0263's cutRef), as the dark copy's wires and grilles are.
+                            // PS2X_9606_OFF=1: whole, as 9202
+                            static const bool on9606 = []
+                            {
+                                const char *e = std::getenv("PS2X_9606_OFF");
+                                const bool on = !(e && *e == '1');
+                                std::fprintf(stderr, "[librw] port 9606: PSP props cut by their textures' alpha in a torch room's light picture (PS2X_9606_OFF=1: whole)%s\n", on ? "" : " - OFF");
+                                return on;
+                            }();
+                            for (const auto &mesh : nw->second.meshes)
+                            {
+                                bool cut9606 = false;
+                                if (on9606 && texturesOn && !mesh.second.empty())
+                                {
+                                    if (g.textures.find(mesh.second) == g.textures.end())
+                                        librwPreviewEnsureTexture(g, mesh.second, false);
+                                    auto ct9606 = g.textures.find(mesh.second);
+                                    if (ct9606 != g.textures.end() && ct9606->second.tex.id && (ct9606->second.mostlyClear || ct9606->second.partialAlpha))
+                                    {
+                                        g.material.maps[gfx::MATERIAL_MAP_DIFFUSE].texture = ct9606->second.tex;
+                                        SetShaderValue(g.shader, g.locLightPicCut, &cutRef, gfx::SHADER_UNIFORM_FLOAT);
+                                        cut9606 = true;
+                                    }
+                                }
+                                if (!librwHostDraw(g, g.shader, kLibrwPreviewFs, mesh.first, mesh.second, g.material,
+                                                   gfx::Matrix{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}))
+                                {
+                                    librwUnstub5602(g, g.material, mesh.second); // port 5602
+                                    gfx::DrawMesh(mesh.first, g.material, gfx::Matrix{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1});
+                                }
+                                if (cut9606) // port 9606: back to uncut white
+                                {
+                                    const float off9606 = -1.0f;
+                                    SetShaderValue(g.shader, g.locLightPicCut, &off9606, gfx::SHADER_UNIFORM_FLOAT);
+                                    g.material.maps[gfx::MATERIAL_MAP_DIFFUSE].texture = g.white;
+                                }
+                            }
+                            gfx::rlDrawRenderBatchActive();
+                            if (g.locLightPicDim9603 >= 0) // port 9603: the dark copy and everything else as stored
+                            {
+                                const float none = 0.0f;
+                                SetShaderValue(g.shader, g.locLightPicDim9603, &none, gfx::SHADER_UNIFORM_FLOAT);
+                            }
+                            pxuPolygonOffset(0.0f, 0.0f);
+                            pxuEnable(0x8037u, 0);
+                            pxuDepthFunc(static_cast<unsigned int>(fnWas));
+                            if (!kPicDepthOld)
+                                gfx::rlEnableDepthMask();
+                            static int s_logs9202 = 0;
+                            if (s_logs9202++ < 10)
+                                std::fprintf(stderr, "[librw] port 9202: torch room's normal level 0x%x (%zu triangles) has %zu more than its dark copy 0x%x: "
+                                                     "its extra props drawn into the light picture\n",
+                                             normal9202, nw->second.triangles, nw->second.triangles - dw->second.triangles, g.darkWorld);
                         }
                     }
                     gfx::rlDrawRenderBatchActive();
@@ -29409,6 +30432,7 @@ void main()
                                         static const std::vector<float> P = {0, 0, -1, 1, 0, -1, 1, 1, -1, 0, 0, -1, 1, 1, -1, 0, 1, -1};
                                         static const std::vector<float> T = {0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1};
                                         static const std::vector<unsigned char> C(24, 255);
+                                        g_tag8165 = "light picture softening"; // port 8165
                                         if (librwHostTrisEx(gfx::rlGetShaderIdDefault(), nullptr, kRaylibDefaultFs, P, T, C, src.id, true))
                                         {
                                             src = rt.texture;
@@ -29623,6 +30647,8 @@ void main()
             // Travis in front of it hides it). Only ORIGINAL in a torch room with a mirror (a second lit torch).
             // F9: mirror_spot. PS2X_LIBRW_MIRROR_SPOT=0: none
             g.mirrorSpot = 0;
+            if (cam.torch2) // port 9203: a mirror in view
+                g_mirrorNs9203 = librwSteadyNs();
             {
                 static const bool kMirrorSpot = []
                 {
@@ -29965,6 +30991,125 @@ void main()
                     k4423 = mHi != 0 && eLo != ~0ull && eLo >= mLo && eLo <= mHi + g.im3d.size() + 1u;
                     g.alphaPassInterleave4423 = k4423 ? 1 : 0;
                 }
+                // port 8164 (12-12, the draw queue, step 2: "let us continue with this as well"): the burning house's
+                // cutscene start sends ~54,000 effect draws a second to librw (sparks, embers, smoke: ~9 corners each),
+                // each one by itself (~9 us: GL state read, saved, set, vertices sent, drawn, put back). Now an effect
+                // draw whose blend, depth test / writes, texture and shader are the same as the draw just before it,
+                // with nothing drawn in between (no models of 4423's pass, no light picture shadow, no sprite drawn the
+                // GS's way, nothing left to raylib), is added to that one's vertices, and the run is drawn once at the
+                // first draw that differs: the same triangles in the same order with the same state, so the same
+                // picture. "[librw] port 8164" every 30 s. PS2X_8164_OFF=1: one draw each, as before
+                static const bool on8164 = []
+                {
+                    const char *e = std::getenv("PS2X_8164_OFF");
+                    const bool v = !(e && e[0] && e[0] != '0');
+                    std::fprintf(stderr, "[librw] port 8164: neighbouring effect draws with the same state drawn as one %s\n",
+                                 v ? "(on)" : "(off: PS2X_8164_OFF=1)");
+                    return v;
+                }();
+                struct Key8164
+                {
+                    int mode = 2, src = 0, dst = 0, eq = 0; // (mode 0 / 1: custom blend src dst eq; 2: alpha)
+                    bool zWrite = true, zTest = true;
+                    unsigned tex = 0u, prog = 0u;
+                    const char *fs = nullptr;
+                    bool operator==(const Key8164 &o) const
+                    {
+                        return mode == o.mode && src == o.src && dst == o.dst && eq == o.eq && zWrite == o.zWrite && zTest == o.zTest &&
+                               tex == o.tex && prog == o.prog && fs == o.fs;
+                    }
+                };
+                struct Pend8164
+                {
+                    bool on = false;
+                    Key8164 k;
+                    std::string name8167; // (port 8167: its texture, for 8137's GPU times)
+                    std::vector<float> P, T;
+                    std::vector<unsigned char> C;
+                };
+                static Pend8164 pend8164;
+                static std::string s_cur8167; // port 8167: the effect being set up's texture
+                static uint64_t s_in8164 = 0, s_out8164 = 0;
+                static int64_t s_at8164 = 0;
+                auto apply8164 = [](const Key8164 &k)
+                {
+                    if (k.mode != 2)
+                    {
+                        gfx::rlSetBlendFactors(k.src, k.dst, k.eq);
+                        gfx::rlSetBlendMode(gfx::RL_BLEND_CUSTOM);
+                    }
+                    else
+                        gfx::rlSetBlendMode(gfx::RL_BLEND_ALPHA);
+                    if (k.zWrite)
+                        gfx::rlEnableDepthMask();
+                    else
+                        gfx::rlDisableDepthMask();
+                    if (k.zTest)
+                        gfx::rlEnableDepthTest();
+                    else
+                        gfx::rlDisableDepthTest();
+                };
+                // the run so far, drawn with its own state (restore: the state the draw now being set up wants, put back)
+                auto flush8164 = [&](const Key8164 *restore)
+                {
+                    if (!pend8164.on)
+                        return;
+                    pend8164.on = false;
+                    ++s_out8164;
+                    const bool other = restore && !(*restore == pend8164.k);
+                    if (other)
+                        apply8164(pend8164.k);
+                    g_tag8165 = "effects joined (8164)"; // port 8165
+                    ps2xLibrwHostName8167(pend8164.name8167.c_str()); // port 8167
+                    if (!librwHostTris(pend8164.k.prog, pend8164.k.fs, pend8164.P, pend8164.T, pend8164.C, pend8164.k.tex))
+                    {
+                        gfx::rlBegin(gfx::RL_TRIANGLES); // (librw not drawing: raylib's way, as each draw's last resort did)
+                        gfx::rlSetTexture(pend8164.k.tex);
+                        for (size_t i = 0; i < pend8164.P.size() / 3u; ++i)
+                        {
+                            gfx::rlColor4ub(pend8164.C[i * 4], pend8164.C[i * 4 + 1], pend8164.C[i * 4 + 2], pend8164.C[i * 4 + 3]);
+                            gfx::rlTexCoord2f(pend8164.T[i * 2], pend8164.T[i * 2 + 1]);
+                            gfx::rlVertex3f(pend8164.P[i * 3], pend8164.P[i * 3 + 1], pend8164.P[i * 3 + 2]);
+                        }
+                        gfx::rlEnd();
+                        gfx::rlSetTexture(0);
+                        gfx::rlDrawRenderBatchActive();
+                    }
+                    if (other)
+                        apply8164(*restore);
+                };
+                // a draw sent to librw: added to the run when it can be, else the run first and this one by itself
+                auto join8164 = [&](const Key8164 &k, const std::vector<float> &P, const std::vector<float> &T,
+                                    const std::vector<unsigned char> &C) -> bool
+                {
+                    const size_t nv = P.size() / 3u;
+                    if (!on8164 || !ps2xLibrwDrawOn() || P.size() % 9u != 0u || T.size() < nv * 2u || C.size() < nv * 4u)
+                    {
+                        flush8164(&k);
+                        g_tag8165 = "effects"; // port 8165
+                        ps2xLibrwHostName8167(s_cur8167.c_str()); // port 8167
+                        return librwHostTris(k.prog, k.fs, P, T, C, k.tex);
+                    }
+                    if (pend8164.on && !(pend8164.k == k))
+                        flush8164(&k);
+                    ++s_in8164;
+                    if (!pend8164.on)
+                    {
+                        pend8164.on = true;
+                        pend8164.k = k;
+                        pend8164.name8167 = s_cur8167; // (port 8167)
+                        pend8164.P.assign(P.begin(), P.end());
+                        pend8164.T.assign(T.begin(), T.begin() + static_cast<std::ptrdiff_t>(nv * 2u));
+                        pend8164.C.assign(C.begin(), C.begin() + static_cast<std::ptrdiff_t>(nv * 4u));
+                    }
+                    else
+                    {
+                        pend8164.P.insert(pend8164.P.end(), P.begin(), P.end());
+                        pend8164.T.insert(pend8164.T.end(), T.begin(), T.begin() + static_cast<std::ptrdiff_t>(nv * 2u));
+                        pend8164.C.insert(pend8164.C.end(), C.begin(), C.begin() + static_cast<std::ptrdiff_t>(nv * 4u));
+                    }
+                    return true;
+                };
                 uint64_t seqDone4423 = 0;
                 auto modelsUpTo4423 = [&](uint64_t upTo)
                 {
@@ -29975,6 +31120,7 @@ void main()
                     if (!std::any_of(g.frameModels.begin(), g.frameModels.end(), [&](const Ps2xLibrwPreviewModel &pm)
                                      { return pm.alphaPass4418 && pm.drawSeq4423 >= lo && pm.drawSeq4423 < upTo; }))
                         return;
+                    flush8164(nullptr); // port 8164: the effects before these models first
                     gfx::rlDrawRenderBatchActive();
                     s_sc4419.seqLo4423 = lo;
                     s_sc4419.seqHi4423 = upTo;
@@ -29995,6 +31141,8 @@ void main()
                     const Ps2xLibrwPreviewIm3D &d = clip4884(fogged4412(d4412)); // (port 4884)
                     if (!(d.shadow ? shadowsOn : effectsOn) || d.pos.size() < 9u || d.heatHaze) // (0177: haze after)
                         continue;
+                    if (pend8164.on && g.groundShadowsInPic > 0 && librwShadowIntoLightPic(d)) // port 8164: the run first
+                        flush8164(nullptr);
                     if (g.groundShadowsInPic > 0 && librwShadowIntoLightPic(d)) // sho patch 0273: in the light picture
                         continue;
                     if (d.sprites && spritesFrom2D) // sho patch 0213
@@ -30059,6 +31207,366 @@ void main()
                         if (ct != g.cameraTex.end() && ct->second.rt.id)
                             texId = ct->second.rt.texture.id;
                     }
+                    s_cur8167 = d.texture.empty() ? std::string(d.shadow ? "(shadow)" : "(no texture)") : d.texture; // port 8167
+                    Key8164 k8164; // port 8164: this draw's state, as set above
+                    k8164.mode = glSrc >= 0 ? 0 : d.vertexAlpha ? 1 : 2;
+                    k8164.src = glSrc >= 0 ? glSrc : d.vertexAlpha ? glBlend(d.srcBlend) : 0;
+                    k8164.dst = glSrc >= 0 ? glDst : d.vertexAlpha ? glBlend(d.dstBlend) : 0;
+                    k8164.eq = glSrc >= 0 ? glEq : d.vertexAlpha ? 0x8006 : 0;
+                    k8164.zWrite = d.zWrite;
+                    k8164.zTest = d.zTest;
+                    k8164.tex = texId;
+                    // port 8165 (log only: the stairs cutscene's effects took 1.5 ms of GPU time a frame): how much of the
+                    // screen each effect texture covers (its triangles' PS2-screen area, 512 x 448 = 1 screen), every 5 s
+                    {
+                        static const bool on8165 = [] { const char *e = std::getenv("PS2X_8165_OFF"); return !(e && e[0] && e[0] != '0'); }();
+                        struct Cover8165
+                        {
+                            double area = 0.0;
+                            uint64_t draws = 0, tris = 0;
+                            double on8167 = 0.0, cur8167 = 0.0, worst8167 = 0.0; // port 8167: on the screen only; this frame; worst frame
+                        };
+                        // port 8167: a triangle's area inside the PS2 screen (-256..256 x -224..224), clipped edge by edge
+                        auto onScreen8167 = [](const double *x, const double *y) -> double
+                        {
+                            double px[12], py[12], qx[12], qy[12];
+                            int n = 3;
+                            for (int i = 0; i < 3; ++i)
+                            {
+                                px[i] = x[i];
+                                py[i] = y[i];
+                            }
+                            for (int e = 0; e < 4 && n > 0; ++e)
+                            {
+                                auto in = [e](double a, double b) { return e == 0 ? a >= -256.0 : e == 1 ? a <= 256.0 : e == 2 ? b >= -224.0 : b <= 224.0; };
+                                auto cut = [e](double ax, double ay, double bx, double by, double &ox, double &oy)
+                                {
+                                    const double lim = e == 0 ? -256.0 : e == 1 ? 256.0 : e == 2 ? -224.0 : 224.0;
+                                    const double t = e < 2 ? (lim - ax) / (bx - ax) : (lim - ay) / (by - ay);
+                                    ox = ax + (bx - ax) * t;
+                                    oy = ay + (by - ay) * t;
+                                };
+                                int m = 0;
+                                for (int i = 0; i < n && m < 10; ++i)
+                                {
+                                    const int j = (i + 1) % n;
+                                    const bool ii = in(px[i], py[i]), jj = in(px[j], py[j]);
+                                    if (ii)
+                                    {
+                                        qx[m] = px[i];
+                                        qy[m++] = py[i];
+                                    }
+                                    if (ii != jj)
+                                    {
+                                        cut(px[i], py[i], px[j], py[j], qx[m], qy[m]);
+                                        ++m;
+                                    }
+                                }
+                                n = m;
+                                for (int i = 0; i < n; ++i)
+                                {
+                                    px[i] = qx[i];
+                                    py[i] = qy[i];
+                                }
+                            }
+                            double a = 0.0;
+                            for (int i = 0; i < n; ++i)
+                            {
+                                const int j = (i + 1) % n;
+                                a += px[i] * py[j] - px[j] * py[i];
+                            }
+                            return std::fabs(a) * 0.5;
+                        };
+                        static std::map<std::string, Cover8165> s_cover8165;
+                        static int64_t s_atCover8165 = 0;
+                        static uint64_t s_lastFrame8165 = 0, s_frames8165 = 0;
+                        if (on8165)
+                        {
+                            const uint64_t fr = static_cast<uint64_t>(ps2xNowNs() / 1000ull); // (a new frame: > 0.5 ms since the last draw here)
+                            if (fr - s_lastFrame8165 > 500u)
+                            {
+                                ++s_frames8165;
+                                for (auto &kv : s_cover8165) // (port 8167: the frame before, into each one's worst)
+                                {
+                                    kv.second.worst8167 = std::max(kv.second.worst8167, kv.second.cur8167);
+                                    kv.second.cur8167 = 0.0;
+                                }
+                            }
+                            s_lastFrame8165 = fr;
+                            const float vw0 = std::fabs(cam.viewWindow[0]) > 1e-6f ? std::fabs(cam.viewWindow[0]) : 1.0f;
+                            const float vw1 = std::fabs(cam.viewWindow[1]) > 1e-6f ? std::fabs(cam.viewWindow[1]) : 1.0f;
+                            const float nearZ = std::max(cam.nearPlane, 1e-3f);
+                            Cover8165 &cv = s_cover8165[d.texture.empty() ? std::string(d.shadow ? "(shadow)" : "(no texture)") : d.texture];
+                            ++cv.draws;
+                            for (size_t t = 0; t + 9u <= d.pos.size(); t += 9u)
+                            {
+                                float sx[3], sy[3];
+                                double ux[3] = {0.0, 0.0, 0.0}, uy[3] = {0.0, 0.0, 0.0}; // (port 8167: not clamped)
+                                bool ok = true;
+                                for (int i = 0; i < 3 && ok; ++i)
+                                {
+                                    const float *q = &d.pos[t + i * 3u];
+                                    const float dx = q[0] - cam.pos[0], dy = q[1] - cam.pos[1], dz = q[2] - cam.pos[2];
+                                    const float z = dx * cam.at[0] + dy * cam.at[1] + dz * cam.at[2];
+                                    ok = z >= nearZ;
+                                    if (ok)
+                                    {
+                                        ux[i] = (dx * cam.right[0] + dy * cam.right[1] + dz * cam.right[2]) / (z * vw0) * 256.0;
+                                        uy[i] = (dx * cam.up[0] + dy * cam.up[1] + dz * cam.up[2]) / (z * vw1) * 224.0;
+                                        sx[i] = std::clamp((dx * cam.right[0] + dy * cam.right[1] + dz * cam.right[2]) / (z * vw0) * 256.0f, -768.0f, 768.0f);
+                                        sy[i] = std::clamp((dx * cam.up[0] + dy * cam.up[1] + dz * cam.up[2]) / (z * vw1) * 224.0f, -672.0f, 672.0f);
+                                    }
+                                }
+                                if (!ok)
+                                    continue;
+                                ++cv.tris;
+                                cv.area += 0.5 * std::fabs(static_cast<double>((sx[1] - sx[0]) * (sy[2] - sy[0]) - (sx[2] - sx[0]) * (sy[1] - sy[0])));
+                                {
+                                    const double a8167 = onScreen8167(ux, uy); // port 8167
+                                    cv.on8167 += a8167;
+                                    cv.cur8167 += a8167;
+                                }
+                            }
+                            const int64_t now = static_cast<int64_t>(ps2xNowNs() / 1000000ull);
+                            if (s_atCover8165 == 0)
+                                s_atCover8165 = now;
+                            else if (now - s_atCover8165 >= 5000 && s_frames8165 > 0u)
+                            {
+                                std::vector<std::pair<double, std::string>> top;
+                                for (const auto &kv : s_cover8165)
+                                    top.push_back({kv.second.area, kv.first});
+                                std::sort(top.rbegin(), top.rend());
+                                std::string line;
+                                for (size_t i = 0; i < top.size() && i < 6u; ++i)
+                                {
+                                    const Cover8165 &c = s_cover8165[top[i].second];
+                                    char b[300];
+                                    std::snprintf(b, sizeof b, "%s%s %.2f screens (%.1f draws, %.0f triangles; port 8167: %.2f screens on the screen itself, worst frame %.2f)",
+                                                  i ? ", " : "", top[i].second.c_str(),
+                                                  c.area / (512.0 * 448.0) / static_cast<double>(s_frames8165),
+                                                  static_cast<double>(c.draws) / static_cast<double>(s_frames8165),
+                                                  static_cast<double>(c.tris) / static_cast<double>(s_frames8165),
+                                                  c.on8167 / (512.0 * 448.0) / static_cast<double>(s_frames8165),
+                                                  std::max(c.worst8167, c.cur8167) / (512.0 * 448.0));
+                                    line += b;
+                                }
+                                std::fprintf(stderr, "[librw] port 8165: effects a frame by texture (screen area covered): %s\n", line.c_str());
+                                s_cover8165.clear();
+                                s_frames8165 = 0;
+                                s_atCover8165 = now;
+                            }
+                        }
+                    }
+                    // port 8902 (12-12, the burning house's stairs cutscene: 8165 found one fog draw, fx_fog2_alpha, ~280
+                    // camera-facing puffs piled ~80 deep, covering the screen 75-90 times a frame; TEST, off by default:
+                    // play_8902_on.bat / PS2X_8902_ON=1): an effect draw that covers 3 screens or more (and writes no depth,
+                    // blended see-through or added) is drawn into a smaller picture (1/2 the size each way, PS2X_8902_SCALE=
+                    // 2 / 3 / 4) holding the frame's depth (copied), then laid over the frame once, bilinear. The picture
+                    // keeps the puffs' sum and how much of the frame shows through them, so the blend comes out as one at
+                    // full size would (same order, same factors; the frame's alpha is left as it was). Drawn with raylib's
+                    // plain effect shader (not 2139's softening). PS2X_8902_COVER=<screens>: the 3 changed
+                    {
+                        static const bool on8902 = []
+                        {
+                            const char *e = std::getenv("PS2X_8902_ON");
+                            const bool v = e && e[0] == '1';
+                            std::fprintf(stderr, "[librw] port 8902: big see-through effects at lower resolution %s\n", v ? "ON (test)" : "off (PS2X_8902_ON=1: on)");
+                            return v;
+                        }();
+                        static const int scale8902 = []
+                        {
+                            const char *e = std::getenv("PS2X_8902_SCALE");
+                            const int v = e && *e ? std::atoi(e) : 2;
+                            return v >= 2 && v <= 4 ? v : 2;
+                        }();
+                        static const double cover8902 = []
+                        {
+                            const char *e = std::getenv("PS2X_8902_COVER");
+                            const double v = e && *e ? std::atof(e) : 3.0;
+                            return v > 0.0 ? v : 3.0;
+                        }();
+                        static bool s_broken8902 = false;
+                        static gfx::RenderTexture2D s_low8902{};
+                        static int s_lowW8902 = 0, s_lowH8902 = 0;
+                        static uint64_t s_draws8902 = 0, s_tris8902 = 0;
+                        static int64_t s_at8902 = 0;
+                        // its blend: colour (src, dst) as the frame's; how much of the frame shows through (dst alpha factor)
+                        int src8902 = k8164.mode == 2 ? 0x0302 : k8164.src, dst8902 = k8164.mode == 2 ? 0x0303 : k8164.dst;
+                        const int eq8902 = k8164.mode == 2 ? 0x8006 : k8164.eq;
+                        const bool blendOk8902 = (src8902 == 0x0302 || src8902 == 1) && (dst8902 == 0x0303 || dst8902 == 1) && eq8902 == 0x8006;
+                        bool take8902 = ps2xFogSmall8903(on8902) /* (port 8903: End toggles it) */ && !s_broken8902 && blendOk8902 && !d.zWrite && !d.shadow && !d.fromCamera && tex && w > 16 && h > 16 &&
+                                        g.target.id && g.target.depth.id && d.pos.size() % 9u == 0u && d.pos.size() >= 9u * 16u &&
+                                        d.uv.size() / 2u >= d.pos.size() / 3u && d.rgba.size() / 4u >= d.pos.size() / 3u;
+                        if (take8902)
+                        {
+                            const float vw0 = std::fabs(cam.viewWindow[0]) > 1e-6f ? std::fabs(cam.viewWindow[0]) : 1.0f;
+                            const float vw1 = std::fabs(cam.viewWindow[1]) > 1e-6f ? std::fabs(cam.viewWindow[1]) : 1.0f;
+                            const float nearZ = std::max(cam.nearPlane, 1e-3f);
+                            double area = 0.0;
+                            for (size_t t = 0; t + 9u <= d.pos.size(); t += 9u)
+                            {
+                                float sx[3], sy[3];
+                                bool ok = true;
+                                for (int i = 0; i < 3 && ok; ++i)
+                                {
+                                    const float *q = &d.pos[t + i * 3u];
+                                    const float dx = q[0] - cam.pos[0], dy = q[1] - cam.pos[1], dz = q[2] - cam.pos[2];
+                                    const float z = dx * cam.at[0] + dy * cam.at[1] + dz * cam.at[2];
+                                    ok = z >= nearZ;
+                                    if (ok)
+                                    {
+                                        sx[i] = std::clamp((dx * cam.right[0] + dy * cam.right[1] + dz * cam.right[2]) / (z * vw0) * 256.0f, -384.0f, 384.0f);
+                                        sy[i] = std::clamp((dx * cam.up[0] + dy * cam.up[1] + dz * cam.up[2]) / (z * vw1) * 224.0f, -336.0f, 336.0f);
+                                    }
+                                }
+                                if (ok)
+                                    area += 0.5 * std::fabs(static_cast<double>((sx[1] - sx[0]) * (sy[2] - sy[0]) - (sx[2] - sx[0]) * (sy[1] - sy[0])));
+                            }
+                            take8902 = area / (512.0 * 448.0) >= cover8902;
+                        }
+                        static const bool can8902 = pxuCan(PXU_TARGETS | PXU_BLIT | PXU_STATE); // (port 10500: the universal calls)
+                        if (take8902 && !can8902)
+                        {
+                            s_broken8902 = true;
+                            take8902 = false;
+                            std::fprintf(stderr, "[librw] port 8902: off: drawing calls missing\n");
+                        }
+                        if (take8902)
+                        {
+                            const int lw = std::max(1, w / scale8902), lh = std::max(1, h / scale8902);
+                            if (!s_low8902.id || s_lowW8902 != lw || s_lowH8902 != lh)
+                            {
+                                gfx::rlDrawRenderBatchActive();
+                                if (s_low8902.id)
+                                    gfx::UnloadRenderTexture(s_low8902);
+                                s_low8902 = librwPreviewTarget(lw, lh, gfx::PIXELFORMAT_UNCOMPRESSED_R16G16B16A16);
+                                s_lowW8902 = lw;
+                                s_lowH8902 = lh;
+                                gfx::SetTextureFilter(s_low8902.texture, gfx::TEXTURE_FILTER_BILINEAR);
+                                gfx::SetTextureWrap(s_low8902.texture, gfx::TEXTURE_WRAP_CLAMP);
+                                gfx::rlEnableFramebuffer(g.target.id); // (making it unbound the frame)
+                                std::fprintf(stderr, "[librw] port 8902: smaller picture %d x %d made for %d x %d\n", lw, lh, w, h);
+                            }
+                            flush8164(&k8164); // (port 8164: the run before it, at full size)
+                            gfx::rlDrawRenderBatchActive();
+                            // port 8904 (12-12: the 8902 run looked ~50 fps slower): glGetError and glIsEnabled make
+                            // the driver's own thread catch up (a wait on the CPU); now asked only for the first 4 uses
+                            // (the depth copy either works on this PC or not), no culling read (the quad faces the camera).
+                            // Also the CPU time of this path is added to the 30 s line. PS2X_8904_OFF=1: as 8902
+                            static const bool on8904 = [] { const char *e = std::getenv("PS2X_8904_OFF"); return !(e && e[0] && e[0] != '0'); }();
+                            static int s_checks8904 = 0;
+                            const bool check8904 = !on8904 || s_checks8904 < 4;
+                            if (check8904)
+                                ++s_checks8904;
+                            static double s_cpuMs8904 = 0.0;
+                            const auto t8904 = std::chrono::steady_clock::now();
+                            while (check8904 && pxuError() != 0u) // (earlier errors: not this port's)
+                            {
+                            }
+                            // the frame's depth, copied small (nearest: depth can't be blended)
+                            pxuBindFramebuffer(0x8CA8u /* GL_READ_FRAMEBUFFER */, g.target.id);
+                            pxuBindFramebuffer(0x8CA9u /* GL_DRAW_FRAMEBUFFER */, s_low8902.id);
+                            pxuBlit(0, 0, w, h, 0, 0, lw, lh, 0x00000100u /* GL_DEPTH_BUFFER_BIT */, 0x2600u /* GL_NEAREST */);
+                            gfx::rlEnableFramebuffer(s_low8902.id);
+                            if (check8904 && pxuError() != 0u)
+                            {
+                                s_broken8902 = true;
+                                gfx::rlEnableFramebuffer(g.target.id);
+                                std::fprintf(stderr, "[librw] port 8902: off: the frame's depth can't be copied small (OpenGL error)\n");
+                            }
+                            else
+                            {
+                                gfx::rlViewport(0, 0, lw, lh);
+                                gfx::rlColorMask(true, true, true, true);
+                                pxuClearColor(0.0f, 0.0f, 0.0f, 1.0f); // (nothing added yet; all the frame shows through)
+                                pxuClear(0x00004000u /* GL_COLOR_BUFFER_BIT */);
+                                // colour: the draw's own factors; alpha: what's left of the frame (x (1 - a) per layer, or kept)
+                                gfx::rlSetBlendFactorsSeparate(src8902, dst8902, 0 /* GL_ZERO */, dst8902 == 1 ? 1 : 0x0303, 0x8006, 0x8006);
+                                gfx::rlSetBlendMode(gfx::RL_BLEND_CUSTOM_SEPARATE);
+                                gfx::rlDisableDepthMask();
+                                if (d.zTest)
+                                    gfx::rlEnableDepthTest();
+                                else
+                                    gfx::rlDisableDepthTest();
+                                static std::vector<unsigned char> C8902;
+                                const size_t nv = d.pos.size() / 3u;
+                                C8902.assign(d.rgba.begin(), d.rgba.begin() + static_cast<std::ptrdiff_t>(nv * 4u));
+                                if (!d.vertexAlpha)
+                                    for (size_t i = 0; i < nv; ++i)
+                                        C8902[i * 4 + 3] = 255;
+                                g_tag8165 = "effects small (8902)"; // port 8165
+                                ps2xLibrwHostName8167(("small " + s_cur8167).c_str()); // port 8167
+                                static std::vector<float> T8902;
+                                T8902.assign(d.uv.begin(), d.uv.begin() + static_cast<std::ptrdiff_t>(nv * 2u));
+                                if (!librwHostTris(gfx::rlGetShaderIdDefault(), kRaylibDefaultFs, d.pos, T8902, C8902, texId))
+                                {
+                                    gfx::rlBegin(gfx::RL_TRIANGLES);
+                                    gfx::rlSetTexture(texId);
+                                    for (size_t i = 0; i < nv; ++i)
+                                    {
+                                        gfx::rlColor4ub(C8902[i * 4], C8902[i * 4 + 1], C8902[i * 4 + 2], C8902[i * 4 + 3]);
+                                        gfx::rlTexCoord2f(d.uv[i * 2], d.uv[i * 2 + 1]);
+                                        gfx::rlVertex3f(d.pos[i * 3], d.pos[i * 3 + 1], d.pos[i * 3 + 2]);
+                                    }
+                                    gfx::rlEnd();
+                                    gfx::rlSetTexture(0);
+                                }
+                                gfx::rlDrawRenderBatchActive();
+                                // laid over the frame once: frame x (what shows through) + the puffs' sum; the frame's alpha kept
+                                gfx::rlEnableFramebuffer(g.target.id);
+                                gfx::rlViewport(0, 0, w, h);
+                                const bool cull8902 = !on8904 && pxuIsEnabled(0x0B44u /* GL_CULL_FACE */) != 0;
+                                if (!on8904)
+                                    gfx::rlDisableBackfaceCulling();
+                                gfx::rlDisableDepthTest();
+                                gfx::rlDisableDepthMask();
+                                gfx::rlColorMask(true, true, true, false);
+                                gfx::rlSetBlendFactors(1 /* GL_ONE */, 0x0302 /* GL_SRC_ALPHA */, 0x8006);
+                                gfx::rlSetBlendMode(gfx::RL_BLEND_CUSTOM);
+                                gfx::rlMatrixMode(gfx::RL_PROJECTION);
+                                gfx::rlPushMatrix();
+                                gfx::rlLoadIdentity();
+                                gfx::rlMatrixMode(gfx::RL_MODELVIEW);
+                                gfx::rlPushMatrix();
+                                gfx::rlLoadIdentity();
+                                gfx::rlBegin(gfx::RL_TRIANGLES);
+                                gfx::rlSetTexture(s_low8902.texture.id);
+                                const float qv[6][4] = {{-1, -1, 0, 0}, {1, -1, 1, 0}, {1, 1, 1, 1}, {-1, -1, 0, 0}, {1, 1, 1, 1}, {-1, 1, 0, 1}};
+                                for (const auto &v : qv)
+                                {
+                                    gfx::rlColor4ub(255, 255, 255, 255);
+                                    gfx::rlTexCoord2f(v[2], v[3]);
+                                    gfx::rlVertex3f(v[0], v[1], 0.0f);
+                                }
+                                gfx::rlEnd();
+                                gfx::rlSetTexture(0);
+                                gfx::rlDrawRenderBatchActive();
+                                gfx::rlMatrixMode(gfx::RL_PROJECTION);
+                                gfx::rlPopMatrix();
+                                gfx::rlMatrixMode(gfx::RL_MODELVIEW);
+                                gfx::rlPopMatrix();
+                                gfx::rlColorMask(true, true, true, true);
+                                if (cull8902)
+                                    gfx::rlEnableBackfaceCulling();
+                                s_cpuMs8904 += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t8904).count(); // (port 8904)
+                                apply8164(k8164); // (this draw's state back, for what follows)
+                                ++s_draws8902;
+                                s_tris8902 += nv / 3u;
+                                if (const int64_t now8902 = static_cast<int64_t>(ps2xNowNs() / 1000000ull); s_at8902 == 0)
+                                    s_at8902 = now8902;
+                                else if (now8902 - s_at8902 >= 30000)
+                                {
+                                    std::fprintf(stderr, "[librw] port 8902: last 30 s: %llu big effect draws (%llu triangles) drawn at 1/%d size; port 8904: %.3f ms CPU each\n",
+                                                 static_cast<unsigned long long>(s_draws8902), static_cast<unsigned long long>(s_tris8902), scale8902,
+                                                 s_draws8902 ? s_cpuMs8904 / static_cast<double>(s_draws8902) : 0.0);
+                                    s_draws8902 = s_tris8902 = 0u;
+                                    s_cpuMs8904 = 0.0;
+                                    s_at8902 = now8902;
+                                }
+                                continue;
+                            }
+                        }
+                    }
                     // sho patch 0268: the fog before the hospital. the 11-09 12:13 list: "white streaks across screen like
                     // it is fog but looks really bad before hospital" (capture 01, the bench: the GS shows a faint haze,
                     // librw a whitish veil, about 2.5 x as strong). The town's fog is ~850 sprites of fx_fog_alpha with
@@ -30075,14 +31583,7 @@ void main()
                         const char *e = std::getenv("PS2X_LIBRW_SPRITES_GS_BLEND");
                         return !(e && *e == '0');
                     }();
-                    using TexBarrier = void(PS2X_GLAPI *)();
-                    static TexBarrier texBarrier = []
-                    {
-                        void *f = reinterpret_cast<void *>(ps2x::glw::proc("glTextureBarrier"));
-                        if (!f)
-                            f = reinterpret_cast<void *>(ps2x::glw::proc("glTextureBarrierNV"));
-                        return reinterpret_cast<TexBarrier>(f);
-                    }();
+                    static const auto texBarrier = pxuCan(PXU_BARRIER) ? pxuTextureBarrier : nullptr; // (port 10500)
                     g.gsBlendBarrier = texBarrier != nullptr;
                     // port 5521: not with the VU1's drops (11-30 12:17 AM CT: "outside runs really bad compared to
                     // inside"). This drew each of the town's ~850 fog sprites alone with a GL texture barrier before it,
@@ -30094,6 +31595,7 @@ void main()
                     if (kSpritesGsBlend && (!ps2xFogClip5521On() || kGsBlend5521) && texBarrier && d.sprites && d.vertexAlpha && ga == 0x44u && g.gsBlendShader.id &&
                         g.target.texture.id && d.pos.size() % 18u == 0u && d.rgba.size() / 4u >= d.pos.size() / 3u && d.uv.size() / 2u >= d.pos.size() / 3u)
                     {
+                        flush8164(&k8164); // port 8164: the run first
                         gfx::rlDrawRenderBatchActive();
                         gfx::rlSetBlendFactors(1, 0, 0x8006 /* GL_FUNC_ADD: the shader's colour as it is */);
                         gfx::rlSetBlendMode(gfx::RL_BLEND_CUSTOM);
@@ -30112,6 +31614,8 @@ void main()
                                 C.assign(d.rgba.begin() + static_cast<std::ptrdiff_t>(q * 4u), d.rgba.begin() + static_cast<std::ptrdiff_t>((q + 6u) * 4u));
                                 unsigned program = 0u;
                                 const char *vs = nullptr, *fs = nullptr;
+                                g_tag8165 = "effect sprite GS blend (0268)"; // port 8165
+                                ps2xLibrwHostName8167(s_cur8167.c_str()); // port 8167
                                 if (librwCurrentShader(program, vs, fs) && librwTrisCurrent(program, vs, fs, P, T, C, texId))
                                 {
                                     g.gsBlendSprites++;
@@ -30180,18 +31684,25 @@ void main()
                                     }
                                     const gfx::Shader &sh = sit->second;
                                     auto fit = s_softFs.find(key);
+                                    Key8164 ks8164 = k8164; // (port 8164: this shader)
+                                    ks8164.prog = sh.id;
+                                    ks8164.fs = fit != s_softFs.end() ? fit->second.c_str() : nullptr;
                                     if (sh.id && sh.id != gfx::rlGetShaderIdDefault() && fit != s_softFs.end() &&
-                                        librwHostTris(sh.id, fit->second.c_str(), d.pos, d.uv, C, texId))
+                                        join8164(ks8164, d.pos, d.uv, C)) // (port 8164: was librwHostTris)
                                     {
                                         ++g.ps2SoftenDraws;
                                         continue;
                                     }
                                 }
                             }
-                            if (librwHostTris(gfx::rlGetShaderIdDefault(), kRaylibDefaultFs, d.pos, d.uv, C, texId))
+                            Key8164 kd8164 = k8164; // (port 8164: raylib's default shader)
+                            kd8164.prog = gfx::rlGetShaderIdDefault();
+                            kd8164.fs = kRaylibDefaultFs;
+                            if (join8164(kd8164, d.pos, d.uv, C)) // (port 8164: was librwHostTris)
                                 continue;
                         }
                     }
+                    flush8164(&k8164); // port 8164: the run first (this one left to raylib)
                     // (sho patch 0149: after rlBegin -- rlBegin of a new draw mode starts on raylib's default texture,
                     // so 0144 drew every effect and shadow untextured)
                     gfx::rlBegin(gfx::RL_TRIANGLES);
@@ -30208,7 +31719,18 @@ void main()
                 }
                 if (phase4419 == 1) // port 4423: the pass's models after its last effect
                     modelsUpTo4423(~0ull);
+                flush8164(nullptr); // port 8164: the last run
                 } // (port 4419: the two parts)
+                if (const int64_t now8164 = static_cast<int64_t>(ps2xNowNs() / 1000000ull); s_at8164 == 0) // port 8164
+                    s_at8164 = now8164;
+                else if (now8164 - s_at8164 >= 30000)
+                {
+                    if (on8164)
+                        std::fprintf(stderr, "[librw] port 8164: last 30 s: %llu effect draws sent to librw as %llu\n",
+                                     static_cast<unsigned long long>(s_in8164), static_cast<unsigned long long>(s_out8164));
+                    s_in8164 = s_out8164 = 0u;
+                    s_at8164 = now8164;
+                }
                 gfx::rlDrawRenderBatchActive();
                 gfx::rlSetBlendMode(gfx::RL_BLEND_ALPHA);
                 gfx::rlEnableDepthMask();
@@ -30467,14 +31989,10 @@ void main()
             // small diamond on Travis's chest, and the ghosts never. Now librw counts the quad's pixels that pass its
             // depth test (a GL occlusion query, read a frame later so nothing waits), sets the whole picture's alpha to
             // that share, and the glows read it. F9: flare_occlusion ... visible=. PS2X_LIBRW_FLARE_SHARE=0: 0266's way
-            using GenQueries = void(PS2X_GLAPI *)(int, unsigned *);
-            using QueryFn = void(PS2X_GLAPI *)(unsigned, unsigned);
-            using EndQuery = void(PS2X_GLAPI *)(unsigned);
-            using GetQueryUi = void(PS2X_GLAPI *)(unsigned, unsigned, unsigned *);
-            static GenQueries genQueries = reinterpret_cast<GenQueries>(ps2x::glw::proc("glGenQueries"));
-            static QueryFn beginQuery = reinterpret_cast<QueryFn>(ps2x::glw::proc("glBeginQuery"));
-            static EndQuery endQuery = reinterpret_cast<EndQuery>(ps2x::glw::proc("glEndQuery"));
-            static GetQueryUi getQueryUi = reinterpret_cast<GetQueryUi>(ps2x::glw::proc("glGetQueryObjectuiv"));
+            // port 10500 (12-18, native VULKAN: "the glow when facing the camera is still a diamond"): the shared
+            // base had no occlusion queries, so this fell back to the old way (the glow only inside the quad: the
+            // diamond). The query now goes through the universal calls, which the Vulkan backend answers too
+            static const bool canQueries = pxuCan(PXU_QUERIES);
             static const bool kShare = []
             {
                 const char *e = std::getenv("PS2X_LIBRW_FLARE_SHARE");
@@ -30488,18 +32006,14 @@ void main()
             static unsigned s_flareQuery = 0u;
             static bool s_flarePending = false;
             static float s_flareArea = 0.0f, s_flareShare = 0.0f;
-            const bool share = kShare && genQueries && beginQuery && endQuery && getQueryUi;
+            const bool share = kShare && canQueries;
             if (share && s_flareQuery == 0u)
-                genQueries(1, &s_flareQuery);
+                pxuQueryGen(1, &s_flareQuery);
             if (share && s_flarePending && s_flareQuery != 0u)
             {
-                constexpr unsigned GL_QUERY_RESULT_ = 0x8866u, GL_QUERY_RESULT_AVAILABLE_ = 0x8867u;
-                unsigned avail = 0u;
-                getQueryUi(s_flareQuery, GL_QUERY_RESULT_AVAILABLE_, &avail);
-                if (avail)
+                if (pxuQueryReady(s_flareQuery))
                 {
-                    unsigned passed = 0u;
-                    getQueryUi(s_flareQuery, GL_QUERY_RESULT_, &passed);
+                    const unsigned passed = pxuQueryValue(s_flareQuery);
                     s_flareShare = s_flareArea > 0.5f ? std::clamp(static_cast<float>(passed) / s_flareArea, 0.0f, 1.0f) : 0.0f;
                     s_flarePending = false;
                 }
@@ -30521,7 +32035,7 @@ void main()
                 gfx::rlPushMatrix();
                 gfx::rlScalef(sx, sy, 1.0f);
                 if (count)
-                    beginQuery(0x8914u /* GL_SAMPLES_PASSED */, s_flareQuery);
+                    pxuQueryBegin(0x8914u /* GL_SAMPLES_PASSED */, s_flareQuery);
                 for (const Ps2xUi2DDraw &d : f.draws)
                 {
                     if (!(d.pass == Ps2xUi2DDraw::kSkipped && d.why == Ps2xUi2DDraw::kDepthTestedAfter3D && d.texKey == 0u && !d.sprite) ||
@@ -30564,7 +32078,7 @@ void main()
                 }
                 if (count)
                 {
-                    endQuery(0x8914u);
+                    pxuQueryEnd(0x8914u);
                     s_flarePending = true;
                     s_flareArea = area;
                 }
@@ -31618,8 +33132,18 @@ void main()
             s_first = false;
             pspLine("settings at the first picture");
         }
-        using ReadPixels8301 = void(PS2X_GLAPI *)(int, int, int, int, unsigned int, unsigned int, void *);
-        static ReadPixels8301 readPixels = reinterpret_cast<ReadPixels8301>(ps2x::glw::proc("glReadPixels"));
+        // port 8901 (12-12, looking for CPU / GPU waits: this read makes the CPU wait for the GPU twice a second):
+        // the pixel check only when asked, PS2X_8301_ON=1; the settings line above stays. PS2X_8901_OFF=1: on as 8301
+        static const bool s_read8901 = []
+        {
+            const char *on = std::getenv("PS2X_8301_ON"), *off = std::getenv("PS2X_8901_OFF");
+            const bool v = (on && on[0] == '1') || (off && off[0] == '1');
+            std::fprintf(stderr, "[librw] port 8901: 8301's black picture pixel check %s\n", v ? "on" : "off (PS2X_8301_ON=1: on)");
+            return v;
+        }();
+        if (!s_read8901)
+            return;
+        static const auto readPixels = pxuCan(PXU_READ) ? pxuReadPixels : nullptr; // (port 10500)
         if (!openGl || !readPixels)
             return;
         static auto s_last = std::chrono::steady_clock::now();
@@ -31627,10 +33151,8 @@ void main()
         if (now - s_last < std::chrono::milliseconds(500))
             return;
         s_last = now;
-        using GetIntegerv8301 = void(PS2X_GLAPI *)(unsigned int, int *);
-        using BindFramebuffer8301 = void(PS2X_GLAPI *)(unsigned int, unsigned int);
-        static GetIntegerv8301 getIntegerv = reinterpret_cast<GetIntegerv8301>(ps2x::glw::proc("glGetIntegerv"));
-        static BindFramebuffer8301 bindFramebuffer = reinterpret_cast<BindFramebuffer8301>(ps2x::glw::proc("glBindFramebuffer"));
+        static const auto getIntegerv = pxuCan(PXU_STATE) ? pxuGetInt : nullptr; // (port 10500)
+        static const auto bindFramebuffer = pxuCan(PXU_TARGETS) ? pxuBindFramebuffer : nullptr;
         if (!getIntegerv || !bindFramebuffer)
             return;
         gfx::rlDrawRenderBatchActive();
@@ -31670,12 +33192,144 @@ void main()
         }
     }
 
+    void blinkProbe9203(LibrwPreviewGpu &g)
+    {
+        static const bool s_on = []
+        {
+            const char *e = std::getenv("PS2X_9203_OFF");
+            const bool on = !(e && e[0] && e[0] != '0');
+            std::fprintf(stderr, "[librw] port 9203: black blink probe near mirrors (PS2X_9203_OFF=1: off)%s\n", on ? "" : " - OFF");
+            return on;
+        }();
+        static uint64_t s_checked = 0, s_blinks = 0;
+        static int s_lines = 0;
+        static auto s_sum = std::chrono::steady_clock::now();
+        if (!s_on || !g.target.id || g.targetW < 9 || g.targetH < 9 || g.triangles == 0u)
+            return;
+        if (g_mirrorNs9203 == 0 || librwSteadyNs() - g_mirrorNs9203 > 1000000000ll)
+            return;
+        if (g_pcApiAtStart != static_cast<int>(ps2x::gpu::Api::OpenGL))
+            return;
+        static const auto readPixels = pxuCan(PXU_READ) ? pxuReadPixels : nullptr; // (port 10500: the universal calls)
+        static const auto getIntegerv = pxuCan(PXU_STATE) ? pxuGetInt : nullptr;
+        static const auto bindFramebuffer = pxuCan(PXU_TARGETS) ? pxuBindFramebuffer : nullptr;
+        if (!readPixels || !getIntegerv || !bindFramebuffer)
+            return;
+        gfx::rlDrawRenderBatchActive();
+        // the picture as shown: anti-aliasing's / upscaling's (8000 / 8002) when there is one, else librw's
+        unsigned int fbo = g.target.id;
+        int picW = g.targetW, picH = g.targetH;
+        const Post8000 &post = s_post8000;
+        if (post.valid && post.pic.id != 0u && post.forTarget == g.target.id && post.forW == g.targetW && post.forH == g.targetH)
+            for (const gfx::RenderTexture2D &t : post.t)
+                if (t.id && t.texture.id == post.pic.id)
+                {
+                    fbo = t.id;
+                    picW = post.picW;
+                    picH = post.picH;
+                }
+        int readWas = 0;
+        getIntegerv(0x8CAAu /* GL_READ_FRAMEBUFFER_BINDING */, &readWas);
+        bindFramebuffer(0x8CA8u /* GL_READ_FRAMEBUFFER */, fbo);
+        unsigned brightest = 0;
+        int blackNow = 0;
+        static int s_blackBefore = 0;
+        double sampleTime = app::GetTime();
+        // port 10100 (12-18: "the performance is still very low"; mirror rooms ~450 window fps, ~750 elsewhere):
+        // the 9 reads below made the window thread wait for the GPU to finish the frame, every frame near a mirror
+        // (~1 ms: the laptop's "after librw" went 0.0 -> 1.0 ms only there). Now they go into a GPU buffer and their
+        // colours are taken a few frames later, when the GPU has them (native/ps2x_readback_10100.c, never waited for).
+        // The same 9 spots and the same blink test; the log line gives the time the picture was sampled.
+        // PS2X_10100_OFF=1: read straight back as before
+        static const bool s_async10100 = []
+        {
+            if (!ps2xReadback10100On())
+                return false;
+            const bool ok = ps2xReadback10100Gl(reinterpret_cast<void *>(ps2x::glw::proc("glGenBuffers")), reinterpret_cast<void *>(ps2x::glw::proc("glBindBuffer")),
+                                                reinterpret_cast<void *>(ps2x::glw::proc("glBufferData")), reinterpret_cast<void *>(ps2x::glw::proc("glGetBufferSubData")),
+                                                reinterpret_cast<void *>(ps2x::glw::proc("glReadPixels")), reinterpret_cast<void *>(ps2x::glw::proc("glFenceSync")),
+                                                reinterpret_cast<void *>(ps2x::glw::proc("glClientWaitSync")), reinterpret_cast<void *>(ps2x::glw::proc("glDeleteSync")),
+                                                reinterpret_cast<void *>(ps2x::glw::proc("glGetIntegerv"))) != 0;
+            if (!ok)
+                std::fprintf(stderr, "[librw] port 10100: OpenGL's buffer / fence functions missing: 9203 reads straight back as before\n");
+            return ok;
+        }();
+        if (s_async10100)
+        {
+            int xs[9], ys[9];
+            for (int i = 0; i < 9; ++i)
+            {
+                xs[i] = (picW - 1) * (2 * (i % 3) + 1) / 6;
+                ys[i] = (picH - 1) * (2 * (i / 3) + 1) / 6;
+            }
+            ps2xReadback10100Send(xs, ys, 9, sampleTime);
+            bindFramebuffer(0x8CA8u, static_cast<unsigned int>(readWas));
+            unsigned char px[9 * 4] = {};
+            const double now10100 = sampleTime;
+            if (ps2xReadback10100Take(px, 9, &sampleTime) != 9)
+                return;
+            if (now10100 - sampleTime > 0.5) // (left over from the last time near a mirror: not compared with this one)
+            {
+                s_blackBefore = 0;
+                return;
+            }
+            for (int i = 0; i < 9; ++i)
+            {
+                const unsigned char *p = px + i * 4;
+                const unsigned b = std::max<unsigned>(p[0], std::max<unsigned>(p[1], p[2]));
+                brightest = std::max<unsigned>(brightest, b);
+                blackNow += b <= 2u ? 1 : 0;
+            }
+        }
+        else
+        {
+            for (int iy = 0; iy < 3; ++iy)
+                for (int ix = 0; ix < 3; ++ix)
+                {
+                    unsigned char px[4] = {0, 0, 0, 0};
+                    readPixels((picW - 1) * (2 * ix + 1) / 6, (picH - 1) * (2 * iy + 1) / 6, 1, 1, 0x1908u /* GL_RGBA */, 0x1401u /* GL_UNSIGNED_BYTE */, px);
+                    const unsigned b = std::max<unsigned>(px[0], std::max<unsigned>(px[1], px[2]));
+                    brightest = std::max<unsigned>(brightest, b);
+                    blackNow += b <= 2u ? 1 : 0;
+                }
+            bindFramebuffer(0x8CA8u, static_cast<unsigned int>(readWas));
+        }
+        ++s_checked;
+        // (all black, or 3+ of the 9 spots gone black since the last picture: part of the picture blinked black)
+        const bool blink = brightest <= 2u || blackNow >= s_blackBefore + 3;
+        const int blackBefore = s_blackBefore;
+        s_blackBefore = blackNow;
+        if (blink)
+        {
+            ++s_blinks;
+            if (s_lines < 40)
+            {
+                ++s_lines;
+                std::fprintf(stderr,
+                             "[librw] port 9203: BLACK %d of 9 spots (were %d) near a mirror at %.2f s (zone %s): level triangles %zu, dark copy 0x%x (wanted 0x%x), light picture drawn %d PSP %d, "
+                             "mirror spot %d, flashlight %d room lighting %d PSP geometry %d, see-through drawn %d, anti-aliasing %d\n",
+                             blackNow, blackBefore, sampleTime, ps2xLibrwPreviewDarkZone().c_str(), g.triangles, g.darkWorld, g.darkWanted, g.lightPicDrawn ? 1 : 0,
+                             g.lightPicPsp ? 1 : 0, g.mirrorSpot, g_pcFlashlight.load(), g_pcRoomLighting.load(), g_pcPspGeometry.load() ? 1 : 0,
+                             static_cast<int>(g.seeThroughDrawn), g_pcAa8000.load());
+            }
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now - s_sum >= std::chrono::seconds(30))
+        {
+            s_sum = now;
+            std::fprintf(stderr, "[librw] port 9203: last 30 s near mirrors: %llu pictures checked, %llu blinked black\n",
+                         static_cast<unsigned long long>(s_checked), static_cast<unsigned long long>(s_blinks));
+            s_checked = s_blinks = 0;
+        }
+    }
+
     void librwPreviewDrawPicture(float x, float y, float w, float h)
     {
         LibrwPreviewGpu &g = s_librwGpu;
         if (!g.target.id)
             return;
         blackCheck8301(g); // port 8301
+        blinkProbe9203(g); // port 9203
         // sho patch 0194: pasted as it is, not blended: the target's alpha isn't how much is covered (the see-through
         // effects leave it below 1 where they drew), so with raylib's alpha blend the game's own picture underneath
         // showed through wherever librw drew fog, smoke or glass
@@ -32409,10 +34063,8 @@ void main()
                                     const int px = static_cast<int>((c[0] / c[3] * 0.5f + 0.5f) * static_cast<float>(pw));
                                     const int py = static_cast<int>((c[1] / c[3] * 0.5f + 0.5f) * static_cast<float>(ph));
                                     const float mineZ = c[2] / c[3] * 0.5f + 0.5f;
-                                    using ReadPixels = void(PS2X_GLAPI *)(int, int, int, int, unsigned int, unsigned int, void *);
-                                    using GetInt = void(PS2X_GLAPI *)(unsigned int, int *);
-                                    static ReadPixels readPixels = reinterpret_cast<ReadPixels>(ps2x::glw::proc("glReadPixels"));
-                                    static GetInt getInt = reinterpret_cast<GetInt>(ps2x::glw::proc("glGetIntegerv"));
+                                    static const auto readPixels = pxuCan(PXU_READ) ? pxuReadPixels : nullptr; // (port 10500)
+                                    static const auto getInt = pxuCan(PXU_STATE) ? pxuGetInt : nullptr;
                                     unsigned char rgba[4] = {};
                                     float storedZ = -1.0f;
                                     if (readPixels && getInt && px >= 0 && py >= 0 && px < pw && py < ph)
@@ -32835,8 +34487,8 @@ static void ps2xFlashlightSnapshot(uint8_t *rdram, uint32_t camera)
     ps2xGrain8007(rdram); // port 8007: once a frame, on the game's thread
     auto u32 = [&](uint32_t a) -> uint32_t
     {
-        a &= PS2_RAM_MASK;
-        if (a + 4u > PS2_RAM_SIZE)
+        a = ps2xRamOff9711(a);
+        if (a + 4u > g_ps2xRamBytes9711)
             return 0u;
         uint32_t v;
         std::memcpy(&v, rdram + a, 4u);
@@ -32850,7 +34502,7 @@ static void ps2xFlashlightSnapshot(uint8_t *rdram, uint32_t camera)
             std::memcpy(&out[i], &w, 4u);
         }
     };
-    if (!rdram || camera == 0u || (camera & PS2_RAM_MASK) != (u32(0x6F89DCu) & PS2_RAM_MASK))
+    if (!rdram || camera == 0u || (ps2xRamOff9711(camera)) != (ps2xRamOff9711(u32(0x6F89DCu))))
         return;
     const uint32_t frame = u32(camera + 0x04u);
     if (frame == 0u)
@@ -33028,7 +34680,7 @@ static void ps2xFlashlightSnapshot(uint8_t *rdram, uint32_t camera)
         // reflection's 0x00); the other is librw's second torch, lighting only its side of the mirror
         int t0 = 0;
         for (int i = 0; i < p.lightCount; ++i)
-            if (lightOf[i] != 0u && (rdram[(lightOf[i] + 2u) & PS2_RAM_MASK] & 1u) != 0u)
+            if (lightOf[i] != 0u && (rdram[ps2xRamOff9711(lightOf[i] + 2u)] & 1u) != 0u)
             {
                 t0 = i;
                 break;
@@ -33216,8 +34868,8 @@ static std::string ps2xAudioGuestStr(uint8_t *rdram, uint32_t addr, size_t max =
     std::string out;
     if (addr == 0u)
         return "(null)";
-    addr &= PS2_RAM_MASK;
-    while (out.size() < max && addr < PS2_RAM_SIZE)
+    addr = ps2xRamOff9711(addr);
+    while (out.size() < max && addr < g_ps2xRamBytes9711)
     {
         const char c = static_cast<char>(rdram[addr++]);
         if (c == 0)
@@ -33449,10 +35101,12 @@ static void ps2xAudioLogOnCall(uint8_t *rdram, const R5900Context *ctx, uint32_t
 // found in the game's own code: the one `jal target` inside the calling function (from its entry up to the next
 // function). When it calls the target from more than one place the entry is kept (logged once). Cached per pair.
 // PS2X_5408_OFF=1: as before
+extern "C" int ps2xJalSites9703(const uint8_t *rdram, uint32_t from, uint32_t end, uint32_t jal, uint32_t *site,
+                                uint32_t *found); // port 9704 (native/ps2x_mem_9700.c)
 static uint32_t ps2xDecompCallSite5408(PS2Runtime *rt, const uint8_t *rdram, uint32_t from, uint32_t target)
 {
     static const bool on = [] { const char *e = std::getenv("PS2X_5408_OFF"); return !(e && e[0] == '1'); }();
-    if (!on || !rdram || from < 0x100000u || from >= 0x2000000u || (from & 3u) || target >= 0x10000000u)
+    if (!on || !rdram || from < 0x100000u || from >= g_ps2xRamBytes9711 || (from & 3u) || target >= 0x10000000u)
         return from;
     static std::mutex s_mutex;
     static std::unordered_map<uint64_t, uint32_t> s_sites;
@@ -33464,7 +35118,14 @@ static uint32_t ps2xDecompCallSite5408(PS2Runtime *rt, const uint8_t *rdram, uin
     }
     const uint32_t jal = 0x0C000000u | ((target >> 2) & 0x03FFFFFFu);
     uint32_t site = 0u, found = 0u;
-    for (uint32_t a = from; a < from + 0x8000u && a + 4u <= 0x2000000u; a += 4u)
+    bool fromTable9704 = false;
+    { // port 9704: the jal from 9703's table, not the old MIPS code (the end found first: the next function)
+        uint32_t end = from + 4u;
+        while (end < from + 0x8000u && end + 4u <= g_ps2xRamBytes9711 && !rt->hasFunction(end))
+            end += 4u;
+        fromTable9704 = ps2xJalSites9703(rdram, from, end, jal, &site, &found) != 0;
+    }
+    for (uint32_t a = from; !fromTable9704 && a < from + 0x8000u && a + 4u <= g_ps2xRamBytes9711; a += 4u)
     {
         if (a != from && rt->hasFunction(a))
             break; // (the next function)
@@ -33606,7 +35267,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
             ps2xGlyph4838OnUnlock(rdram, getRegU32(ctx, 4));
         if (targetPc == 0x215088u) // port 2702: FontDrawLine: where the drawn font keeps its letters (reads only)
         {
-            ps2xfont::NoteFont(rdram, PS2_RAM_SIZE, getRegU32(ctx, 4));
+            ps2xfont::NoteFont(rdram, g_ps2xRamBytes9711, getRegU32(ctx, 4));
             ps2xGlyph4831Note(rdram, getRegU32(ctx, 4)); // port 4831: the glyph cache, for the 2D from the calls
         }
         if (targetPc == 0x19F330u && sourcePc == 0x19E240u) // sho patch 0165: a texture dictionary was read (a0)
@@ -33614,21 +35275,21 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         if (targetPc == 0x215088u || targetPc == 0x215DD8u || targetPc == 0x2157B8u) // sho patch 0253: text drawn / measured
             ps2xFontGlyphsOnText(rdram, getRegU32(ctx, 4));
         if (targetPc == 0x215088u) // port 2800: FontDrawLine: FontEUR's letters looked for, the font drawn noted (reads only)
-            ps2xHdFontOnFontDrawn(rdram, PS2_RAM_SIZE, getRegU32(ctx, 4));
+            ps2xHdFontOnFontDrawn(rdram, g_ps2xRamBytes9711, getRegU32(ctx, 4));
         if (targetPc == 0x215088u) // port 2803: HD BUTTONS: the button sets known (once), the font's button glyphs' places (reads only)
         {
             ps2xHdButtonsRegisterSets();
-            ps2xHdButtonsOnFontDrawn(rdram, PS2_RAM_SIZE, getRegU32(ctx, 4));
+            ps2xHdButtonsOnFontDrawn(rdram, g_ps2xRamBytes9711, getRegU32(ctx, 4));
         }
         // port 2804: HD MENU BACKGROUNDS -- the name of what is loaded (Load_1B42C0(table, name), LoadModel_1B4390(name,
         // ...)), then the image its raster is made from (RwRasterSetFromImage 0x228198(raster, image)): a menu backdrop's
         // pixels noted (reads only)
         if (targetPc == 0x1B42C0u)
-            ps2xHdBgOnLoadName(rdram, PS2_RAM_SIZE, getRegU32(ctx, 5));
+            ps2xHdBgOnLoadName(rdram, g_ps2xRamBytes9711, getRegU32(ctx, 5));
         else if (targetPc == 0x1B4390u)
-            ps2xHdBgOnLoadName(rdram, PS2_RAM_SIZE, getRegU32(ctx, 4));
+            ps2xHdBgOnLoadName(rdram, g_ps2xRamBytes9711, getRegU32(ctx, 4));
         else if (targetPc == 0x228198u)
-            ps2xHdBgOnRasterFromImage(rdram, PS2_RAM_SIZE, getRegU32(ctx, 5));
+            ps2xHdBgOnRasterFromImage(rdram, g_ps2xRamBytes9711, getRegU32(ctx, 5));
         if (targetPc == 0x2286C0u || targetPc == 0x26C590u || targetPc == 0x2480A8u) // sho patch 0159: PSP SHADOWS
             ps2xPspShadowsOnCall(rdram, ctx, targetPc, sourcePc);
         { // sho patch 0154: a placed object's attributes, read (RwStreamRead from 0x1FC14C: a1 buffer, a2 size) and
@@ -33655,8 +35316,8 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         if (targetPc == 0x161660u && sourcePc == 0x1E567Cu && ps2xPcPspLighting(true))
         {
             const float threshold = 0.7f, strength = 0.1f;
-            std::memcpy(&rdram[0x33E740u & PS2_RAM_MASK], &threshold, 4);
-            std::memcpy(&rdram[0x33E744u & PS2_RAM_MASK], &strength, 4);
+            std::memcpy(&rdram[ps2xRamOff9711(0x33E740u)], &threshold, 4);
+            std::memcpy(&rdram[ps2xRamOff9711(0x33E744u)], &strength, 4);
             static std::atomic<int> s_seen{0};
             if (s_seen.fetch_add(1) == 0)
                 std::fprintf(stderr, "[fx] EFFECTS = PSP: bloom starts each frame at the PSP's threshold 0.7 / strength 0.1 "
@@ -33743,6 +35404,24 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         log5525(rdram, targetPc, sourcePc, ctx);
     if (targetPc == 0x2544B8u && isCall && (!fix5403On() || screenCamera5403(rdram))) // port 4866 (5403: on the screen)
         ps2xUi2DNoteModel4866();
+    // port 9600 (12-16: the native graphics list): RxPipelineExecute (0x249038) builds RenderWare's PS2 packets
+    // (VIF/GIF, DMA chains) for the VU1. With the VU1 programs off (5502, LIBRW ALONE) they go nowhere and librw draws
+    // the models, level and effects from the game's own calls above (0141, 0237, 0144 / 5400), so the pipe is not run:
+    // the call answers "drawn" (the pipeline, v1 = 1) at once. Every hook on its callers has already run by now.
+    // PS2X_9600_OFF=1: as before; PS2X_9600_KEEP=atomic,sector,im3d,object,rt2d keeps those kinds (native/ps2x_draw_9600.c)
+    if (targetPc == 0x249038u && isCall)
+    {
+        static uint32_t s_calls9600 = 0;
+        if ((++s_calls9600 & 255u) == 0u)
+            ps2xDraw9600Log(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+        if (ps2xDraw9600Skip(rdram, sourcePc, getRegU32(ctx, 5), noVu14889() ? 1 : 0))
+        {
+            setReturnU32(ctx, getRegU32(ctx, 4));
+            ctx->r[3] = _mm_set_epi64x(0, 1); // $v1: RxPipelineExecute's "ok" (as the hand-written 0x249038)
+            ctx->pc = fallthroughPc;
+            return true;
+        }
+    }
     // port 5526: CLOSE-UPS THAT SHOW ONLY THE LEVEL (12-02 3:46-4:02 PM CT, F9: the sanitarium door, the names and
     // ages on the bathroom stall and the Lounge wall show for about a second, then black). 4866 / 4891 / 5403 / 5407
     // know a frame has 3D only from the models it draws (AtomicDefaultRenderCallBack 0x2544B8); in a close-up the camera
@@ -33793,10 +35472,10 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         }
         if (fix5410On()) // port 5410: the shown picture's size, from the camera's own raster
         {
-            auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4); return v; };
-            const uint32_t cam = getRegU32(ctx, 4) & 0x1FFFFFFu;
-            const uint32_t r = cam >= 0x1000u && cam + 0x64u <= 0x2000000u ? ld32(cam + 0x60u) & 0x1FFFFFFu : 0u;
-            if (r >= 0x1000u && r + 0x14u <= 0x2000000u)
+            auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
+            const uint32_t cam = ps2xRamOff9711(getRegU32(ctx, 4));
+            const uint32_t r = cam >= 0x1000u && cam + 0x64u <= g_ps2xRamBytes9711 ? ps2xRamOff9711(ld32(cam + 0x60u)) : 0u;
+            if (r >= 0x1000u && r + 0x14u <= g_ps2xRamBytes9711)
                 ps2xUi2DNoteSize5410(ld32(r + 0xCu), ld32(r + 0x10u));
         }
         ps2xUi2DFrameShown4866();
@@ -33865,7 +35544,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
             static std::mutex s_m;
             static std::vector<uint64_t> s_seen;
             const uint32_t self = getRegU32(ctx, 4);
-            const uint32_t vt = (self & PS2_RAM_MASK) + 4u <= PS2_RAM_SIZE ? rd32(rdram, self & PS2_RAM_MASK) : 0u;
+            const uint32_t vt = (ps2xRamOff9711(self)) + 4u <= g_ps2xRamBytes9711 ? rd32(rdram, ps2xRamOff9711(self)) : 0u;
             const uint64_t key = (uint64_t(sourcePc) << 32) | vt;
             std::lock_guard<std::mutex> lk(s_m);
             if (s_seen.size() < 64 && std::find(s_seen.begin(), s_seen.end(), key) == s_seen.end())
@@ -33882,6 +35561,14 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         {
             ctx->r[31] = _mm_set_epi64x(0, static_cast<int64_t>(static_cast<int32_t>(fallthroughPc)));
             ctx->pc = 0x1F31D0u;
+            if (g_langFontCall10000 != 0u) // port 10000: the other font's file instead: LoadFile_2052A8(name, 0, 0)
+            {
+                ctx->r[4] = _mm_set_epi64x(0, static_cast<int64_t>(static_cast<int32_t>(g_langFontCall10000)));
+                ctx->r[5] = _mm_setzero_si128();
+                ctx->r[6] = _mm_setzero_si128();
+                ctx->pc = 0x2052A8u;
+                g_langFontCall10000 = 0u;
+            }
             return false;
         }
         ps2xMenuOnCall(this, rdram, ctx, targetPc, sourcePc); // a button is drawn (virtual call)
@@ -33937,7 +35624,8 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         uint32_t gpr[32];
         for (int i = 0; i < 32; ++i)
             gpr[i] = getRegU32(ctx, i);
-        ps2xUi2DCallsOnIm2D(rdram, targetPc, fallthroughPc, gpr);
+        const uint32_t from10224 = g_inFlare10224.load(std::memory_order_relaxed) > 0 ? 0x1459D4u : fallthroughPc; // port 10224
+        ps2xUi2DCallsOnIm2D(rdram, targetPc, from10224, gpr);
     }
 
     // sho patch 0094: the librw bridge (step 1 of the hybrid renderer) reads the game's models, worlds and texture
@@ -34086,9 +35774,9 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         std::memcpy(&gp7655, rdram + 0x6B3F14u, 4);
         ps2xGameTurn7657(); // port 7657: game frames a second for the pacing banner
         const bool psp7656 = ps2xPspPacing7656(); // port 7656: Home switches PSP / PS2 pacing live (the byte at once)
-        if (s_psp7655b && gp7655 >= 0x7BFCu && ((gp7655 - 0x7BFCu) & PS2_RAM_MASK) < PS2_RAM_SIZE)
+        if (s_psp7655b && gp7655 >= 0x7BFCu && (ps2xRamOff9711(gp7655 - 0x7BFCu)) < g_ps2xRamBytes9711)
         {
-            uint8_t &min7655 = rdram[(gp7655 - 0x7BFCu) & PS2_RAM_MASK];
+            uint8_t &min7655 = rdram[ps2xRamOff9711(gp7655 - 0x7BFCu)];
             // port 7659: PSP pacing follows the FPS LIMIT (1 vblank, or 2 at 30, ...); PS2 pacing 2. The game itself
             // only ever asks for 2 or 0 (0 = no wait stays as it is); 1, 3 and 4 are only ever ours.
             const uint8_t want7659 = psp7656 ? static_cast<uint8_t>(ps2xPspVblanks7659()) : 2u;
@@ -34150,8 +35838,8 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         void ps2xMenu7641(uint8_t *rdram, uint32_t pc, bool after, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t stateBefore);
         for (int i = 0; i < 3; ++i)
             args7641[i] = getRegU32(ctx, 4 + i);
-        if (targetPc == 0x1B0540u && args7641[0] != 0u && ((args7641[0] + 0x150u) & PS2_RAM_MASK) + 4u <= PS2_RAM_SIZE)
-            std::memcpy(&state7641, rdram + ((args7641[0] + 0x150u) & PS2_RAM_MASK), 4u);
+        if (targetPc == 0x1B0540u && args7641[0] != 0u && (ps2xRamOff9711(args7641[0] + 0x150u)) + 4u <= g_ps2xRamBytes9711)
+            std::memcpy(&state7641, rdram + (ps2xRamOff9711(args7641[0] + 0x150u)), 4u);
         ps2xMenu7641(rdram, targetPc, false, args7641[0], args7641[1], args7641[2], state7641);
     }
     const char *ev7638 = !isCall || !ps2xOn7638() ? nullptr : targetPc == 0x22E120u ? "S" : targetPc == 0x22D460u ? "R" : targetPc == 0x1F0B90u ? "H" : nullptr;
@@ -34249,8 +35937,8 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
             auto rd = [&](uint32_t a)
             {
                 uint32_t v = 0u;
-                if (a != 0u && (a & PS2_RAM_MASK) + 4u <= PS2_RAM_SIZE)
-                    std::memcpy(&v, rdram + (a & PS2_RAM_MASK), 4u);
+                if (a != 0u && (ps2xRamOff9711(a)) + 4u <= g_ps2xRamBytes9711)
+                    std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4u);
                 return v;
             };
             std::ostringstream o;
@@ -34294,8 +35982,8 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
             for (uint32_t a = entrySp - 0x400u; a < entrySp + 0x40u; a += 4u)
             {
                 uint32_t w = 0u;
-                if ((a & PS2_RAM_MASK) + 4u <= PS2_RAM_SIZE)
-                    std::memcpy(&w, rdram + (a & PS2_RAM_MASK), 4u);
+                if ((ps2xRamOff9711(a)) + 4u <= g_ps2xRamBytes9711)
+                    std::memcpy(&w, rdram + (ps2xRamOff9711(a)), 4u);
                 if (w == bad)
                     o << "\n[bad-return] 0x" << std::hex << bad << " is at 0x" << a << " (call sp - 0x" << (entrySp - a) << ")"
                       << " -- recomp.bat --watch " << a << ":4 logs who writes it";
@@ -34305,8 +35993,8 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
             {
                 const uint32_t a = entrySp - 0x100u + i * 4u;
                 uint32_t w = 0u;
-                if ((a & PS2_RAM_MASK) + 4u <= PS2_RAM_SIZE)
-                    std::memcpy(&w, rdram + (a & PS2_RAM_MASK), 4u);
+                if ((ps2xRamOff9711(a)) + 4u <= g_ps2xRamBytes9711)
+                    std::memcpy(&w, rdram + (ps2xRamOff9711(a)), 4u);
                 if (i % 8u == 0u)
                     o << "\n  " << std::hex << a << ':';
                 o << ' ' << std::hex << w;
@@ -34334,8 +36022,8 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
             {
                 uint32_t w = 0u;
                 const uint32_t address = sp - 0x100u + i * 4u;
-                const uint32_t physical = address & PS2_RAM_MASK;
-                if (physical + 4u > PS2_RAM_SIZE)
+                const uint32_t physical = ps2xRamOff9711(address);
+                if (physical + 4u > g_ps2xRamBytes9711)
                     break;
                 std::memcpy(&w, rdram + physical, 4u);
                 if (i % 16u == 0u)
@@ -34431,6 +36119,92 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
     }
 
     return ctx->pc == fallthroughPc;
+}
+
+// port 9901 (plain-C rewrite thread, 12-17, requested: "we just want the ps2 style things out so we can make it
+// faster"): the FAST LANE for calls from hand-written code. Every call(), even to a function no PC fix ever looks
+// at, came through dispatchGuestBranch: two strcmp, 5408's call-site search behind a lock, ~120 address checks,
+// then the call. 9900's list (native/ps2x_calls_9900.c) knows which targets and callers the PC watches; a call to
+// anything else does here only what dispatchGuestBranch would have done for it: pc and the sampler's place set, the
+// safe-point count (a due stop goes back to call(), which stops as before), 7637's shadow stack on the game thread,
+// the function, and the "ended at its own entry" rule of 8129. Left out (debug only): 0066's register check, 7639's
+// "first called after START" log, the bad-return report. Watched calls take the full path exactly as before.
+// Returns 0 = not taken (use dispatchGuestBranch), 1 = ran and returned to backPc, 2 = pc set: go on as after
+// dispatchGuestBranch answered false. PS2X_9901_OFF=1: every call takes the full path, as before.
+static bool fastOn9901()
+{
+    static const bool s_on = []
+    {
+        const char *e = std::getenv("PS2X_9901_OFF");
+        const char *e8129 = std::getenv("PS2X_8129_OFF"); // (8129 off: 0100's resume rule, only the full path has it)
+        const char *eAbi = ps2xDebugEnv("PS2X_ABI_CHECK"); // (asked for by name: the full path checks every call)
+        const bool on = !(e && e[0] && e[0] != '0') && !(e8129 && e8129[0] && e8129[0] != '0') &&
+                        !(eAbi && eAbi[0] == '1');
+        const int n = ps2xCalls9900Init();
+        std::fprintf(stderr, "[calls] port 9901: fast lane %s: %d watched functions (%d from PS2X_9901_SLOW), %d "
+                             "callers and %d ranges keep the full path\n",
+                     on ? "on" : "OFF (PS2X_9901_OFF / PS2X_8129_OFF / PS2X_ABI_CHECK=1)", n, ps2xCalls9900Count(1),
+                     ps2xCalls9900Count(2), ps2xCalls9900Count(3));
+        return on;
+    }();
+    return s_on;
+}
+static std::atomic<uint64_t> g_fast9901{0}, g_full9901{0};
+// (counted per host thread and added to the shared totals every 65,536 calls: no shared counter on each call)
+static void count9901(bool fast)
+{
+    thread_local uint32_t t_fast = 0, t_full = 0;
+    ++(fast ? t_fast : t_full);
+    if (t_fast + t_full < 65536u)
+        return;
+    const uint64_t f = g_fast9901.fetch_add(t_fast, std::memory_order_relaxed) + t_fast;
+    const uint64_t s = g_full9901.fetch_add(t_full, std::memory_order_relaxed) + t_full;
+    t_fast = t_full = 0;
+    static std::atomic<uint64_t> s_nextLog{1u << 24};
+    uint64_t next = s_nextLog.load(std::memory_order_relaxed);
+    if (f + s >= next && s_nextLog.compare_exchange_strong(next, next * 4u, std::memory_order_relaxed))
+        std::fprintf(stderr, "[calls] port 9901: %llu calls so far: %llu took the fast lane, %llu the full path (%.1f%% fast)\n",
+                     static_cast<unsigned long long>(f + s), static_cast<unsigned long long>(f),
+                     static_cast<unsigned long long>(s), 100.0 * static_cast<double>(f) / static_cast<double>(f + s));
+}
+bool ps2xFastWanted9901(PS2Runtime *rt, const uint8_t *rdram, uint32_t fn, uint32_t from)
+{
+    if (!fastOn9901())
+        return false;
+    const bool watched = ps2xCallWatched9900(fn, from) != 0 || fn == ps2xLibrwRenderStateSetPc(rdram) ||
+                         !rt->hasFunction(fn);
+    count9901(!watched);
+    return !watched;
+}
+// port 9902: `direct` (when not null) is a small hand-written function's own body, run without its table entry
+int ps2xFastCall9901(PS2Runtime *rt, uint8_t *rdram, R5900Context *ctx, uint32_t fn, uint32_t backPc,
+                     PS2Runtime::GameFunction direct)
+{
+    ctx->pc = fn;
+    g_ps2xWhere7631.store(fn, std::memory_order_relaxed); // port 7631
+    t_decompCall5545 = true;                              // port 5545 (as dispatchGuestBranch for a "decomp" call)
+    if (rt->eeCheckpointDue(EeScheduler::kGuestDispatchCycles))
+        return 2; // (dispatchGuestBranch: a due stop answers false with pc at the target)
+    const PS2Runtime::GameFunction targetFn = direct ? direct : rt->lookupFunction(fn);
+    const bool stack7637 = t_ps2xGame7637 && ps2xStackOn7637();
+    int depth7637 = -1;
+    if (stack7637) // port 7637: the shadow call stack, as dispatchGuestBranch keeps it
+    {
+        depth7637 = g_ps2xDepth7637.load(std::memory_order_relaxed);
+        if (depth7637 < 0)
+            depth7637 = 0;
+        if (depth7637 < 128)
+            g_ps2xStack7637[depth7637].store(fn, std::memory_order_relaxed);
+        g_ps2xDepth7637.store(depth7637 + 1, std::memory_order_release);
+    }
+    targetFn(rdram, ctx, rt);
+    if (depth7637 >= 0)
+        g_ps2xDepth7637.store(depth7637, std::memory_order_release);
+    if (rt->isStopRequested() || ctx->pc == 0u)
+        return 2;
+    if (ctx->pc == fn) // port 8129: a call that ends at its own entry has returned
+        ctx->pc = backPc;
+    return ctx->pc == backPc ? 1 : 2;
 }
 
 void PS2Runtime::SignalException(R5900Context *ctx, PS2Exception exception)
@@ -34721,11 +36495,14 @@ void PS2Runtime::handleBreak(uint8_t *rdram, R5900Context *ctx)
     raiseCop0Exception(ctx, EXCEPTION_BREAKPOINT);
 }
 
+extern thread_local bool t_ps2xSkipGsRunner9610; // port 9610 (EeScheduler.cpp)
 void PS2Runtime::drainCompletedDmacHandlers(uint8_t *rdram)
 {
     for (uint32_t cause : m_memory.consumeCompletedDmacCauses())
     {
-        ps2_syscalls::dispatchDmacHandlersForCause(rdram, this, cause);
+        t_ps2xSkipGsRunner9610 = (cause & 0x100u) != 0u; // port 9610: the runner already went on past this one
+        ps2_syscalls::dispatchDmacHandlersForCause(rdram, this, cause & 0xFFu);
+        t_ps2xSkipGsRunner9610 = false;
     }
 }
 
@@ -34858,7 +36635,7 @@ uint32_t PS2Runtime::clampGuestHeapBase(uint32_t guestBase) const
     uint32_t normalized = guestBase;
     if (normalized >= PS2_RAM_SIZE)
     {
-        normalized &= PS2_RAM_MASK;
+        normalized = ps2xRamOff9711(normalized);
     }
     const uint32_t hardLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
     return std::min(normalized, hardLimit);
@@ -34921,7 +36698,7 @@ void PS2Runtime::ensureGuestHeapInitializedLocked()
 
 int32_t PS2Runtime::findGuestHeapBlockIndexLocked(uint32_t guestAddr) const
 {
-    const uint32_t normalizedAddr = guestAddr & PS2_RAM_MASK;
+    const uint32_t normalizedAddr = ps2xRamOff9711(guestAddr);
     for (size_t i = 0; i < m_guestHeapBlocks.size(); ++i)
     {
         const GuestHeapBlock &block = m_guestHeapBlocks[i];
@@ -35079,8 +36856,8 @@ uint32_t PS2Runtime::guestCalloc(uint32_t count, uint32_t size, uint32_t alignme
         uint8_t *rdram = m_memory.getRDRAM();
         if (rdram)
         {
-            uint32_t physAddr = guestAddr & PS2_RAM_MASK;
-            if (physAddr + totalSize <= PS2_RAM_SIZE)
+            uint32_t physAddr = ps2xRamOff9711(guestAddr);
+            if (physAddr + totalSize <= g_ps2xRamBytes9711)
                 std::memset(rdram + physAddr, 0, totalSize);
         }
     }
@@ -35173,9 +36950,9 @@ uint32_t PS2Runtime::guestRealloc(uint32_t guestAddr, uint32_t newSize, uint32_t
     if (rdram)
     {
         const uint32_t copyBytes = std::min(oldSize, newSize);
-        uint32_t dstPhys = newAddr & PS2_RAM_MASK;
-        uint32_t srcPhys = oldAddr & PS2_RAM_MASK;
-        if (dstPhys + copyBytes <= PS2_RAM_SIZE && srcPhys + copyBytes <= PS2_RAM_SIZE)
+        uint32_t dstPhys = ps2xRamOff9711(newAddr);
+        uint32_t srcPhys = ps2xRamOff9711(oldAddr);
+        if (dstPhys + copyBytes <= g_ps2xRamBytes9711 && srcPhys + copyBytes <= g_ps2xRamBytes9711)
             std::memmove(rdram + dstPhys, rdram + srcPhys, copyBytes);
     }
 
@@ -35292,8 +37069,8 @@ void PS2Runtime::setMainThreadStack(uint32_t top, uint32_t size)
     // sho patch 0099: the range the stack guard watches
     if (size != 0u && size < top)
     {
-        g_ps2MainStackGuard.lo = (top - size) & PS2_RAM_MASK;
-        g_ps2MainStackGuard.hi = top & PS2_RAM_MASK;
+        g_ps2MainStackGuard.lo = ps2xRamOff9711(top - size);
+        g_ps2MainStackGuard.hi = ps2xRamOff9711(top);
         std::fprintf(stderr, "[stack-guard] main thread stack 0x%x-0x%x watched for writes by anything else\n",
                      g_ps2MainStackGuard.lo, g_ps2MainStackGuard.hi);
     }
@@ -35934,13 +37711,7 @@ namespace
     struct Ps2xFrameTimes
     {
         enum { kMarks = 4, kRing = 6 };
-        using GenQueries = void(PS2X_GLAPI *)(int, unsigned *);
-        using QueryCounter = void(PS2X_GLAPI *)(unsigned, unsigned);
-        using GetQueryiv = void(PS2X_GLAPI *)(unsigned, unsigned, int *);
-        using GetQueryu64 = void(PS2X_GLAPI *)(unsigned, unsigned, unsigned long long *);
-        QueryCounter counter = nullptr;
-        GetQueryiv getiv = nullptr;
-        GetQueryu64 getu64 = nullptr;
+        // (port 10500: GPU timestamps through the universal calls)
         bool started = false, on = true, gpuOn = false;
         bool logOn = true;                   // port 3202: the [frame] log line (PS2X_FRAME_TIMES=0: off)
         std::atomic<bool> counterShown{false}; // port 3202: F12's FPS counter
@@ -36015,13 +37786,9 @@ namespace
             logOn = !(e && e[0] == '0'); // port 3202: =0 stops only the log line; F12's counter still works
             logOn = logOn && ps2xDebugTools(); // port 6405: the [frame] window line only with the debug tools
             bench = ps2xBench6653();            // port 6653 (no debug tools needed)
-            auto gen = reinterpret_cast<GenQueries>(ps2x::glw::proc("glGenQueries"));
-            counter = reinterpret_cast<QueryCounter>(ps2x::glw::proc("glQueryCounter"));
-            getiv = reinterpret_cast<GetQueryiv>(ps2x::glw::proc("glGetQueryObjectiv"));
-            getu64 = reinterpret_cast<GetQueryu64>(ps2x::glw::proc("glGetQueryObjectui64v"));
-            gpuOn = gen && counter && getiv && getu64;
+            gpuOn = pxuCan(PXU_TIMESTAMPS | PXU_TIMER_CHECK);
             if (gpuOn)
-                gen(kRing * kMarks, &q[0][0]);
+                pxuQueryGen(kRing * kMarks, &q[0][0]);
             windowStart = shortStart = std::chrono::steady_clock::now();
             if (logOn)
                 std::fprintf(stderr, "[frame] the window's frame times go to the log every 5 s (port 3200; GPU times %s; PS2X_FRAME_TIMES=0 off)\n",
@@ -36033,8 +37800,7 @@ namespace
             if (!pending[s])
                 return;
             pending[s] = false;
-            int ready = 0;
-            getiv(q[s][kMarks - 1], 0x8867u /* GL_QUERY_RESULT_AVAILABLE */, &ready);
+            const int ready = pxuQueryReadyInt(q[s][kMarks - 1]);
             if (!ready)
             {
                 ++gpuLate;
@@ -36042,7 +37808,7 @@ namespace
             }
             unsigned long long ts[kMarks] = {};
             for (int i = 0; i < kMarks; ++i)
-                getu64(q[s][i], 0x8866u /* GL_QUERY_RESULT */, &ts[i]);
+                ts[i] = pxuQueryValue64(q[s][i]);
             if (ts[1] < ts[0] || ts[2] < ts[1] || ts[3] < ts[2])
                 return;
             gpuLibrw += static_cast<double>(ts[2] - ts[1]) / 1e6;
@@ -36067,7 +37833,7 @@ namespace
                 collect(slot);
             else
                 gfx::rlDrawRenderBatchActive(); // (raylib's batched draws sent first, so they land on the right side)
-            counter(q[slot][i], 0x8E28u /* GL_TIMESTAMP */);
+            pxuQueryTimestamp(q[slot][i]);
             if (i == kMarks - 1)
                 pending[slot] = true;
         }
@@ -36350,7 +38116,9 @@ void PS2Runtime::run()
     if (g_ps2xDecompInstallHook)
         g_ps2xDecompInstallHook();
     ps2xRenderDistanceInstall6700(*this); // port 6700: RENDER DISTANCE (after the hand-written functions are in)
+    ps2xIntroFogInstall10300(*this);    // port 10300: the intro road's fog sheets as the town's (after 6700)
     ps2xSaveFilesInstall(*this); // sho-decomp-clean port 2400: saves as files, not the emulated memory card
+    ps2xSndInstall9500(*this);   // port 9500: the game's sound native (RWA / LIBSD / SDRDRV not on the IOP)
     ps2xNativeMovieInstall4825(*this); // port 4825: movies played by the PC, not the game's player
     ps2xMenuSoundInstall5104(*this); // port 5104: menu cursor sounds after quitting to the menu (after 4825's hook)
     ps2xReloadCursorInstall7202(*this); // port 7202: BUG FIXES: Reload in the inventory keeps the cursor on the gun
@@ -36362,13 +38130,17 @@ void PS2Runtime::run()
     ps2xSaveListInstall(*this);  // sho-decomp-clean port 2401: the save menu as a scrolling list, no limit
     ps2xFloatingItemsInstall(*this); // port 4405: BUG FIXES: floating pickups put on the ground
     ps2xPickup3dInstall(*this);      // port 4900: PICKUPS IN 3D
+    ps2xChoiceLabelsInstall9201(*this); // port 9201: the inventory's Reload choice not black
+    ps2xButtonFadeInstall9207(*this);   // port 9207: menu button colour changes at once
     ps2xFlare4407Install(*this);     // port 4407: the flashlight's glow pinned to librw's light
     ps2xMap4416Install(*this);       // port 4416: the town map's packets as 2D calls
     ps2xAlphaPass4418Install(*this); // port 4418: the game's alpha-pass order for see-through models
     ps2xSound4852Install(*this);     // port 4852: the game's sound starts and refusals in the log
     ps2xAccolades6302Install(*this); // port 6302: TEST switch: every accolade unlocked
+    ps2xLangFontInstall10000(*this); // port 10000: LANGUAGE to and from Japanese while the game runs
 
     std::atomic<bool> gameThreadFinished{false};
+    ps2xCpu9980Name("SHO window"); // port 9980: this thread runs the window; its name in the [cpu] line and Tracy
 
     std::thread gameThread([&]()
                            {
@@ -36650,6 +38422,19 @@ void PS2Runtime::run()
         {
             void ps2xTogglePacing7656();
             ps2xTogglePacing7656();
+        }
+        {
+            static const bool off8903 = [] { const char *e = std::getenv("PS2X_8903_OFF"); return e && e[0] && e[0] != '0'; }();
+            static const bool env8902 = [] { const char *e = std::getenv("PS2X_8902_ON"); return e && e[0] == '1'; }(); // port 8906
+            const bool end8906 = !ps2xFogRemoved8906(1) || env8902; // port 8906: End only with PS2X_8902_ON=1
+            if (!off8903 && end8906 && ps2xEndPressed8903()) // port 8903: End = half-size big effects (8902) on / off
+            {
+                const char *e = std::getenv("PS2X_8902_ON");
+                const bool was = ps2xFogSmall8903(e && e[0] == '1');
+                g_fog8903.store(was ? 0 : 1, std::memory_order_relaxed);
+                g_fogAt8903.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+                std::fprintf(stderr, "[librw] port 8903: End: half-size fog %s\n", was ? "OFF (full size)" : "ON (half size)");
+            }
         }
         if (ps2xDebugTools() && app::IsKeyPressed(app::KEY_F11) && ps2xPcRendererLibrw() && g_librwBurstLeft.load() == 0) // port 6401
         {
@@ -37367,6 +39152,21 @@ void PS2Runtime::run()
         }
         ps2xFpsCounterDraw(); // port 3202: F12's FPS counter, over everything (not in F9's window picture)
         ps2xPacingBanner7657(); // port 7657: which picture pacing is on + the game's frames a second
+        if (const long long at8903 = g_fogAt8903.load(std::memory_order_relaxed); at8903 != 0) // port 8903: End's banner, 3 s
+        {
+            const double since = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch() -
+                                                               std::chrono::steady_clock::duration(at8903)).count();
+            if (since < 3.0)
+            {
+                const bool on = g_fog8903.load(std::memory_order_relaxed) == 1;
+                const char *line = on ? "FOG HALF SIZE (End)" : "FOG FULL SIZE (End)";
+                const int size = 26;
+                const int bw = gfx::MeasureText(line, size) + 24;
+                const int x = std::max(8, (app::GetScreenWidth() - bw) / 2);
+                gfx::DrawRectangle(x, 60, bw, size + 16, gfx::Color{0, 0, 0, 190});
+                gfx::DrawText(line, x + 12, 68, size, on ? gfx::Color{120, 230, 120, 255} : gfx::Color{235, 210, 90, 255});
+            }
+        }
         ps2xVersionLine8802();  // port 8802: the version (and an update) on the main menu
         s_frameTimes.mark(3); // port 3200: the frame is shown
         {
@@ -37421,7 +39221,7 @@ Ps2StoreWatchRange ps2InitStoreWatchRange()
     if (e && *e)
     {
         char *end = nullptr;
-        const uint32_t base = static_cast<uint32_t>(std::strtoul(e, &end, 16)) & PS2_RAM_MASK;
+        const uint32_t base = ps2xRamOff9711(static_cast<uint32_t>(std::strtoul(e, &end, 16)));
         uint32_t len = 16u;
         if (end && *end == ':')
             len = static_cast<uint32_t>(std::strtoul(end + 1, nullptr, 0));
@@ -37504,7 +39304,7 @@ void ps2NoteHostWrite(uint32_t guestAddr, uint32_t size, const void *source, con
 {
     if (size == 0u)
         return;
-    const uint32_t a = guestAddr & PS2_RAM_MASK;
+    const uint32_t a = ps2xRamOff9711(guestAddr);
     if (a < 0x1FC0000u && a + size > 0x1F80000u)
     {
         static std::atomic<int> s_reports{0};

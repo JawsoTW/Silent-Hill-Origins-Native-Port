@@ -8,6 +8,7 @@
 #include <atomic>
 #include "runtime/ee_scheduler.h"
 #include "../native/ps2x_clock.h" // sho patch 4840
+#include "../native/ps2x_cpu_9980.h" // port 9980: CPU time by part (pacing waits, game frames)
 
 #include "ps2_log.h"
 #include "ps2_runtime_macros.h"
@@ -32,6 +33,7 @@ extern std::atomic<uint64_t> g_ps2xTurnSkipped8106;    // port 8106: EE cycles s
 bool ps2xOn8106();
 extern std::atomic<int> g_ps2xGsKick8117; // port 8117 (ps2_runtime.cpp)
 bool ps2xOn8117();
+thread_local bool t_ps2xSkipGsRunner9610 = false; // port 9610 (set by PS2Runtime::drainCompletedDmacHandlers)
 extern std::atomic<int> g_ps2xActivity;
 extern std::atomic<const uint32_t *> g_ps2xSamplePc;
 
@@ -168,6 +170,24 @@ namespace
         }();
         return std::chrono::steady_clock::time_point(std::chrono::duration_cast<std::chrono::steady_clock::duration>(
             std::chrono::nanoseconds(static_cast<int64_t>(ps2x::clock::hostNs()) + s_toSteady)));
+    }
+
+    // port 8153: a kernel time handed to a standard wait. The kernel's time is ps2x_clock's host time, which stops
+    // while the window is stuck drawing (ps2x_stall_8153) and then runs on behind the PC's clock by the time taken
+    // out; a wait is for the same distance ahead in real time, so the waits keep sleeping (no spinning) and the
+    // game waits out a stuck window with its vsyncs.
+    std::chrono::steady_clock::time_point steadyFor8153(std::chrono::steady_clock::time_point kernelAt)
+    {
+        if (kernelAt == std::chrono::steady_clock::time_point::max())
+            return kernelAt;
+        const auto now = kernelNow();
+        const auto real = std::chrono::steady_clock::now();
+        if (kernelAt <= now)
+            return real;
+        const auto ahead = kernelAt - now;
+        if (ahead > std::chrono::hours(1))
+            return std::chrono::steady_clock::time_point::max(); // (no deadline)
+        return real + ahead;
     }
 
     constexpr int KE_OK = 0;
@@ -748,7 +768,7 @@ void EeScheduler::runLoop(const ParkedWait *park)
                     for (uint32_t i = 0; i < 64u && m_rdram; ++i)
                     {
                         const uint32_t physical = (sp - 0x100u + i * 4u) & 0x1FFFFFFFu;
-                        if (physical + 4u > PS2_RAM_SIZE)
+                        if (physical + 4u > g_ps2xRamBytes9711)
                             break;
                         uint32_t w = 0;
                         std::memcpy(&w, m_rdram + physical, 4u);
@@ -924,7 +944,7 @@ void EeScheduler::dumpState() const
     auto word = [this](uint32_t address, uint32_t &value)
     {
         const uint32_t physical = address & 0x1FFFFFFFu;
-        if (!m_rdram || physical + 4u > PS2_RAM_SIZE)
+        if (!m_rdram || physical + 4u > g_ps2xRamBytes9711)
             return false;
         std::memcpy(&value, m_rdram + physical, 4u);
         return true;
@@ -2187,6 +2207,8 @@ void EeScheduler::dispatchIrq(bool dmac, uint32_t cause)
               { return left.order < right.order; });
     for (const EeIrqHandler &handler : matching)
     {
+        if (dmac && t_ps2xSkipGsRunner9610 && handler.handler == 0x22D460u) // port 9610: ended in the runner's own turn
+            continue;
         GuestInvocation invocation{};
         invocation.kind = GuestInvocationKind::Interrupt;
         invocation.context.pc = handler.handler;
@@ -2228,7 +2250,7 @@ void EeScheduler::setVSyncFlag(uint32_t flagAddress, uint32_t tickAddress)
     if (tickAddress != 0u)
     {
         const uint32_t physical = tickAddress & 0x1FFFFFFFu;
-        if (m_rdram && physical <= PS2_RAM_SIZE - sizeof(uint64_t))
+        if (m_rdram && physical <= g_ps2xRamBytes9711 - sizeof(uint64_t))
         {
             const uint64_t zero = 0u;
             std::memcpy(m_rdram + physical, &zero, sizeof(zero));
@@ -2755,7 +2777,8 @@ void EeScheduler::processDueDeadlines()
             {
                 const auto idleStart = kernelNow();
     const int idlePrevious = g_ps2xActivity.exchange(6, std::memory_order_relaxed);
-                m_eventCv.wait_until(lock, pacingDeadline, [this]()
+                Ps2xCpuScope9980 cpu9980(PS2X_9980_G_PACING); // port 9980
+                m_eventCv.wait_until(lock, steadyFor8153(pacingDeadline), [this]() // (port 8153)
                                      { return !m_events.empty() ||
                                               m_stopRequested.load(std::memory_order_acquire); });
                 g_ps2xStatIdleNs.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(kernelNow() - idleStart).count()), std::memory_order_relaxed);
@@ -2890,7 +2913,7 @@ void EeScheduler::rwDmaWatchdog()
     auto rd = [&](uint32_t a)
     {
         uint32_t v = 0;
-        std::memcpy(&v, m_rdram + (a & 0x1FFFFFFu), 4);
+        std::memcpy(&v, m_rdram + (ps2xRamOff9711(a)), 4);
         return v;
     };
     const uint32_t count = m_rdram[0x6B3EF8u], head = rd(0x6B3F00u), tail = rd(0x6B3F04u), started = m_rdram[0x6B415Cu];
@@ -2935,6 +2958,7 @@ void EeScheduler::processEvent(const EeEvent &event)
     case EeEventType::VBlankStart:
         ++m_vsyncTick;
         PS2X_FRAME_NAMED("PS2 vsync"); // port 6629: the game's own frames, beside the window's (Tracy)
+        ps2xCpu9980GameFrame();          // port 9980: game frames counted, Tracy plots, the [cpu] line
         // port 4888: one frame of game time as the real PS2 measured it (SH0TEST 11-27: 2,460,054 BUSCLK at 147.456 MHz
         // = 16,683,474 ns, 262/263 lines), not the PC's 16,667 us pacing; PS2X_4888_OFF=1: the pacing as before
         static const bool s_ps2Frame4888 = []
@@ -2957,7 +2981,7 @@ void EeScheduler::processEvent(const EeEvent &event)
         if (m_vsyncTickAddress != 0u)
         {
             const uint32_t physical = m_vsyncTickAddress & 0x1FFFFFFFu;
-            if (m_rdram && physical <= PS2_RAM_SIZE - sizeof(uint64_t))
+            if (m_rdram && physical <= g_ps2xRamBytes9711 - sizeof(uint64_t))
             {
                 std::memcpy(m_rdram + physical, &m_vsyncTick, sizeof(m_vsyncTick));
             }
@@ -3064,7 +3088,7 @@ void EeScheduler::writeGuestU32(uint32_t address, uint32_t value)
         return;
     }
     const uint32_t physical = address & 0x1FFFFFFFu;
-    if (!m_rdram || physical > PS2_RAM_SIZE - sizeof(value))
+    if (!m_rdram || physical > g_ps2xRamBytes9711 - sizeof(value))
     {
         return;
     }
@@ -3083,8 +3107,11 @@ void EeScheduler::waitForEvent()
     if (m_deadlines.empty() && !hasTimerDeadline)
     {
         const int idlePrevious = g_ps2xActivity.exchange(6, std::memory_order_relaxed);
-        m_eventCv.wait(lock, [this]()
-                       { return !m_events.empty() || m_stopRequested.load(std::memory_order_acquire); });
+        {
+            Ps2xCpuScope9980 cpu9980(PS2X_9980_G_PACING); // port 9980
+            m_eventCv.wait(lock, [this]()
+                           { return !m_events.empty() || m_stopRequested.load(std::memory_order_acquire); });
+        }
         g_ps2xActivity.store(idlePrevious, std::memory_order_relaxed);
         return;
     }
@@ -3148,9 +3175,12 @@ void EeScheduler::waitForEvent()
     }
     const auto idleStart = kernelNow();
     const int idlePrevious = g_ps2xActivity.exchange(6, std::memory_order_relaxed);
-    const bool signaled = m_eventCv.wait_until(lock, hostDeadline, [this]()
+    Ps2xSpan9980 cpu9980;                     // port 9980
+    ps2xCpu9980Begin(&cpu9980, PS2X_9980_G_PACING);
+    const bool signaled = m_eventCv.wait_until(lock, steadyFor8153(hostDeadline), [this]() // (port 8153)
                                                { return !m_events.empty() ||
                                                         m_stopRequested.load(std::memory_order_acquire); });
+    ps2xCpu9980End(&cpu9980);
     g_ps2xStatIdleNs.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(kernelNow() - idleStart).count()), std::memory_order_relaxed);
     g_ps2xActivity.store(idlePrevious, std::memory_order_relaxed);
     if (!signaled)

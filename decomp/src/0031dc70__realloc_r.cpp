@@ -5,6 +5,7 @@
 // one freed (_free_r 0x31D808); a remainder of at least 0x10 bytes is split off and freed
 // port 5516: a callee's v0 is handed back whole (64 bits), as the game's code leaves it
 #include "decomp_d.h"
+#include "ps2x_malloc_9715_glue.h" // port 9715
 
 PS2X_DECOMP(0x31DC70, _realloc_r, ps2x_decomp::Calls)
 {
@@ -16,6 +17,12 @@ PS2X_DECOMP(0x31DC70, _realloc_r, ps2x_decomp::Calls)
     if (oldmem == 0)
     {
         (static_cast<void>(jal(rdram, ctx, runtime, 0x31D0D8u, {reent, bytes})), retVoid(ctx));
+        return;
+    }
+    if (ps2xMalloc9715On()) // port 9715: plain C (native/ps2x_malloc_9715.c)
+    {
+        ret(ctx, ps2x_malloc_9715::locked(rdram, ctx, runtime, reent,
+                                             [&](Heap9715 *h) { return ps2xRealloc9715(h, oldmem, bytes); }));
         return;
     }
     const uint32_t av = 0x6870C8u; // av +8 is the top chunk

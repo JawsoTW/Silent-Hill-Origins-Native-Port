@@ -3,6 +3,7 @@
 #include "runtime/ps2_memory.h"
 #include "runtime/ps2_rom_device.h"
 #include "runtime/ps2_iso.h"
+#include "native/ps2x_mem_9700.h" // port 9702
 
 #include <algorithm>
 #include <chrono>
@@ -28,6 +29,7 @@ namespace
         {
             if ((!destination && size != 0u) || !m_file)
                 return -1;
+            ps2xMemOpen9702(destination, size); // port 9702: pages a memory check locked are opened first
             const size_t bytes = std::fread(destination, 1u, size, m_file);
             if (bytes < size && std::ferror(m_file))
             {

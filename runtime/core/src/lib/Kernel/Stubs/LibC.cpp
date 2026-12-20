@@ -2,6 +2,7 @@
 #include "LibC.h"
 #include "runtime/ps2x_rounding_4700.h" // port 4700
 #include "ps2_log.h"
+#include "../../native/ps2x_mem_9700.h" // port 9702 (core/src/lib/native)
 
 namespace ps2_stubs
 {
@@ -43,7 +44,7 @@ namespace ps2_stubs
             {
                 return (offset < PS2_SCRATCHPAD_SIZE) ? (PS2_SCRATCHPAD_SIZE - offset) : 0u;
             }
-            return (offset < PS2_RAM_SIZE) ? (PS2_RAM_SIZE - offset) : 0u;
+            return (offset < g_ps2xRamBytes9711) ? (g_ps2xRamBytes9711 - offset) : 0u;
         }
 
     }
@@ -576,7 +577,7 @@ namespace ps2_stubs
         {
             const uint32_t watchBase = ps2PathWatchPhysAddr();
             const uint32_t watchEnd = watchBase + PS2_PATH_WATCH_BYTES;
-            const uint32_t dest = str_addr & PS2_RAM_MASK;
+            const uint32_t dest = ps2xRamOff9711(str_addr);
             const bool touchesWatch = dest < watchEnd && dest >= watchBase;
             static uint32_t watchSprintfLogCount = 0;
             if (touchesWatch && watchSprintfLogCount < 64u)
@@ -770,6 +771,7 @@ namespace ps2_stubs
 
         if (hostPtr && fp && size > 0 && count > 0)
         {
+            ps2xMemOpen9702(hostPtr, static_cast<size_t>(size) * count); // port 9702
             items_read = ::fread(hostPtr, size, count, fp);
         }
         else

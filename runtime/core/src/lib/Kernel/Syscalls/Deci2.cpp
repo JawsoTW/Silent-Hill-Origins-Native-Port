@@ -177,7 +177,7 @@ namespace ps2_syscalls
                 text.reserve(clampedLength);
                 for (uint32_t byteIndex = 0; byteIndex < clampedLength; byteIndex++)
                 {
-                    text.push_back(static_cast<char>(rdram[(bufferAddr + byteIndex) & PS2_RAM_MASK]));
+                    text.push_back(static_cast<char>(rdram[ps2xRamOff9711(bufferAddr + byteIndex)]));
                 }
                 logDeci2Text("[Deci2Call:send] ", text);
             }

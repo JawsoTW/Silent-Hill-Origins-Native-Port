@@ -30,8 +30,8 @@ PS2X_DECOMP(0x22DCE8, FlushPacketBuffer, ps2x_decomp::Calls)
             runtime->Store128(rdram, ctx, addr, _mm_set_epi64x(static_cast<int64_t>(hi), static_cast<int64_t>(lo)));
         else
         {
-            std::memcpy(rdram + (addr & PS2_RAM_MASK), &lo, 8);
-            std::memcpy(rdram + ((addr + 8u) & PS2_RAM_MASK), &hi, 8);
+            std::memcpy(rdram + (ps2xRamOff9711(addr)), &lo, 8);
+            std::memcpy(rdram + (ps2xRamOff9711(addr + 8u)), &hi, 8);
         }
     };
     auto runKicks = [&](uint16_t head, uint16_t tail) {

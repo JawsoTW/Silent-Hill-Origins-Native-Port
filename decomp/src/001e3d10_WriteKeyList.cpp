@@ -39,8 +39,8 @@ PS2X_DECOMP(0x1E3D10, WriteKeyList, ps2x_decomp::Calls)
             g.st32(f.at(4), g.ld32(key + 4u));
             g.st32(f.at(0xC), g.ld32(key + 0xCu));
             g.st32(f.at(8), g.ld32(key + 8u));
-            std::memcpy(&ctx->f[1], &rdram[(key + 0xCu) & 0x1FFFFFFu], 4);
-            std::memcpy(&ctx->f[0], &rdram[(key + 8u) & 0x1FFFFFFu], 4);
+            std::memcpy(&ctx->f[1], &rdram[ps2xRamOff9711(key + 0xCu)], 4);
+            std::memcpy(&ctx->f[0], &rdram[ps2xRamOff9711(key + 8u)], 4);
             setReg(ctx, 2, to - keys);
             bool good = true;
             setReg64(ctx, 4, stream);

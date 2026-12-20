@@ -796,12 +796,12 @@ namespace
 
 void PS2Memory::processVIF0Data(uint32_t srcPhys, uint32_t sizeBytes)
 {
-    if (sizeBytes == 0u || srcPhys >= PS2_RAM_SIZE)
+    if (sizeBytes == 0u || srcPhys >= g_ps2xRamBytes9711)
         return;
 
     const uint64_t requestedEnd = static_cast<uint64_t>(srcPhys) + static_cast<uint64_t>(sizeBytes);
-    if (requestedEnd > static_cast<uint64_t>(PS2_RAM_SIZE))
-        sizeBytes = PS2_RAM_SIZE - srcPhys;
+    if (requestedEnd > static_cast<uint64_t>(g_ps2xRamBytes9711))
+        sizeBytes = g_ps2xRamBytes9711 - srcPhys;
 
     processVIF0Data(m_rdram + srcPhys, sizeBytes);
 }
@@ -999,12 +999,12 @@ void PS2Memory::processVIF0Data(const uint8_t *data, uint32_t sizeBytes)
 bool noVu14889(); // port 4889 / 5502 (ps2_runtime.cpp): no VU1 programs run
 void PS2Memory::processVIF1Data(uint32_t srcPhys, uint32_t sizeBytes)
 {
-    if (sizeBytes == 0u || srcPhys >= PS2_RAM_SIZE)
+    if (sizeBytes == 0u || srcPhys >= g_ps2xRamBytes9711)
         return;
 
     const uint64_t requestedEnd = static_cast<uint64_t>(srcPhys) + static_cast<uint64_t>(sizeBytes);
-    if (requestedEnd > static_cast<uint64_t>(PS2_RAM_SIZE))
-        sizeBytes = PS2_RAM_SIZE - srcPhys;
+    if (requestedEnd > static_cast<uint64_t>(g_ps2xRamBytes9711))
+        sizeBytes = g_ps2xRamBytes9711 - srcPhys;
 
     processVIF1Data(m_rdram + srcPhys, sizeBytes);
 }

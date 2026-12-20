@@ -1,5 +1,34 @@
 #include "Common.h"
 #include "System.h"
+#include "../../native/ps2x_mem_9700.h" // port 9713
+
+namespace
+{
+    // port 9713 (native memory, full rewrite path step 2): the game heap in the memory window. The game's malloc
+    // (newlib, sbrk 0x321A18) grows from SetupHeap's base up to EndOfHeap; both now point at guest 0x02000000 up,
+    // the same size the heap had at the top of PS2 RAM. Start (0x1F61E0) moves the heap end (0x687544) there.
+    // PS2X_9713_OFF=1: the heap stays in PS2 RAM as before.
+    uint32_t g_heapWindowEnd9713 = 0u;
+
+    uint32_t heapInWindow9713(uint8_t *rdram, PS2Runtime *runtime, uint32_t lowBase)
+    {
+        const char *off = std::getenv("PS2X_9713_OFF");
+        if ((off && off[0] == '1') || !rdram || !runtime)
+            return 0u;
+        const uint32_t lowEnd = runtime->guestOwnHeapLimit();
+        if (lowEnd <= lowBase)
+            return 0u;
+        const uint32_t base = PS2_RAM_SIZE; // guest 0x02000000: unmapped on a real EE, the window's first free byte
+        const uint32_t size = ((lowEnd - lowBase) + 0xFFFFu) & ~0xFFFFu;
+        if (!ps2xMemWindowGrow9713(rdram, static_cast<size_t>(base) + size))
+            return 0u; // (no window: PS2X_9711_OFF)
+        g_ps2xRamBytes9711 = base + size;
+        g_heapWindowEnd9713 = base + size;
+        std::cerr << "[mem] port 9713: the game heap is guest 0x" << std::hex << base << "-0x" << (base + size)
+                  << " in the window (was 0x" << lowBase << "-0x" << lowEnd << " in PS2 RAM)" << std::dec << std::endl;
+        return base;
+    }
+}
 
 namespace ps2_syscalls
 {
@@ -572,7 +601,10 @@ namespace ps2_syscalls
                           << std::dec << std::endl;
             });
 
-            setReturnU32(ctx, guestBase);
+            if (const uint32_t window9713 = heapInWindow9713(rdram, runtime, guestBase)) // port 9713
+                setReturnU32(ctx, window9713);
+            else
+                setReturnU32(ctx, guestBase);
             return;
         }
 
@@ -582,13 +614,16 @@ namespace ps2_syscalls
     // 0x3E EndOfHeap: commonly returns current heap end; keep it stable for now.
     void EndOfHeap(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        (void)rdram;
 
         static constexpr uint32_t kDefaultGuestHeapEnd = 0x01F00000u;
 
-        const uint32_t ret = runtime
-                                 ? runtime->guestOwnHeapLimit()
-                                 : kDefaultGuestHeapEnd;
+        // port 9713: the window's heap end only once newlib's heap end (0x687544, set by Start) is in the window too
+        uint32_t heapEnd9713 = 0u;
+        if (g_heapWindowEnd9713 != 0u && rdram)
+            std::memcpy(&heapEnd9713, rdram + 0x687544u, 4);
+        const uint32_t ret = heapEnd9713 >= PS2_RAM_SIZE ? g_heapWindowEnd9713
+                             : runtime                   ? runtime->guestOwnHeapLimit()
+                                                         : kDefaultGuestHeapEnd;
 
         setReturnU32(ctx, ret);
     }

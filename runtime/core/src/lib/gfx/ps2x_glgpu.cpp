@@ -74,6 +74,7 @@ struct Tex
     SDL_GPUTexture *t = nullptr;
     SDL_GPUTextureFormat fmt = SDL_GPU_TEXTUREFORMAT_INVALID;
     int w = 0, h = 0, levels = 1, definedLevels = 0;
+    int layers9951 = 0;                     // port 9951: a texture array's layers (0: a plain 2D texture)
     GLenum internalFormat = 0;
     bool depth = false, isInt = false;
     GLint minF = GL_NEAREST_MIPMAP_LINEAR, magF = GL_LINEAR, wrapS = GL_REPEAT, wrapT = GL_REPEAT, maxLevel = 1000;
@@ -255,6 +256,7 @@ struct Ctx
     int backW = 0, backH = 0;
     SDL_GPUTextureFormat depthFmt = SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT;
     SDL_GPUTexture *black = nullptr, *blackInt = nullptr;
+    SDL_GPUTexture *blackArr9951 = nullptr; // port 9951: a 1 x 1 x 1 black array, for an array slot with none bound
     GLuint fanBuf = 0; // port 6625: the indices made for a fan / 8-bit indices (a stream buffer)
     SDL_GPUBuffer *streamBuf = nullptr; // port 6624 (was 6621's 64 KB buffer of constant attributes)
     uint32_t streamBufSize = 0;
@@ -908,7 +910,7 @@ int levelsFor(int w, int h)
     return n;
 }
 
-void makeTexture(Tex &t, GLenum internalFormat, int w, int h, int levels)
+void makeTexture(Tex &t, GLenum internalFormat, int w, int h, int levels, int layers9951 = 0)
 {
     if (t.t)
     {
@@ -922,11 +924,11 @@ void makeTexture(Tex &t, GLenum internalFormat, int w, int h, int levels)
     if (t.swizzleGray && !fi.depth)
         fi = {SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 4, false, false};
     SDL_GPUTextureCreateInfo ci{};
-    ci.type = SDL_GPU_TEXTURETYPE_2D;
+    ci.type = layers9951 > 0 ? SDL_GPU_TEXTURETYPE_2D_ARRAY : SDL_GPU_TEXTURETYPE_2D; // (port 9951)
     ci.format = fi.fmt;
     ci.width = static_cast<Uint32>(std::max(w, 1));
     ci.height = static_cast<Uint32>(std::max(h, 1));
-    ci.layer_count_or_depth = 1;
+    ci.layer_count_or_depth = static_cast<Uint32>(layers9951 > 0 ? layers9951 : 1);
     ci.num_levels = static_cast<Uint32>(levels);
     ci.sample_count = SDL_GPU_SAMPLECOUNT_1;
     if (fi.depth)
@@ -939,6 +941,7 @@ void makeTexture(Tex &t, GLenum internalFormat, int w, int h, int levels)
     t.fmt = fi.fmt;
     t.w = w;
     t.h = h;
+    t.layers9951 = layers9951;
     t.levels = levels;
     t.definedLevels = 0;
     t.internalFormat = internalFormat;
@@ -1605,12 +1608,22 @@ void recordDraw(GLenum mode, GLint first, GLsizei count, bool indexed, GLenum in
     }
     // textures
     auto bindTex = [&](const std::vector<int> &units, const std::vector<bool> &isInt, SDL_GPUTextureSamplerBinding *out, uint32_t &n,
-                       const std::vector<int> &sizeAt, std::vector<uint8_t> &blk, uint64_t &gen) {
+                       const std::vector<int> &sizeAt, std::vector<uint8_t> &blk, uint64_t &gen, const std::vector<bool> &isArr9951) {
         n = static_cast<uint32_t>(units.size());
         for (uint32_t i = 0; i < n; ++i)
         {
             Tex *t = getObj(G->tex, G->unitTex[std::clamp(units[i], 0, kUnits - 1)]);
             const bool wantInt = i < isInt.size() && isInt[i];
+            const bool wantArr9951 = i < isArr9951.size() && isArr9951[i]; // port 9951: an array slot takes arrays only (and the reverse)
+            if (t && (t->layers9951 > 0) != wantArr9951)
+                t = nullptr;
+            if (wantArr9951 && !t)
+            {
+                static Tex dummyArr;
+                dummyArr.minF = dummyArr.magF = GL_NEAREST;
+                out[i] = {G->blackArr9951 ? G->blackArr9951 : G->black, samplerFor(dummyArr)};
+                continue;
+            }
             if (i < sizeAt.size() && sizeAt[i] >= 0 && static_cast<size_t>(sizeAt[i]) + 16 <= blk.size()) // port 6651: its size
             {
                 const bool real = t && t->t && t->definedLevels > 0 && t->isInt == wantInt;
@@ -1638,8 +1651,8 @@ void recordDraw(GLenum mode, GLint first, GLsizei count, bool indexed, GLenum in
             }
         }
     };
-    bindTex(pr->vsSamplerUnit, pr->p.vs.samplerIsInt, d.vsTex, d.numVsTex, pr->vsSizeAt6651, pr->vsBlock, pr->vsGen);
-    bindTex(pr->fsSamplerUnit, pr->p.fs.samplerIsInt, d.fsTex, d.numFsTex, pr->fsSizeAt6651, pr->fsBlock, pr->fsGen);
+    bindTex(pr->vsSamplerUnit, pr->p.vs.samplerIsInt, d.vsTex, d.numVsTex, pr->vsSizeAt6651, pr->vsBlock, pr->vsGen, pr->p.vs.samplerIsArr9951);
+    bindTex(pr->fsSamplerUnit, pr->p.fs.samplerIsInt, d.fsTex, d.numFsTex, pr->fsSizeAt6651, pr->fsBlock, pr->fsGen, pr->p.fs.samplerIsArr9951);
     // uniforms (a copy of each stage's block as it is now; port 6655: the pass's last copy when nothing changed since)
     auto snap = [&](const std::vector<uint8_t> &blk, uint32_t &off, uint32_t &len, uint64_t gen, uint64_t &snapPass, uint64_t &snapGen,
                     uint32_t &snapOff) {
@@ -1908,6 +1921,12 @@ GLFN(void, e_glGetIntegerv, (GLenum n, GLint *v))
     case GL_READ_FRAMEBUFFER_BINDING: *v = static_cast<GLint>(G->readFbo); break;
     case GL_CURRENT_PROGRAM: *v = static_cast<GLint>(G->program); break;
     case GL_TEXTURE_BINDING_2D: *v = static_cast<GLint>(G->unitTex[G->activeUnit]); break;
+    case GL_TEXTURE_BINDING_2D_ARRAY: // port 9951: the unit's texture when it is an array
+    {
+        const Tex *t = getObj(G->tex, G->unitTex[G->activeUnit]);
+        *v = t && t->layers9951 > 0 ? static_cast<GLint>(G->unitTex[G->activeUnit]) : 0;
+        break;
+    }
     case GL_ACTIVE_TEXTURE: *v = GL_TEXTURE0 + G->activeUnit; break;
     case GL_ARRAY_BUFFER_BINDING: *v = static_cast<GLint>(G->arrayBuffer); break;
     case GL_VERTEX_ARRAY_BINDING: *v = static_cast<GLint>(G->boundVao); break;
@@ -2154,6 +2173,47 @@ GLFN(void, e_glTexImage2D, (GLenum, GLint level, GLint internalFormat, GLsizei w
     if (px || level == 0)
         uploadTexture(*t, level, 0, 0, w, h, convertIn(*t, w, h, format, type, px));
     t->definedLevels = std::max(t->definedLevels, level + 1);
+}
+// port 9951 (12-17: the per-draw rework on every renderer): texture arrays, for the joined draws' textures
+// (8147 / 9950). Only what they use: an empty array made by glTexImage3D (GL_TEXTURE_2D_ARRAY, level 0, no pixels),
+// filled layer by layer by glCopyImageSubData from plain textures of the same size and format (a GPU copy, in order
+// with the draws), read by sampler2DArray (a shader's array slot gets a 1 x 1 x 1 black array when none is bound)
+GLFN(void, e_glTexImage3D, (GLenum target, GLint level, GLint internalFormat, GLsizei w, GLsizei h, GLsizei d, GLint, GLenum, GLenum, const void *px))
+{
+    Tex *t = boundTex();
+    if (!t || target != GL_TEXTURE_2D_ARRAY || level != 0 || d <= 0)
+    {
+        warnOnce("glTexImage3D other than an empty 2D texture array");
+        return;
+    }
+    if (px)
+        warnOnce("glTexImage3D with pixels (left empty)");
+    makeTexture(*t, static_cast<GLenum>(internalFormat), w, h, 1, d);
+    t->definedLevels = 1;
+}
+GLFN(void, e_glCopyImageSubData, (GLuint srcName, GLenum, GLint srcLevel, GLint srcX, GLint srcY, GLint srcZ, GLuint dstName, GLenum,
+                                  GLint dstLevel, GLint dstX, GLint dstY, GLint dstZ, GLsizei w, GLsizei h, GLsizei d))
+{
+    Tex *s = getObj(G->tex, srcName), *t = getObj(G->tex, dstName);
+    if (!s || !t || !s->t || !t->t || w <= 0 || h <= 0 || d <= 0)
+        return;
+    if (s->fmt != t->fmt)
+    {
+        warnOnce("glCopyImageSubData between formats (not copied)");
+        return;
+    }
+    closePass();
+    SDL_GPUTexture *src = s->t, *dst = t->t;
+    later([src, dst, srcLevel, srcX, srcY, srcZ, dstLevel, dstX, dstY, dstZ, w, h, d] {
+        SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd());
+        for (GLsizei k = 0; k < d; ++k)
+        {
+            SDL_GPUTextureLocation a{src, static_cast<Uint32>(srcLevel), static_cast<Uint32>(srcZ + k), static_cast<Uint32>(srcX), static_cast<Uint32>(srcY), 0},
+                b{dst, static_cast<Uint32>(dstLevel), static_cast<Uint32>(dstZ + k), static_cast<Uint32>(dstX), static_cast<Uint32>(dstY), 0};
+            SDL_CopyGPUTextureToTexture(cp, &a, &b, static_cast<Uint32>(w), static_cast<Uint32>(h), 1, false);
+        }
+        SDL_EndGPUCopyPass(cp);
+    });
 }
 GLFN(void, e_glTexSubImage2D, (GLenum, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, const void *px))
 {
@@ -3145,7 +3205,8 @@ const ProcEntry kProcs[] = {
     P(glBlendFunc), P(glBlendFuncSeparate), P(glBlendEquation), P(glBlendEquationSeparate), P(glDepthFunc), P(glDepthMask), P(glCullFace),
     P(glFrontFace), P(glColorMask), P(glViewport), P(glScissor), P(glPolygonOffset), P(glStencilFunc), P(glStencilOp), P(glStencilMask),
     P(glClearColor), P(glClearDepth), P(glClearStencil), P(glClear), P(glPixelStorei), P(glGenTextures), P(glDeleteTextures),
-    P(glActiveTexture), P(glBindTexture), P(glTexImage2D), P(glTexSubImage2D), P(glCompressedTexImage2D), P(glTexParameteri),
+    // (port 9951: glTexImage3D / glCopyImageSubData in the next line)
+    P(glActiveTexture), P(glBindTexture), P(glTexImage2D), P(glTexImage3D), P(glCopyImageSubData), P(glTexSubImage2D), P(glCompressedTexImage2D), P(glTexParameteri),
     P(glTexParameterf), P(glTexParameteriv), P(glGenerateMipmap), P(glGenBuffers), P(glDeleteBuffers), P(glBindBuffer), P(glBufferData),
     P(glBufferSubData), P(glBindBufferBase), P(glBindBufferRange), P(glGenVertexArrays), P(glDeleteVertexArrays), P(glBindVertexArray),
     P(glEnableVertexAttribArray), P(glDisableVertexAttribArray), P(glVertexAttribPointer), P(glVertexAttrib2fv), P(glVertexAttrib3fv),
@@ -3186,10 +3247,10 @@ void makeBackbuffer(int w, int h)
     G->backH = static_cast<int>(ci.height);
 }
 
-SDL_GPUTexture *onePixel(SDL_GPUTextureFormat fmt)
+SDL_GPUTexture *onePixel(SDL_GPUTextureFormat fmt, bool arr9951 = false)
 {
     SDL_GPUTextureCreateInfo ci{};
-    ci.type = SDL_GPU_TEXTURETYPE_2D;
+    ci.type = arr9951 ? SDL_GPU_TEXTURETYPE_2D_ARRAY : SDL_GPU_TEXTURETYPE_2D; // (port 9951)
     ci.format = fmt;
     ci.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
     ci.width = ci.height = 1;
@@ -3270,6 +3331,8 @@ bool start(SDL_Window *window, const char *driver, bool vsync)
     makeBackbuffer(w, h);
     G->black = onePixel(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
     G->blackInt = onePixel(SDL_GPU_TEXTUREFORMAT_R8_UNORM); // port 6632
+    if (!G->d3d9)
+        G->blackArr9951 = onePixel(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, true); // port 9951
     {
         SDL_GPUBufferCreateInfo ci{};
         ci.usage = SDL_GPU_BUFFERUSAGE_VERTEX; // port 6636: vertices only (indices: istreamBuf)
@@ -3559,7 +3622,7 @@ void stop()
             if (p->fs)
                 SDL_ReleaseGPUShader(G->dev, p->fs);
         }
-    for (SDL_GPUTexture *t : {G->backColor, G->backDepth, G->black, G->blackInt})
+    for (SDL_GPUTexture *t : {G->backColor, G->backDepth, G->black, G->blackInt, G->blackArr9951}) // (port 9951)
         if (t)
             SDL_ReleaseGPUTexture(G->dev, t);
     if (G->streamBuf)

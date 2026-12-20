@@ -1609,8 +1609,8 @@ namespace ps2_stubs
             while (copied < size)
             {
                 const uint32_t curAddr = addr + static_cast<uint32_t>(copied);
-                const uint32_t offset = curAddr & PS2_RAM_MASK;
-                size_t chunk = std::min<size_t>(size - copied, PS2_RAM_SIZE - offset);
+                const uint32_t offset = ps2xRamOff9711(curAddr);
+                size_t chunk = std::min<size_t>(size - copied, g_ps2xRamBytes9711 - offset);
                 if (chunk == 0u)
                 {
                     break;
@@ -1648,11 +1648,11 @@ namespace ps2_stubs
                 return 0u;
             }
 
-            const uint32_t base = ringBaseAddr & PS2_RAM_MASK;
-            const uint32_t data = dataAddr & PS2_RAM_MASK;
-            if (ringBaseAddr != 0u && ringSize != 0u && ringSize <= PS2_RAM_SIZE)
+            const uint32_t base = ps2xRamOff9711(ringBaseAddr);
+            const uint32_t data = ps2xRamOff9711(dataAddr);
+            if (ringBaseAddr != 0u && ringSize != 0u && ringSize <= g_ps2xRamBytes9711)
             {
-                const uint32_t ringOffset = (data - base) & PS2_RAM_MASK;
+                const uint32_t ringOffset = ps2xRamOff9711(data - base);
                 if (ringOffset < ringSize)
                 {
                     const uint32_t first = std::min<uint32_t>(byteCount, ringSize - ringOffset);
@@ -2273,8 +2273,8 @@ namespace ps2_stubs
             while (copied < byteCount)
             {
                 const uint32_t curAddr = dataAddr + static_cast<uint32_t>(copied);
-                const uint32_t offset = curAddr & PS2_RAM_MASK;
-                const size_t chunk = std::min<size_t>(static_cast<size_t>(byteCount) - copied, PS2_RAM_SIZE - offset);
+                const uint32_t offset = ps2xRamOff9711(curAddr);
+                const size_t chunk = std::min<size_t>(static_cast<size_t>(byteCount) - copied, g_ps2xRamBytes9711 - offset);
                 const uint8_t *src = getConstMemPtr(rdram, curAddr);
                 if (!src || chunk == 0u)
                 {

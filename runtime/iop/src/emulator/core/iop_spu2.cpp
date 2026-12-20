@@ -283,6 +283,8 @@ namespace
         m_clock = clock;
         m_changeGen = changeGeneration;
         spu2Active5206(clock ? this : nullptr); // port 5206
+        if (clock)
+            spu2Chip9500(this); // port 9500
     }
 
     uint32_t Spu2::irqEnabledMask() const noexcept
@@ -1408,8 +1410,108 @@ namespace
         }
         m_outPos = (m_outPos + 1u) & 0x1FFu;
         ++m_samples;
-        if (m_outputOn)
+        if (m_render9500) // port 9500: straight into the sound card's buffer
+        {
+            *m_render9500++ = static_cast<int16_t>(m_core[1].outL);
+            *m_render9500++ = static_cast<int16_t>(m_core[1].outR);
+            if (g_ps2xSpu2Tap)
+                g_ps2xSpu2Tap(static_cast<int16_t>(m_core[1].outL), static_cast<int16_t>(m_core[1].outR));
+        }
+        else if (m_outputOn)
             spu2PushAudio(static_cast<int16_t>(m_core[1].outL), static_cast<int16_t>(m_core[1].outR));
+    }
+
+    // ---- port 9500: NATIVE SOUND (12-16 "Alright native sound next"). The game's sound no longer runs on the
+    // emulated IOP: the PC's own code (core ps2x_snd_9500.c) answers the game's sound commands and drives this chip
+    // directly, and the sound card's thread plays it (render9500) at its own pace. Same chip, same 8 MB sound RAM
+    // (0152), same mod hook (5204), movie hooks (4823/4825), voice stats (0148) and RAM counter (5703).
+
+    void Spu2::takeForNative9500()
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_lock5206);
+        m_clock = nullptr;      // advance() now does nothing: IOP time no longer makes samples
+        m_changeGen = nullptr;
+        m_credit5206 = 0;
+        spu2Active5206(nullptr); // 5206's play-on-by-itself is not needed: the sound card's thread runs the chip
+    }
+
+    void Spu2::render9500(int16_t *out, uint32_t frames)
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_lock5206);
+        m_render9500 = out;
+        for (uint32_t i = 0; i < frames; ++i)
+            step();
+        m_render9500 = nullptr;
+    }
+
+    // port 9501: 12-16 9:25 PM CT, the first in-game cutscene had no sound and a grey screen followed it. Cutscene
+    // sound is streamed: the game fills a ring in IOP RAM and libsd's sceSdBlockTrans feeds it to core 1's AutoDMA,
+    // half after half. 9500 only pretended (the movie player's sound comes another way), so nothing played, and the
+    // game's stop (StopMcStream 0x181530 waits for BlockTransStatus 0) never saw the end. Now the native code queues
+    // the halves here as the DMA did (read as played, 0059) and asks where the AutoDMA is (4814).
+    bool Spu2::admaPush9501(int c, uint32_t iopAddr, uint32_t bytes)
+    {
+        if (!m_iopRam9501 || c < 0 || c > 1 || bytes < 1024u || iopAddr >= m_iopRamBytes9501 || bytes > m_iopRamBytes9501 - iopAddr)
+            return false;
+        std::lock_guard<std::recursive_mutex> lock(m_lock5206);
+        if (!(m_core[c].admas & (1u << c)))
+            return false;
+        dmaToSpu(c, m_iopRam9501 + iopAddr, bytes);
+        return true;
+    }
+
+    uint32_t Spu2::admaQueued9501(int c)
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_lock5206);
+        return static_cast<uint32_t>(m_core[c & 1].admaQueued);
+    }
+
+    bool Spu2::admaReached9501(int c, uint32_t &address)
+    {
+        return m_iopRam9501 && admaReached(c & 1, m_iopRam9501, address);
+    }
+
+    uint32_t Spu2::voiceNaxBytes9500(int c, int v)
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_lock5206);
+        return (m_core[c & 1].voices[v % 24].nax & kAddrMask) * 2u;
+    }
+
+    bool Spu2::voiceSounding9500(int c, int v)
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_lock5206);
+        const Voice &voice = m_core[c & 1].voices[v % 24];
+        return voice.env.level != 0 || (voice.env.phase >= 1 && voice.env.phase <= 3) || voice.keyOnPending;
+    }
+
+    void Spu2::ramWrite9500(uint32_t byteAddr, const void *src, uint32_t bytes)
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_lock5206);
+        uint8_t *ram = reinterpret_cast<uint8_t *>(m_ram.data());
+        const uint8_t *s = static_cast<const uint8_t *>(src);
+        constexpr uint32_t kBytes = kRamHalfwords * 2u;
+        for (uint32_t done = 0; done < bytes;)
+        {
+            const uint32_t at = (byteAddr + done) & (kBytes - 1u);
+            const uint32_t n = std::min(bytes - done, kBytes - at);
+            std::memcpy(ram + at, s + done, n);
+            done += n;
+        }
+    }
+
+    void Spu2::ramRead9500(uint32_t byteAddr, void *dst, uint32_t bytes)
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_lock5206);
+        const uint8_t *ram = reinterpret_cast<const uint8_t *>(m_ram.data());
+        uint8_t *d = static_cast<uint8_t *>(dst);
+        constexpr uint32_t kBytes = kRamHalfwords * 2u;
+        for (uint32_t done = 0; done < bytes;)
+        {
+            const uint32_t at = (byteAddr + done) & (kBytes - 1u);
+            const uint32_t n = std::min(bytes - done, kBytes - at);
+            std::memcpy(d + done, ram + at, n);
+            done += n;
+        }
     }
 
     void Spu2::advance()
@@ -1588,6 +1690,102 @@ namespace ps2x::iop::detail
     }
 
     void spu2Active5206(Spu2 *spu) { s_active5206.store(spu, std::memory_order_release); }
+
+    namespace
+    {
+        std::atomic<Spu2 *> s_chip9500{nullptr}; // port 9500
+        std::atomic<bool> s_taken9500{false};
+    }
+    void spu2Chip9500(Spu2 *spu)
+    {
+        Spu2 *none = nullptr;
+        s_chip9500.compare_exchange_strong(none, spu, std::memory_order_acq_rel); // the first (only) chip
+    }
+}
+
+namespace ps2x::iop
+{
+    // port 9500: NATIVE SOUND (see iop_audio.h)
+    bool native9500Take() noexcept
+    {
+        detail::Spu2 *spu = detail::s_chip9500.load(std::memory_order_acquire);
+        if (!spu)
+            return false;
+        if (!detail::s_taken9500.exchange(true, std::memory_order_acq_rel))
+            spu->takeForNative9500();
+        return true;
+    }
+    bool native9500Taken() noexcept { return detail::s_taken9500.load(std::memory_order_acquire); }
+    void native9500Render(int16_t *out, size_t frames) noexcept
+    {
+        detail::Spu2 *spu = detail::s_chip9500.load(std::memory_order_acquire);
+        if (spu && native9500Taken())
+            spu->render9500(out, static_cast<uint32_t>(frames));
+        else
+            std::memset(out, 0, frames * 2u * sizeof(int16_t));
+    }
+    uint16_t native9500Read(uint32_t offset) noexcept
+    {
+        detail::Spu2 *spu = detail::s_chip9500.load(std::memory_order_acquire);
+        return spu ? spu->read16(offset & 0x7FEu) : 0u;
+    }
+    void native9500Write(uint32_t offset, uint16_t value) noexcept
+    {
+        if (detail::Spu2 *spu = detail::s_chip9500.load(std::memory_order_acquire))
+            spu->write16(offset & 0x7FEu, value);
+    }
+    void native9500RamWrite(uint32_t byteAddr, const void *src, uint32_t bytes) noexcept
+    {
+        if (detail::Spu2 *spu = detail::s_chip9500.load(std::memory_order_acquire))
+            spu->ramWrite9500(byteAddr, src, bytes);
+    }
+    void native9500RamRead(uint32_t byteAddr, void *dst, uint32_t bytes) noexcept
+    {
+        if (detail::Spu2 *spu = detail::s_chip9500.load(std::memory_order_acquire))
+            spu->ramRead9500(byteAddr, dst, bytes);
+        else
+            std::memset(dst, 0, bytes);
+    }
+    uint32_t native9500VoiceNax(int core, int voice) noexcept
+    {
+        detail::Spu2 *spu = detail::s_chip9500.load(std::memory_order_acquire);
+        return spu ? spu->voiceNaxBytes9500(core, voice) : 0u;
+    }
+    bool native9500VoiceSounding(int core, int voice) noexcept
+    {
+        detail::Spu2 *spu = detail::s_chip9500.load(std::memory_order_acquire);
+        return spu && spu->voiceSounding9500(core, voice);
+    }
+    bool native9501AdmaPush(int core, uint32_t iopAddr, uint32_t bytes) noexcept // port 9501
+    {
+        detail::Spu2 *spu = detail::s_chip9500.load(std::memory_order_acquire);
+        return spu && spu->admaPush9501(core, iopAddr, bytes);
+    }
+    uint32_t native9501AdmaQueued(int core) noexcept
+    {
+        detail::Spu2 *spu = detail::s_chip9500.load(std::memory_order_acquire);
+        return spu ? spu->admaQueued9501(core) : 0u;
+    }
+    bool native9501AdmaReached(int core, uint32_t &address) noexcept
+    {
+        detail::Spu2 *spu = detail::s_chip9500.load(std::memory_order_acquire);
+        return spu && spu->admaReached9501(core, address);
+    }
+    const uint8_t *native9502IopRam(uint32_t addr, uint32_t bytes) noexcept // port 9502
+    {
+        detail::Spu2 *spu = detail::s_chip9500.load(std::memory_order_acquire);
+        return spu ? spu->iopRam9502(addr, bytes) : nullptr;
+    }
+    void native9500Lock() noexcept
+    {
+        if (detail::Spu2 *spu = detail::s_chip9500.load(std::memory_order_acquire))
+            spu->lock9500().lock();
+    }
+    void native9500Unlock() noexcept
+    {
+        if (detail::Spu2 *spu = detail::s_chip9500.load(std::memory_order_acquire))
+            spu->lock9500().unlock();
+    }
 }
 
 namespace ps2x::iop

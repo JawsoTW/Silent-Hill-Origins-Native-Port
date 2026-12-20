@@ -1,5 +1,6 @@
 // ps2x_clock.cpp (sho patch 4840): the game's clock, see ps2x_clock.h.
 #include "ps2x_clock.h"
+#include "ps2x_stall_8153.h" // port 8153
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -39,16 +40,21 @@ namespace ps2x::clock
     void setHostSource(HostNsFn fn)
     {
         // port 4842: the new source carries on from the time the old one had reached
-        const uint64_t was = hostNs();
+        const uint64_t was = rawHostNs(); // (port 8153: the raw time)
         HostNsFn next = fn ? fn : stdHostNs;
         g_sourceOffset.store(static_cast<int64_t>(was) - static_cast<int64_t>(next()));
         g_source.store(next);
     }
 
-    uint64_t hostNs()
+    uint64_t rawHostNs() // port 8153: (was hostNs())
     {
         return static_cast<uint64_t>(static_cast<int64_t>(g_source.load(std::memory_order_relaxed)()) +
                                      g_sourceOffset.load(std::memory_order_relaxed));
+    }
+
+    uint64_t hostNs()
+    {
+        return ps2x_stall8153_adjust(rawHostNs()); // port 8153: a stuck window's time taken out
     }
 
     bool drivesTimers()

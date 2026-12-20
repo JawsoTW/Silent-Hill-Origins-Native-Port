@@ -1,4 +1,5 @@
 #include "Common.h"
+#include "../../native/ps2x_disc_9850.h" // port 9850
 #include "RPC.h"
 #include "../../ps2_iop_transport.h"
 
@@ -16,6 +17,10 @@ std::atomic<uint64_t> g_ps2xRtfsRpcs{0};
 // sho-decomp-clean port 3101: the RTF server's open / read / seek / close answered natively (ps2x_disc_files.cpp)
 std::string ps2xUserDir();                                                         // ps2_runtime.cpp (0112)
 std::string ps2xIniGet(const std::filesystem::path &ini, const std::string &key); // ps2x_isopick.cpp (0134)
+bool ps2xSaveFilesNative9400(); // ps2x_save_files.cpp (port 9400)
+bool ps2xSndNative9500();       // ps2x_snd_glue_9500.cpp (port 9500)
+bool ps2xDiscNative9850();      // ps2x_disc_files.cpp (port 9850)
+bool ps2xSndCommand9500(uint8_t *rdram, uint32_t packetAddr, uint32_t srcExtra, uint32_t sizeExtra); // (port 9500)
 bool ps2xDiscFilesRpc(uint8_t *rdram, PS2Runtime *runtime, uint32_t function, uint32_t send, uint32_t sendSize,
                       uint32_t reply, uint32_t replySize);
 
@@ -219,6 +224,41 @@ namespace ps2_syscalls
             leaf = leaf.substr(0, semi);
         for (char &c : leaf)
             c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        // port 9400 (12-16: saving all native): while the save files answer every libmc2 call (2400 + 9400), the
+        // memory card's IOP modules have nothing to do: SIO2MAN, SIO2D and DBCMAN (the controller side is native since
+        // 3102) and MC2_D are not loaded, so the IOP never drives the SIO2 and the card image is never opened. The game
+        // is told they loaded. saves=card or PS2X_9400_OFF=1: they load as before
+        if (leaf == "SIO2MAN.IRX" || leaf == "SIO2D.IRX" || leaf == "DBCMAN.IRX" || leaf == "MC2_D.IRX")
+        {
+            const bool native = ps2xSaveFilesNative9400();
+            std::fprintf(stderr, native ? "[saves] %s not loaded into the emulated IOP: saving is native (port 9400)\n"
+                                        : "[saves] %s loads into the emulated IOP (the memory card path, port 9400 not in use)\n",
+                         path.c_str());
+            return native;
+        }
+        // port 9500 (12-16: native sound): the game's sound commands are answered natively (ps2x_snd_9500.c), so
+        // the IOP's sound modules have nothing to do: LIBSD, SDRDRV and RWA are not loaded (the game is told they
+        // loaded) and the emulated IOP never drives the sound chip. sound=iop or PS2X_9500_OFF=1: they load as before
+        if (leaf == "LIBSD.IRX" || leaf == "SDRDRV.IRX" || leaf == "RWA.IRX")
+        {
+            const bool native = ps2xSndNative9500();
+            std::fprintf(stderr, native ? "[audio] %s not loaded into the emulated IOP: sound is native (port 9500)\n"
+                                        : "[audio] %s loads into the emulated IOP (port 9500 not in use)\n",
+                         path.c_str());
+            return native;
+        }
+        // port 9850 (12-17: disc reading fully native): the game's files are read natively (3101) and the only
+        // other user of RenderWare's RTFSSIOP and Sony's CDVDSTM (RWA's music streams) is native (9500): neither is
+        // loaded (the game is told they loaded); the RTF calls left are answered in ps2x_disc_files.cpp. disc=iop,
+        // PS2X_9850_OFF=1, files=iop or sound=iop: they load as before
+        if (leaf == "RTFSSIOP.IRX" || leaf == "CDVDSTM.IRX")
+        {
+            const bool native = ps2xDiscNative9850();
+            std::fprintf(stderr, native ? "[files] %s not loaded into the emulated IOP: disc reading is native (port 9850)\n"
+                                        : "[files] %s loads into the emulated IOP (port 9850 not in use)\n",
+                         path.c_str());
+            return native;
+        }
         if (leaf != "PADMAN.IRX" && leaf != "XPADMAN.IRX")
             return false;
         static const bool s_iop = []
@@ -355,7 +395,9 @@ namespace ps2_syscalls
             g_rpc_clients[clientPtr].sid = rpcId;
         }
 
-        if (!serverPtr && PS2IopTransport::canBindRpc(runtime, rpcId))
+        // port 9850: RTFSSIOP isn't loaded, so nothing registers the RTF server (0x525446); CdDeviceCreate 0x2742F8
+        // binds until the client has a server: it gets a stand-in, as the HLE routes do (its calls never reach the IOP)
+        if (!serverPtr && (PS2IopTransport::canBindRpc(runtime, rpcId) || (rpcId == 0x525446u && ps2xDiscNative9850())))
         {
             // EE-side servers and HLE routes need a descriptor in guest RAM.
             // With an emulated IOP, only publish it after the IRX has actually
@@ -434,7 +476,7 @@ namespace ps2_syscalls
                 return true;
             }
             const uint32_t normalized = value & 0x1FFFFFFFu;
-            return normalized >= 0x10000u && normalized < PS2_RAM_SIZE;
+            return normalized >= 0x10000u && normalized < g_ps2xRamBytes9711;
         };
         const auto looksLikeSize = [](uint32_t value)
         {
@@ -1111,6 +1153,26 @@ namespace ps2_syscalls
                 destExtra = stackDest;
                 sizeExtra = stackSize;
             }
+        }
+
+        // port 9500: the game's sound commands (cid 0, RWA's) are answered natively: nothing goes to the IOP
+        if (cid == 0u && packetAddr != 0u && packetSize >= 0x30u && ps2xSndCommand9500(rdram, packetAddr, srcExtra, sizeExtra))
+        {
+            setReturnU32(ctx, 1u);
+            return;
+        }
+
+        // port 9850: the stop command for a file reading ahead (cid 4, RenderWare's CdStreamSendStop 0x2748C8) went
+        // to RTFSSIOP, which isn't loaded; native reads are done at once, so there is nothing to stop
+        if (cid == 4u && packetAddr != 0u && packetSize >= 16u && ps2xDiscNative9850())
+        {
+            uint32_t word = 0;
+            for (uint32_t b = 0; b < 4u; ++b)
+                if (const uint8_t *src = getConstMemPtr(rdram, packetAddr + 0xCu + b))
+                    word |= static_cast<uint32_t>(*src) << (8u * b);
+            ps2xDisc9850Stop(word);
+            setReturnU32(ctx, 1u);
+            return;
         }
 
         // the extra data goes to IOP memory (destExtra is an IOP address); EE memory only if that fails

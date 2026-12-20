@@ -96,8 +96,8 @@ void PS2AudioBackend::onVagTransfer(const uint8_t *rdram, uint32_t srcAddr, uint
     if (!rdram || sizeBytes < 48)
         return;
 
-    const uint32_t physAddr = srcAddr & PS2_RAM_MASK;
-    if (physAddr + sizeBytes > PS2_RAM_SIZE)
+    const uint32_t physAddr = ps2xRamOff9711(srcAddr);
+    if (physAddr + sizeBytes > g_ps2xRamBytes9711)
         return;
 
     std::vector<int16_t> pcm;
@@ -123,7 +123,7 @@ void PS2AudioBackend::onVagTransferFromBuffer(const uint8_t *data, uint32_t size
     if (!ps2_vag::decode(data, sizeBytes, pcm, sampleRate))
         return;
 
-    const uint32_t physAddr = keyAddr & PS2_RAM_MASK;
+    const uint32_t physAddr = ps2xRamOff9711(keyAddr);
     std::lock_guard<std::mutex> lock(m_mutex);
     DecodedSample sample;
     sample.pcm = std::move(pcm);
@@ -175,7 +175,7 @@ void PS2AudioBackend::onSoundCommand(uint32_t sid, uint32_t rpcNum,
             {
                 uint32_t cand = 0;
                 std::memcpy(&cand, sendBuf + off, sizeof(cand));
-                if (cand >= kMinPlausibleAddr && (cand <= PS2_RAM_MASK || (cand & ~PS2_RAM_MASK) == 0))
+                if (cand >= kMinPlausibleAddr && cand < g_ps2xRamBytes9711) // 9713: (was <= the 32 MB mask) the heap in the window too
                     sampleAddr = cand;
             }
         }
@@ -200,7 +200,7 @@ void PS2AudioBackend::play(uint32_t sampleAddr, float pitch, float volume, uint3
     DecodedSample *sampleToPlay = nullptr;
     uint32_t sampleKey = 0;
 
-    auto it = m_sampleBank.find(sampleAddr & PS2_RAM_MASK);
+    auto it = m_sampleBank.find(ps2xRamOff9711(sampleAddr));
     if (it != m_sampleBank.end())
     {
         sampleToPlay = &it->second;

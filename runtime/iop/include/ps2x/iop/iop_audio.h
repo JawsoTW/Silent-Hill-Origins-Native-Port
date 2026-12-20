@@ -47,4 +47,26 @@ namespace ps2x::iop
     };
     using ModVoiceSource = bool (*)(int core, int voice, uint32_t ssa, const uint16_t *ram, ModVoiceSound &out);
     void setModVoiceSource(ModVoiceSource source) noexcept;
+
+    // port 9500: NATIVE SOUND. The PC's own sound code (core ps2x_snd_9500.c) drives the sound chip in place of the
+    // IOP's sound modules. native9500Take unhooks the chip from IOP time (false: no chip yet); after it, the sound card's
+    // thread calls native9500Render for its samples. Register offsets as the IOP's (0x000..0x7FF from 0x1F900000),
+    // sound RAM addresses in bytes, NAX in bytes. Lock/Unlock hold the chip across several writes.
+    bool native9500Take() noexcept;
+    bool native9500Taken() noexcept;
+    void native9500Render(int16_t *out, size_t frames) noexcept;
+    uint16_t native9500Read(uint32_t offset) noexcept;
+    void native9500Write(uint32_t offset, uint16_t value) noexcept;
+    void native9500RamWrite(uint32_t byteAddr, const void *src, uint32_t bytes) noexcept;
+    void native9500RamRead(uint32_t byteAddr, void *dst, uint32_t bytes) noexcept;
+    uint32_t native9500VoiceNax(int core, int voice) noexcept;
+    bool native9500VoiceSounding(int core, int voice) noexcept;
+    // port 9501: cutscene sound (sceSdBlockTrans) into core's AutoDMA from IOP RAM; frames still queued; where it is
+    bool native9501AdmaPush(int core, uint32_t iopAddr, uint32_t bytes) noexcept;
+    uint32_t native9501AdmaQueued(int core) noexcept;
+    bool native9501AdmaReached(int core, uint32_t &address) noexcept;
+    // port 9502: IOP RAM read straight, without the IOP's lock (the native sound code runs under the chip's)
+    const uint8_t *native9502IopRam(uint32_t addr, uint32_t bytes) noexcept;
+    void native9500Lock() noexcept;
+    void native9500Unlock() noexcept;
 }

@@ -3,6 +3,7 @@
 // 0x315610) a misaligned m (0x3299C8 = m % alignment) gives back its leading part (at least 16 bytes) with _free_r
 // (0x31D808); a tail of 16 bytes or more is split off and freed too; returns the aligned chunk's memory
 #include "decomp_d.h"
+#include "ps2x_malloc_9715_glue.h" // port 9715
 
 PS2X_DECOMP(0x31E2B0, _memalign_r, ps2x_decomp::Calls)
 {
@@ -11,6 +12,12 @@ PS2X_DECOMP(0x31E2B0, _memalign_r, ps2x_decomp::Calls)
     const Guest g{rdram, ctx, runtime};
     const Frame frame(ctx, 0x70);
     const uint64_t reent = reg64(ctx, 4), align = reg64(ctx, 5), bytes = reg64(ctx, 6);
+    if (ps2xMalloc9715On()) // port 9715: plain C (native/ps2x_malloc_9715.c)
+    {
+        ret(ctx, ps2x_malloc_9715::locked(rdram, ctx, runtime, static_cast<uint32_t>(reent),
+                                             [&](Heap9715 *h) { return ps2xMemalign9715(h, align, bytes); }));
+        return;
+    }
     auto call = [&](uint32_t fn, uint64_t a1) {
         setReg64(ctx, 4, reent);
         setReg64(ctx, 5, a1);

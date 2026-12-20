@@ -1,6 +1,7 @@
 // sho patch 0072: the disc read from its .iso image; see runtime/ps2_iso.h.
 #include "runtime/ps2_iso.h"
 #include "runtime/ps2_pak_v2.h"
+#include "native/ps2x_mem_9700.h" // port 9702
 
 #include <algorithm>
 #include <cctype>
@@ -156,6 +157,7 @@ namespace
         if (fseeko(file, static_cast<off_t>(offset), SEEK_SET) != 0)
 #endif
             return false;
+        ps2xMemOpen9702(dst, n); // port 9702: pages a memory check locked are opened first
         const size_t r = n ? std::fread(dst, 1u, n, file) : 0u;
         if (got)
             *got = r;

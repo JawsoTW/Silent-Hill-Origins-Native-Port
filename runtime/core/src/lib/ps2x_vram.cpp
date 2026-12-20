@@ -21,7 +21,7 @@
 #include <dxgi1_4.h>
 #endif
 
-#include "platform/ps2x_gl_window.h" // port 6601: OpenGL addresses through ps2x::glw (SDL3 or GLFW)
+#include "native/ps2x_rcalls_10500.h" // port 10500: the universal drawing calls (was OpenGL through ps2x::glw)
 
 struct Ps2xVram5302 // (the same as in ps2_runtime.cpp)
 {
@@ -88,18 +88,8 @@ namespace
     // GL: the whole GPU's (NVIDIA's NVX_gpu_memory_info, AMD's ATI_meminfo); the window's context must be current
     bool glQuery(Ps2xVram5302 &out)
     {
-        using GetIntegerv = void(
-#if defined(_WIN32)
-            __stdcall
-#endif
-                *)(unsigned, int *);
-        using GetError = unsigned(
-#if defined(_WIN32)
-            __stdcall
-#endif
-                *)();
-        static GetIntegerv getiv = reinterpret_cast<GetIntegerv>(ps2x::glw::proc("glGetIntegerv"));
-        static GetError geterr = reinterpret_cast<GetError>(ps2x::glw::proc("glGetError"));
+        static const auto getiv = pxuCan(PXU_STATE) ? pxuGetInt : nullptr; // (port 10500: the universal calls)
+        static const auto geterr = pxuCan(PXU_TARGETS) ? pxuError : nullptr;
         if (!getiv || !geterr)
             return false;
         while (geterr() != 0u) // (errors from before kept out of the test)

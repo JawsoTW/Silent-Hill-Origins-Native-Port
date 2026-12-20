@@ -45,7 +45,7 @@ inline bool resolveEeGuestRange(uint32_t address, size_t size, uint32_t &offset,
         return size <= PS2_SCRATCHPAD_SIZE && offset <= PS2_SCRATCHPAD_SIZE - size;
     }
 
-    if (address < PS2_RAM_SIZE)
+    if (address < g_ps2xRamBytes9711)
     {
         offset = address;
     }
@@ -58,7 +58,7 @@ inline bool resolveEeGuestRange(uint32_t address, size_t size, uint32_t &offset,
     {
         return false;
     }
-    return size <= PS2_RAM_SIZE && offset <= PS2_RAM_SIZE - size;
+    return size <= g_ps2xRamBytes9711 && offset <= g_ps2xRamBytes9711 - size;
 }
 
 template <typename T>

@@ -8,6 +8,8 @@
 #include "ps2x_gfx_ogl.h"
 #include "src/gl/glad/glad.h"
 #include "ps2x_gfx_vk_gl.h" // port 8501
+#include "../platform/ps2x_gl_window.h" // port 9303: hidden helper contexts
+namespace ps2x::glgpu { bool running(); } // port 9303: (ps2x_glgpu.h's)
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -16,7 +18,9 @@
 #include <cstring>
 #include <atomic>
 #include <chrono>
+#include <filesystem> // (port 9301)
 #include <mutex>
+#include <system_error> // (port 9301)
 #include <string>
 #include <thread>
 #include <vector>
@@ -782,6 +786,61 @@ void gfx::SetShaderValueTexture(Shader shader, int locIndex, Texture2D texture)
 }
 int gfx::GetShaderLocation(Shader shader, const char *uniformName) { return rlGetLocationUniform(shader.id, uniformName); }
 
+#if !defined(PS2X_LAUNCHER_9624)
+extern std::atomic<uint64_t> g_ps2xGsDisplayFlips; // port 9314: the game's display flips (ps2_memory.cpp, sho patch 0203)
+extern std::atomic<uint64_t> g_ps2xShownFlip9314;  // port 9314: the newest of them the window has shown (ps2_runtime.cpp)
+#endif
+// port 9316 (12-19 with 9315: "The loading screen is black and doesn't stay"; "The shader building waits until
+// that screen is shown"; Ally run 84): 9314 / 9315 let the builds start once the window had shown the game's newest
+// picture, but the game's first pictures are black: the window showed one, librw's boot build (4438: 7156 ms) and
+// 7608's list started, and the window stood still for 9995 ms while the game drew its loading picture (flips up to
+// 5: the movie / still picture the window drew at 11.94 s, right after); the game then waited at its save check on
+// that same picture. Now nothing is built before the game's wait: the loading picture comes up as the game draws it,
+// stays while the game waits at its save check, and all the building (with 9312's bar) happens on it then.
+// PS2X_9316_OFF=1: as 9315 (from the first shown picture)
+bool off9316()
+{
+    static const bool v = []
+    {
+        const char *e = std::getenv("PS2X_9316_OFF");
+        return e && *e == '1';
+    }();
+    return v;
+}
+#if !defined(PS2X_LAUNCHER_9624)
+// port 9317 (12-19 with 9316: "It stalled the wrong picture this time pretty much"; Ally run 85): 9316 started
+// the builds the moment the game began to wait, but that is on the game's thread: the window had not shown the picture
+// the game waits on yet (flip 4, the save check), and librw's boot build (4438: 2726 + 1103 + 3449 ms) ran in the very
+// next window frame, so the window stood still for 7356 ms on the picture before it. Now, while the game waits, the
+// builds start only once the window has shown the game's newest picture (or 2 s passed without it, so a window that
+// never says what it shows can't hold them back). PS2X_9317_OFF=1: as 9316 (at once)
+static bool off9317()
+{
+    static const bool v = []
+    {
+        const char *e = std::getenv("PS2X_9317_OFF");
+        return e && *e == '1';
+    }();
+    return v;
+}
+static bool waitPictureShown9317()
+{
+    if (off9317())
+        return true;
+    const uint64_t latest = g_ps2xGsDisplayFlips.load(std::memory_order_relaxed);
+    if (latest == 0 || g_ps2xShownFlip9314.load(std::memory_order_relaxed) >= latest)
+        return true;
+    static uint64_t sinceFlip = 0; // (window thread only: step7608 and 4438's boot build)
+    static std::chrono::steady_clock::time_point since{};
+    const auto now = std::chrono::steady_clock::now();
+    if (sinceFlip != latest)
+    {
+        sinceFlip = latest;
+        since = now;
+    }
+    return now - since >= std::chrono::seconds(2);
+}
+#endif
 // ---- port 7608: every program the game has ever built, built again at boot ----
 // (12-06: shader compiles should be done "behind the initial loading screen before it hits the checking save
 // files screen".) Each program the game asks for (this file's LoadShaderFromMemory = kind 0, librw's lit programs from
@@ -798,6 +857,7 @@ struct Warm7608
     std::vector<std::string> vs, fs;
     uint64_t key = 0;
     uint32_t lastRun = 0;
+    uint32_t api = 0; // port 9305: renderers it was asked for on (1 OpenGL, 2 Vulkan, 4 SDL_GPU; 0 = not known yet)
     int state = 0; // 0 waiting to be built, 1 built and kept, 2 asked for / dropped, 3 being built
     unsigned prog = 0;
 };
@@ -812,6 +872,10 @@ struct Pool7608
     std::atomic<int> waiting0{0}, waiting1{0};
     std::atomic<bool> gameWaits{false}, readySeen1{false};
     std::atomic<uint64_t> steps{0};
+    std::atomic<int> total9300{0};       // port 9300: programs on the list at boot (the screen's "N of M")
+    std::atomic<bool> building9302{false}; // port 9302: the window is inside one program's build right now
+    std::atomic<bool> busy9305{false};     // port 9305: 9303's helpers are building (the screen shows from the start)
+    std::atomic<bool> waited9306{false};   // port 9306: the game's wait is over (before it, the screen shows from boot)
     std::chrono::steady_clock::time_point lastSave{};
     double builtMs = 0.0;
     int built = 0, failed = 0;
@@ -824,6 +888,13 @@ Pool7608 &pool7608()
 }
 bool off7608()
 {
+#if defined(PS2X_LAUNCHER_9624)
+    // port 9307 (12-18 on the Ally: "the launcher acted like it was launching the game when I started it", "It had
+    // shader cache"; launcher_run.log: 7608's list loaded, a run number taken, 9306's "Getting the graphics ready"
+    // screen over the launcher while it built the game's programs): the launcher compiles this file too, and 7608 /
+    // 9300-9306 ran in it. The shader list, its builds and the screen are the game's only: off in the launcher
+    return true;
+#endif
     static const bool kOff = []
     {
         const char *e = std::getenv("PS2X_7608_OFF");
@@ -857,7 +928,67 @@ uint64_t key7608(int kind, const char *const *vs, int nvs, const char *const *fs
 }
 const char *kFile7608 = "gs_shaders/warm_7608.bin";
 constexpr uint32_t kMagic7608 = 0x38363057u; // "W068"
-constexpr uint32_t kKeepRuns7608 = 10;
+constexpr uint32_t kKeepRuns7608 = 30; // (port 9301: was 10; the shared list is used by every copy of the game)
+// port 9305 (12-18 on the Ally X, OpenGL, 9303 built: "The building shaders still takes a while and even takes a
+// while to show the getting ready screen"; log of that run: 105 programs, 6 helpers, 109 s, the window stuck 76 s
+// before it could draw anything): (1) the list carried programs no run can ask for any more: older copies of shaders
+// a later port changed (22 of the 105: e.g. before 9603's dim line or 10104's 10103 switch) and Vulkan's own variants
+// (built on OpenGL too, the list being one for all renderers), and programs not asked for in 15 runs; (2) AMD's
+// OpenGL driver builds one program at a time whatever the threads ("5.7 at once" by the clock, but 620 s of builds in
+// 109 s = no faster than one at a time) and holds the window's own calls while it does, so 6 helpers only kept the
+// window from drawing. Now: the list keeps, per program, which renderers asked for it (file "9305"; an old list is
+// read as before); at boot an older copy of a changed shader (same texts but one long piece, asked for in an earlier
+// run than the newer copy) is dropped, and only programs this renderer asked for in the last 10 runs are built
+// (PS2X_9305_RUNS=N); the others stay on the list (30 runs) and are built when asked, as before 7608. On an AMD / ATI
+// OpenGL driver 9303 uses one helper (PS2X_9303_THREADS=N still wins), so the window draws between programs; and the
+// "Getting the graphics ready" screen shows as soon as the helpers start, not only once the game waits.
+// PS2X_9305_OFF=1: as 9304
+constexpr uint32_t kMagic9305 = 0x35303339u; // "9305"
+// port 9319 (copy version, without 9310): a program's age only grew in runs where the game didn't ask for it, and
+// most runs (a test that stops at the menu, a run that visits one room) ask for few programs, so most of the list
+// was dropped or left out of the boot build and every room's own programs were built in play again (~100 ms each,
+// window stalls). Now no program of this renderer is dropped or left out of the boot build by its age: every
+// program of this renderer is built at boot and all are kept (older copies of changed shader texts are still
+// dropped, 9305). Programs dropped before come back the next time their room asks for them.
+// PS2X_9319_OFF=1: as before (30 runs kept, 10 built)
+bool off9319()
+{
+    static const bool v = []
+    {
+        const char *e = std::getenv("PS2X_9319_OFF");
+        return e && *e == '1';
+    }();
+    return v;
+}
+bool off9305()
+{
+    static const bool v = []
+    {
+        const char *e = std::getenv("PS2X_9305_OFF");
+        return e && *e == '1';
+    }();
+    return v;
+}
+uint32_t bootRuns9305()
+{
+    static const uint32_t v = []
+    {
+        const char *e = std::getenv("PS2X_9305_RUNS");
+        const int n = e && *e ? std::atoi(e) : 10;
+        return static_cast<uint32_t>(n < 1 ? 1 : n > 30 ? 30 : n);
+    }();
+    return v;
+}
+uint32_t api9305()
+{
+    if (ps2x::gfxvk::on())
+        return 2u;
+#if !defined(PS2X_LAUNCHER_9624)
+    if (ps2x::glgpu::running())
+        return 4u;
+#endif
+    return 1u;
+}
 bool get7608(std::FILE *f, uint32_t &v) { return std::fread(&v, 4, 1, f) == 1; }
 bool getText7608(std::FILE *f, std::string &s)
 {
@@ -867,20 +998,68 @@ bool getText7608(std::FILE *f, std::string &s)
     s.resize(n);
     return n == 0 || std::fread(&s[0], 1, n, f) == n;
 }
-// (window thread, first step) the list from the last runs; this run's number
-void load7608(Pool7608 &p)
+// port 9301 (12-14: lag and blinks the first time outside on the Ally X, gone later; "is there any way to build
+// the shaders early, especially for the Ally?"): 7608's list lived only in the game folder (build\pc\gs_shaders), so
+// every new copy of the game (a new build folder, a release unzipped somewhere else) started with an empty list and
+// built every program again the first time it was drawn, in play. The list now also lives in one place for the whole
+// PC: %LOCALAPPDATA%\SHO Native\shaders\warm_7608.bin on Windows, $XDG_CACHE_HOME/sho-native (or ~/.cache/sho-native)
+// on Linux. Every copy of the game reads it at boot, adds the programs it meets, and writes it back (the folder's own
+// file is still written too). A program not asked for in 30 runs (was 10) leaves it. PS2X_9301_OFF=1: the folder's
+// file only, as before
+const std::string &shared9301()
 {
-    p.loaded = true;
-    uint32_t lastRun = 0;
-    if (std::FILE *f = std::fopen(kFile7608, "rb"))
+    static const std::string path = []
+    {
+        const char *off = std::getenv("PS2X_9301_OFF");
+        if (off && *off == '1')
+        {
+            std::fprintf(stderr, "[gfx] port 9301: off (PS2X_9301_OFF=1): the shader list stays in the game folder only\n");
+            return std::string();
+        }
+        std::string dir;
+#ifdef _WIN32
+        if (const char *base = std::getenv("LOCALAPPDATA"); base && *base)
+            dir = std::string(base) + "\\SHO Native\\shaders";
+#else
+        if (const char *x = std::getenv("XDG_CACHE_HOME"); x && *x)
+            dir = std::string(x) + "/sho-native";
+        else if (const char *h = std::getenv("HOME"); h && *h)
+            dir = std::string(h) + "/.cache/sho-native";
+#endif
+        if (dir.empty())
+            return dir;
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::path(dir), ec);
+        if (ec)
+        {
+            std::fprintf(stderr, "[gfx] port 9301: couldn't make %s (%s): the shader list stays in the game folder only\n", dir.c_str(),
+                         ec.message().c_str());
+            return std::string();
+        }
+#ifdef _WIN32
+        return dir + "\\warm_7608.bin";
+#else
+        return dir + "/warm_7608.bin";
+#endif
+    }();
+    return path;
+}
+// one list file read onto the pool (false: no such file / not a list). fresh: its programs count as asked for in run
+// freshRun (the folder's own list read after the shared one: their run numbers don't match)
+bool read7608(Pool7608 &p, const char *path, bool fresh, uint32_t freshRun, uint32_t &lastRun)
+{
+    bool found = false;
+    if (std::FILE *f = std::fopen(path, "rb"))
     {
         uint32_t magic = 0, count = 0;
-        if (get7608(f, magic) && magic == kMagic7608 && get7608(f, lastRun) && get7608(f, count))
+        if (get7608(f, magic) && (magic == kMagic7608 || magic == kMagic9305) && get7608(f, lastRun) && get7608(f, count) &&
+            (found = true))
             for (uint32_t i = 0; i < count; ++i)
             {
                 Warm7608 w;
                 uint32_t kind = 0, nvs = 0, nfs = 0;
-                if (!get7608(f, kind) || kind > 1 || !get7608(f, w.lastRun) || !get7608(f, nvs) || nvs > 64)
+                if (!get7608(f, kind) || kind > 1 || !get7608(f, w.lastRun) ||
+                    (magic == kMagic9305 && !get7608(f, w.api)) || !get7608(f, nvs) || nvs > 64)
                     break;
                 w.vs.resize(nvs);
                 bool ok = true;
@@ -894,9 +1073,11 @@ void load7608(Pool7608 &p)
                 if (!ok)
                     break;
                 w.kind = static_cast<int>(kind);
-                if (lastRun - w.lastRun >= kKeepRuns7608)
+                if (fresh) // (port 9301)
+                    w.lastRun = freshRun;
+                else if (off9319() && lastRun - w.lastRun >= kKeepRuns7608) // (port 9319: never by age)
                 {
-                    p.dirty = true; // (not asked for in 10 runs: left out of the next save)
+                    p.dirty = true; // (not asked for in 30 runs: left out of the next save)
                     continue;
                 }
                 std::vector<const char *> v, fr;
@@ -907,19 +1088,96 @@ void load7608(Pool7608 &p)
                 w.key = key7608(w.kind, v.data(), static_cast<int>(v.size()), fr.data(), static_cast<int>(fr.size()));
                 bool dup = false;
                 for (auto &o : p.list)
-                    dup = dup || o.key == w.key;
+                    if (o.key == w.key)
+                    {
+                        dup = true;
+                        o.api |= w.api; // (port 9305)
+                    }
                 if (!dup)
                     p.list.push_back(std::move(w));
             }
         std::fclose(f);
     }
+    return found;
+}
+// (window thread, first step) the list from the last runs; this run's number
+void load7608(Pool7608 &p)
+{
+    p.loaded = true;
+    uint32_t lastRun = 0;
+    const std::string &shared = shared9301();
+    const bool haveShared = !shared.empty() && read7608(p, shared.c_str(), false, 0, lastRun);
+    if (!haveShared)
+        read7608(p, kFile7608, false, 0, lastRun);
+    else
+    {
+        const size_t before = p.list.size();
+        uint32_t localRun = 0;
+        read7608(p, kFile7608, true, lastRun, localRun);
+        std::fprintf(stderr, "[gfx] port 9301: shader list %s: %zu programs, %zu more from the game folder's own list\n",
+                     shared.c_str(), before, p.list.size() - before);
+    }
+    if (!shared.empty() && !haveShared)
+        std::fprintf(stderr, "[gfx] port 9301: no shared shader list yet (%s): made at the end of this boot's builds\n", shared.c_str());
     p.run = lastRun + 1;
     p.dirty = true; // (the run number moves on)
+    if (!off9305()) // port 9305: older copies of changed shaders dropped; only this renderer's recent ones built
+    {
+        const uint32_t api = api9305();
+        size_t superseded = 0, skipped = 0;
+        auto pieces = [](const Warm7608 &w, size_t k) -> const std::string &
+        { return k < w.vs.size() ? w.vs[k] : w.fs[k - w.vs.size()]; };
+        std::vector<char> drop(p.list.size(), 0);
+        for (size_t a = 0; a < p.list.size(); ++a)
+        {
+            const Warm7608 &A = p.list[a];
+            for (size_t b = 0; b < p.list.size() && !drop[a]; ++b)
+            {
+                const Warm7608 &B = p.list[b];
+                if (a == b || drop[b] || A.kind != B.kind || A.vs.size() != B.vs.size() || A.fs.size() != B.fs.size() ||
+                    !(B.lastRun > A.lastRun) || (A.api && B.api && !(A.api & B.api)))
+                    continue;
+                size_t diff = 0, at = 0;
+                for (size_t k = 0; k < A.vs.size() + A.fs.size() && diff < 2; ++k)
+                    if (pieces(A, k) != pieces(B, k))
+                    {
+                        ++diff;
+                        at = k;
+                    }
+                if (diff == 1 && pieces(A, at).size() > 1000 && pieces(B, at).size() > 1000)
+                    drop[a] = 1;
+            }
+        }
+        std::vector<Warm7608> kept;
+        kept.reserve(p.list.size());
+        for (size_t a = 0; a < p.list.size(); ++a)
+        {
+            if (drop[a])
+            {
+                ++superseded;
+                continue;
+            }
+            Warm7608 &w = p.list[a];
+            if ((w.api && !(w.api & api)) || (off9319() && p.run - w.lastRun > bootRuns9305())) // (port 9319)
+            {
+                w.state = 2; // (kept on the list, built when asked)
+                ++skipped;
+            }
+            kept.push_back(std::move(w));
+        }
+        p.list.swap(kept);
+        std::fprintf(stderr,
+                     "[gfx] port 9305: %zu older copies of changed shaders dropped, %zu kept but not built now (another "
+                     "renderer's, or not asked for in the last %u runs)\n",
+                     superseded, skipped, bootRuns9305());
+    }
     int n0 = 0, n1 = 0;
     for (auto &w : p.list)
-        (w.kind == 0 ? n0 : n1)++;
+        if (w.state == 0) // (port 9305: only the ones to build)
+            (w.kind == 0 ? n0 : n1)++;
     p.waiting0 = n0;
     p.waiting1 = n1;
+    p.total9300 = n0 + n1; // (port 9300)
     std::fprintf(stderr, "[gfx] port 7608: %d game programs and %d lit 3D programs to build before play (run %u)\n", n0, n1, p.run);
 }
 void save7608(Pool7608 &p)
@@ -938,7 +1196,8 @@ void save7608(Pool7608 &p)
     uint32_t count = 0;
     for (auto &w : p.list)
         count += (w.state != 2 || w.lastRun != 0) ? 1u : 0u;
-    put(kMagic7608);
+    const bool v9305 = !off9305();
+    put(v9305 ? kMagic9305 : kMagic7608);
     put(p.run);
     put(count);
     for (auto &w : p.list)
@@ -947,6 +1206,8 @@ void save7608(Pool7608 &p)
             continue; // (a failed one)
         put(static_cast<uint32_t>(w.kind));
         put(w.lastRun);
+        if (v9305)
+            put(w.api); // (port 9305)
         put(static_cast<uint32_t>(w.vs.size()));
         for (auto &s : w.vs)
             putText(s);
@@ -954,16 +1215,26 @@ void save7608(Pool7608 &p)
         for (auto &s : w.fs)
             putText(s);
     }
-    const std::string tmp = std::string(kFile7608) + ".tmp";
-    std::FILE *f = std::fopen(tmp.c_str(), "wb");
-    if (!f)
-        return; // (no gs_shaders folder yet: the next save)
-    const bool ok = std::fwrite(out.data(), 1, out.size(), f) == out.size();
-    std::fclose(f);
-    std::remove(kFile7608);
-    if (!ok || std::rename(tmp.c_str(), kFile7608) != 0)
-        std::remove(tmp.c_str());
-    else
+    auto write = [&out](const char *path) // (port 9301: the same list to each file)
+    {
+        const std::string tmp = std::string(path) + ".tmp";
+        std::FILE *f = std::fopen(tmp.c_str(), "wb");
+        if (!f)
+            return false; // (no gs_shaders folder yet: the next save)
+        const bool ok = std::fwrite(out.data(), 1, out.size(), f) == out.size();
+        std::fclose(f);
+        std::remove(path);
+        if (!ok || std::rename(tmp.c_str(), path) != 0)
+        {
+            std::remove(tmp.c_str());
+            return false;
+        }
+        return true;
+    };
+    bool ok = write(kFile7608);
+    if (const std::string &shared = shared9301(); !shared.empty())
+        ok = write(shared.c_str()) || ok;
+    if (ok)
         p.dirty = false;
 }
 void count7608(Pool7608 &p)
@@ -997,6 +1268,38 @@ unsigned build0_7608(const char *const *vs, int nvs, const char *const *fs, int 
     }
     return id;
 }
+// one built program put on the list (p.m held; any thread). port 9303: shared by the window's steps and the helpers
+void done9303(Pool7608 &p, size_t i, unsigned prog, double ms, int kind)
+{
+    Warm7608 &w2 = p.list[i];
+    p.builtMs += ms;
+    if (w2.state != 3) // (asked for while it was built: the asker built its own)
+    {
+        if (prog)
+            vgl8501::DeleteProgram(prog);
+    }
+    else if (prog)
+    {
+        w2.state = 1;
+        w2.prog = prog;
+        ++p.built;
+    }
+    else
+    {
+        w2.state = 2;
+        w2.lastRun = 0; // (left out of the next save)
+        p.dirty = true;
+        ++p.failed;
+        std::fprintf(stderr, "[gfx] port 7608: a kept %s program didn't build: dropped\n", kind == 0 ? "game" : "lit 3D");
+    }
+}
+
+// port 9308 (12-18: remove the guesses that didn't help): undo patch of 9303's helper threads. On the Ally X's
+// AMD driver they built no faster (one program at a time whatever the threads) and kept the window from drawing (runs
+// 50-53); 9305's shorter list with the window building between frames (9306) is what fixed the wait (run 58: 110 s
+// -> 12 s). The window's thread builds the list, as before 9303
+bool run9303(Pool7608 &) { return false; }
+
 // (window thread, each frame after the swap) builds waiting programs for a few ms; more while the game waits
 void step7608()
 {
@@ -1010,17 +1313,59 @@ void step7608()
     if (!p.build[0])
         p.build[0] = build0_7608;
     const auto t0 = std::chrono::steady_clock::now();
-    const double budget = p.gameWaits.load() ? 40.0 : 3.0;
+    // port 9313 (12-19: "we could use that screen to build shaders on", "we should make use of things"): before the
+    // game's first save check the window built only 3 ms a frame, so the game's own loading screen went by with little
+    // built and most of it left for the wait. Now 40 ms a frame from boot until the game's wait is over, as during the
+    // wait (only loading pictures are shown then). PS2X_9313_OFF=1: 3 ms until the wait, as before
+    static const bool off9313 = []
+    {
+        const char *e = std::getenv("PS2X_9313_OFF");
+        return e && *e == '1';
+    }();
+    const double budget = (p.gameWaits.load() || (!off9313 && !p.waited9306.load())) ? 40.0 : 3.0;
+    // port 9314 (12-19 with 9312 + 9313: "The first loading screen was skipped"; Ally run 82: the list read at boot,
+    // then the window's very next frame took 10447 ms building programs while the game drew its first 4 pictures, so
+    // the first game picture the window ever showed was flip 4, at 12.56 s, after the game had started waiting at its
+    // save check). On AMD's driver one program takes 0.1-4 s, so any build before the game's wait holds the window and
+    // the game's loading screen is never shown. Now, before the game's wait, a program is built only once the window
+    // has shown the game's newest picture, and one a frame: the loading screen comes up first and stays up (with
+    // 9312's bar) while the builds go on. Once the game waits, as before. PS2X_9314_OFF=1: as 9313
+    bool shownFirst9314 = true;
+    bool onePerFrame9314 = false;
+#if !defined(PS2X_LAUNCHER_9624)
+    static const bool off9314 = []
+    {
+        const char *e = std::getenv("PS2X_9314_OFF");
+        return e && *e == '1';
+    }();
+    if (!off9314 && !p.gameWaits.load() && !p.waited9306.load())
+    {
+        const uint64_t latest = g_ps2xGsDisplayFlips.load(std::memory_order_relaxed);
+        shownFirst9314 = latest > 0 && g_ps2xShownFlip9314.load(std::memory_order_relaxed) >= latest;
+        onePerFrame9314 = true;
+        if (!off9316())
+            shownFirst9314 = false; // port 9316: nothing built before the game's wait
+    }
+    if (p.gameWaits.load() && !waitPictureShown9317())
+        shownFirst9314 = false; // port 9317: not before the window shows the picture the game waits on
+#endif
+    int built9314 = 0;
     const bool ready1 = p.ready[1] && p.build[1] && p.ready[1]();
     if (ready1)
         p.readySeen1 = true;
-    for (size_t i = 0; i < p.list.size(); ++i)
+    lock.unlock();
+    const bool helpers = run9303(p); // port 9303: helper threads build the list; the window only draws meanwhile
+    lock.lock();
+    for (size_t i = 0; i < p.list.size() && !helpers; ++i)
     {
         if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >= budget)
+            break;
+        if (!shownFirst9314 || (onePerFrame9314 && built9314 >= 1)) // (port 9314)
             break;
         Warm7608 &w = p.list[i];
         if (w.state != 0 || (w.kind == 1 && !ready1))
             continue;
+        ++built9314;
         w.state = 3;
         const int kind = w.kind;
         std::vector<std::string> vs = w.vs, fs = w.fs; // (the list may grow while the lock is off)
@@ -1032,30 +1377,13 @@ void step7608()
         for (auto &s : fs)
             f.push_back(s.c_str());
         const auto b0 = std::chrono::steady_clock::now();
+        p.building9302 = true; // (port 9302: one build can take seconds on an AMD driver; the game keeps waiting)
         const unsigned prog = build(v.data(), static_cast<int>(v.size()), f.data(), static_cast<int>(f.size()));
+        p.building9302 = false;
+        p.steps.fetch_add(1); // (port 9302: a finished build counts as the window drawing)
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - b0).count();
         lock.lock();
-        Warm7608 &w2 = p.list[i];
-        p.builtMs += ms;
-        if (w2.state != 3) // (asked for while it was built: the asker built its own)
-        {
-            if (prog)
-                vgl8501::DeleteProgram(prog);
-        }
-        else if (prog)
-        {
-            w2.state = 1;
-            w2.prog = prog;
-            ++p.built;
-        }
-        else
-        {
-            w2.state = 2;
-            w2.lastRun = 0; // (left out of the next save)
-            p.dirty = true;
-            ++p.failed;
-            std::fprintf(stderr, "[gfx] port 7608: a kept %s program didn't build: dropped\n", kind == 0 ? "game" : "lit 3D");
-        }
+        done9303(p, i, prog, ms, kind);
     }
     count7608(p);
     if (!p.saidDone && p.waiting0 == 0 && p.waiting1 == 0)
@@ -1086,6 +1414,11 @@ unsigned ps2xWarmTake7608(int kind, const char *const *vs, int nvs, const char *
             const unsigned prog = w.state == 1 ? w.prog : 0u;
             if (w.lastRun != p.run || w.state == 2)
                 p.dirty = true;
+            if (!off9305() && !(w.api & api9305())) // port 9305
+            {
+                w.api |= api9305();
+                p.dirty = true;
+            }
             w.state = 2;
             w.prog = 0;
             w.lastRun = p.run ? p.run : 1u;
@@ -1101,6 +1434,7 @@ unsigned ps2xWarmTake7608(int kind, const char *const *vs, int nvs, const char *
     w.key = key;
     w.state = 2;
     w.lastRun = p.run ? p.run : 1u;
+    w.api = off9305() ? 0u : api9305(); // (port 9305)
     p.list.push_back(std::move(w));
     p.dirty = true;
     if (p.loaded)
@@ -1119,6 +1453,11 @@ void ps2xWarmSetBuilder7608(int kind, unsigned (*build)(const char *const *, int
 }
 // (game thread, its first card check) waits until every kept program is built; gives up when the window doesn't step
 // for 10 s, when librw's programs can't be built 5 s after the rest, or after 60 s
+// port 9302 (12-14: build them all before play, "especially for the Ally"; he'd rather wait than stutter): on the
+// Ally X's AMD driver one program can take seconds and the whole list longer than 60 s, so the rest were built in play,
+// one a frame (each a freeze). Now the game waits as long as programs keep finishing: it gives up only after 60 s
+// with none finished, and the 10 s "window isn't drawing" check doesn't count while the window is inside a build.
+// PS2X_9302_OFF=1: the 60 s limit from the start of the wait, as before
 void ps2xWarmWait7608()
 {
     if (off7608())
@@ -1131,6 +1470,13 @@ void ps2xWarmWait7608()
     std::chrono::steady_clock::time_point only1At{};
     auto said = t0;
     const char *why = "done";
+    static const bool kOff9302 = []
+    {
+        const char *e = std::getenv("PS2X_9302_OFF");
+        return e && *e == '1';
+    }();
+    auto progressAt = t0; // (port 9302: when the count of programs left last went down)
+    int lastLeft = -1;
     for (;;)
     {
         const auto now = std::chrono::steady_clock::now();
@@ -1142,6 +1488,13 @@ void ps2xWarmWait7608()
         }
         if (s > 0 && p.waiting0.load() == 0 && p.waiting1.load() == 0)
             break;
+        if (const int left = p.waiting0.load() + p.waiting1.load(); left != lastLeft) // (port 9302)
+        {
+            lastLeft = left;
+            progressAt = now;
+        }
+        if (!kOff9302 && (p.building9302.load() || (!off9305() && p.busy9305.load())))
+            lastStepAt = now; // (port 9302: inside a long build, not stuck; port 9306: or 9303's helpers building)
         if (now - lastStepAt >= std::chrono::seconds(10))
         {
             why = "the window isn't drawing";
@@ -1157,9 +1510,9 @@ void ps2xWarmWait7608()
                 break;
             }
         }
-        if (now - t0 >= std::chrono::seconds(60))
+        if (kOff9302 ? now - t0 >= std::chrono::seconds(60) : now - progressAt >= std::chrono::seconds(60))
         {
-            why = "60 s passed";
+            why = kOff9302 ? "60 s passed" : "no program finished in 60 s (port 9302)";
             break;
         }
         if (now - said >= std::chrono::seconds(5))
@@ -1170,8 +1523,107 @@ void ps2xWarmWait7608()
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     p.gameWaits = false;
+    p.waited9306 = true; // (port 9306)
     std::fprintf(stderr, "[gfx] port 7608: the game waited %.0f ms for the programs (%s)\n",
                  std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), why);
+}
+
+// port 9300 (12-14: "there's no waiting on graphics screen anymore. That needs added back."): sho patch 2050's
+// "Getting the graphics ready..." screen was drawn while the GS's GPU shaders were built at start-up; since the GS
+// stopped drawing (4887 LIBRW ALONE, 5300, 6625) that wait and its screen are gone, and 7608's builds at the first
+// save check happen behind whatever the game showed last. Now, while the game waits there for them, each window frame
+// ends with that screen again: black, "Getting the graphics ready...", and how many of the programs are built.
+// PS2X_9300_OFF=1: no screen (the builds and the wait are unchanged)
+namespace
+{
+bool off9300()
+{
+    static const bool v = []
+    {
+        const char *e = std::getenv("PS2X_9300_OFF");
+        return e && *e == '1';
+    }();
+    return v;
+}
+void screen9300()
+{
+    if (off7608() || off9300())
+        return;
+    Pool7608 &p = pool7608();
+    // (port 9305: also while 9303's helpers build, before the game waits; port 9306: from boot until the game's wait
+    // is over, whoever builds)
+    if (!p.gameWaits.load() && !p.busy9305.load() && (off9305() || p.waited9306.load()))
+        return;
+    const int left = p.waiting0.load() + p.waiting1.load();
+    const int total = p.total9300.load();
+    if (left <= 0 || total <= 0)
+        return;
+    static bool s_said = false;
+    if (!s_said)
+    {
+        s_said = true;
+        std::fprintf(stderr, "[gfx] port 9300: \"Getting the graphics ready\" screen shown while %d programs build\n", left);
+    }
+    char line[96];
+    const int done = total - (left < total ? left : total);
+    // port 9312 (12-19 on the Ally: "it has been skipping the checking saves screen after shader build now. It has
+    // been skipping the initial loading screen as well which we could use that screen to build shaders on and have a
+    // bar and number on it and saying building shaders"): this screen painted the whole window black over the game's
+    // own pictures, from boot (9306) and while the game waits at its first save check (9300), so the game's loading
+    // screen and its "checking saves" screen were drawn but never seen (after the wait the check takes a frame). Now
+    // the game's picture stays and a band at the bottom shows "Building shaders", a bar and "N of M".
+    // PS2X_9312_OFF=1: the black screen, as 9300
+    static const bool off9312 = []
+    {
+        const char *e = std::getenv("PS2X_9312_OFF");
+        return e && *e == '1';
+    }();
+    if (!off9312 && fboW > 0 && fboH > 0)
+    {
+        const int W = fboW, H = fboH;
+        const int fs = H / 30 < 10 ? 10 : H / 30;          // text size
+        const int bandH = fs * 4;                            // the band: text line, bar, gaps
+        const int y0 = H - bandH - H / 20;                   // a little above the bottom edge
+        const int barW = W * 6 / 10, barH = fs / 2 < 4 ? 4 : fs / 2;
+        const int barX = (W - barW) / 2, barY = y0 + fs * 2;
+        gfx::DrawRectangle(0, y0, W, bandH, gfx::Color{0, 0, 0, 170});
+        const char *title = "Building shaders";
+        gfx::DrawText(title, barX, y0 + fs / 2, fs, gfx::kRayWhite);
+        std::snprintf(line, sizeof line, "%d of %d", done, total);
+        gfx::DrawText(line, barX + barW - gfx::MeasureText(line, fs), y0 + fs / 2, fs, gfx::kRayWhite);
+        gfx::DrawRectangle(barX, barY, barW, barH, gfx::Color{60, 60, 60, 255});
+        gfx::DrawRectangle(barX, barY, static_cast<int>(static_cast<long long>(barW) * done / total), barH,
+                           gfx::Color{200, 200, 200, 255});
+        return;
+    }
+    std::snprintf(line, sizeof line, "Building shaders: %d of %d", done, total);
+    gfx::DrawRectangle(0, 0, 8192, 8192, gfx::kBlack);
+    gfx::DrawText("Getting the graphics ready...", 20, 20, 20, gfx::kRayWhite);
+    gfx::DrawText(line, 20, 52, 10, gfx::kGray);
+    gfx::DrawText("Built now so nothing has to be built while you play.", 20, 70, 10, gfx::kGray);
+}
+} // namespace
+
+// port 9315: true once the game's newest picture has been shown at boot (or the game waits / has waited at its first
+// save check, or 9314 / 7608 are off): ps2x_librw_draw's 4438 boot build waits for it (see there)
+bool ps2xBootPictureShown9315()
+{
+#if defined(PS2X_LAUNCHER_9624)
+    return true;
+#else
+    const char *e = std::getenv("PS2X_9315_OFF");
+    if ((e && *e == '1') || off7608())
+        return true;
+    Pool7608 &p = pool7608();
+    if (p.waited9306.load())
+        return true;
+    if (p.gameWaits.load())
+        return waitPictureShown9317(); // (port 9317)
+    if (!off9316())
+        return false; // port 9316: not before the game's wait
+    const uint64_t latest = g_ps2xGsDisplayFlips.load(std::memory_order_relaxed);
+    return latest > 0 && g_ps2xShownFlip9314.load(std::memory_order_relaxed) >= latest;
+#endif
 }
 
 gfx::Shader gfx::LoadShaderFromMemory(const char *vsCode, const char *fsCode)
@@ -1468,6 +1920,7 @@ void gfx::BeginDrawing()
 }
 void gfx::EndDrawing()
 {
+    screen9300(); // port 9300: the "Getting the graphics ready" screen while the game waits for 7608's builds
     rlDrawRenderBatchActive();
     if (endHook)
         endHook(); // (the window layer: swap, frame wait, events)

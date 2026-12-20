@@ -15,6 +15,8 @@
 #include "../gfx/ps2x_glgpu.h" // port 6622
 #include "../gfx/ps2x_gfx_vk.h" // port 8501
 #endif
+#include "../native/ps2x_glstate_9602.h" // port 9602
+#include "../native/ps2x_render.h" // port 8503: the shared renderer base (pxrGlProc)
 
 namespace ps2x::glw
 {
@@ -177,10 +179,12 @@ void *proc(const char *name)
 {
 #if defined(PS2X_GLGPU)
     if (ps2x::gfxvk::on()) // port 8501: native VULKAN: no OpenGL functions at all
-        return nullptr;
+        return pxrOff8503() ? nullptr : pxrGlProc(name); // port 8503: librw's OpenGL answered by the shared renderer base
     if (onSdlGpu())
         return ps2x::glgpu::getProc(name);
 #endif
+    if (void *w = ps2xGl9602Proc(name)) // port 9602: a state function whose value is kept: the wrapper
+        return w;
     return reinterpret_cast<void *>(SDL_GL_GetProcAddress(name));
 }
 
@@ -199,6 +203,7 @@ bool makeCurrent(Context c)
 {
     if (onSdlGpu())
         return c != nullptr && static_cast<const Pair *>(c)->gl == nullptr;
+    ps2xGl9602Forget(); // port 9602: another context on this thread: its state isn't the kept one
     if (!c)
         return SDL_GL_MakeCurrent(SDL_GL_GetCurrentWindow(), nullptr);
     const Pair *p = static_cast<const Pair *>(c);

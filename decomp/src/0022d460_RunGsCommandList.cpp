@@ -20,6 +20,10 @@
 #include <chrono> // port 5535
 #include <cstdio>
 
+// port 9610 (ps2_memory.cpp): a transfer that ends inside the CHCR write isn't counted in flight (GS front end off)
+void ps2xKickBegin9610(void);
+uint32_t ps2xKickEnd9610(uint32_t causes);
+
 namespace ps2x_decomp
 {
     // port 5534 (ps2x_decomp.cpp): pollStop that also works inside an interrupt handler (this runs from the vblank one)
@@ -154,7 +158,9 @@ PS2X_DECOMP(0x22D460, RunGsCommandList, ps2x_decomp::Calls)
             const uint32_t at = g.ld32(kCurrent);
             g.st32(kGifTadr, g.ld32(at + 0xCu));
             g.st32(kGifQwc, 0);
+            ps2xKickBegin9610(); // port 9610
             g.st32(kGifChcr, 0x104u);
+            const uint32_t gifDone9610 = ps2xKickEnd9610(4u);
             g.st32(kVif1Tadr, g.ld32(at + 4u));
             g.st32(kVif1Qwc, 0);
             for (uint64_t spins5535 = 0; (g.ld32(kGifStat) & 0x1F000000u) == 0; ++spins5535)
@@ -163,9 +169,11 @@ PS2X_DECOMP(0x22D460, RunGsCommandList, ps2x_decomp::Calls)
                     std::fprintf(stderr, "GIF_STAT %08x GIF_CHCR %08x VIF1_CHCR %08x\n", g.ld32(kGifStat), g.ld32(kGifChcr), g.ld32(kVif1Chcr));
                 pollStopAnyDepth(rdram, ctx, runtime); // port 5534; until the GIF FIFO has data (GIF_STAT FQC)
             }
+            ps2xKickBegin9610(); // port 9610
             g.st32(kVif1Chcr, 0x145u);
+            const uint32_t done9610 = gifDone9610 | ps2xKickEnd9610(2u);
             const uint32_t after = g.ld32(kCurrent) + 8u;
-            const uint8_t inFlight = static_cast<uint8_t>(g.ld8(kInFlight) + 2);
+            const uint8_t inFlight = static_cast<uint8_t>(g.ld8(kInFlight) + 2 - ((done9610 >> 1) & 1u) - ((done9610 >> 2) & 1u));
             g.st32(kCurrent, after);
             g.st8(kInFlight, inFlight);
             next = g.ld32(gp - 0x7170u) + 8u;
@@ -175,13 +183,17 @@ PS2X_DECOMP(0x22D460, RunGsCommandList, ps2x_decomp::Calls)
             waitIdle();
             g.st32(kGifMode, 0);
             setReg(ctx, 6, g.ld32(kCurrent));
+            ps2xKickBegin9610(); // port 9610
             startDma(g.ld32(kCurrent), kGifChcr, kGifMadr, kGifQwc, kGifTadr, 0x100u);
-            g.st8(kInFlight, static_cast<uint8_t>(g.ld8(kInFlight) + 1));
+            if (ps2xKickEnd9610(4u) == 0u)
+                g.st8(kInFlight, static_cast<uint8_t>(g.ld8(kInFlight) + 1));
             next = g.ld32(gp - 0x7170u) + 8u;
             break;
         case 0x01:
+            ps2xKickBegin9610(); // port 9610
             startDma(command, kVif1Chcr, kVif1Madr, kVif1Qwc, kVif1Tadr, 0x101u);
-            g.st8(kInFlight, static_cast<uint8_t>(g.ld8(kInFlight) + 1));
+            if (ps2xKickEnd9610(2u) == 0u)
+                g.st8(kInFlight, static_cast<uint8_t>(g.ld8(kInFlight) + 1));
             next = g.ld32(gp - 0x7170u) + 8u;
             break;
         case 0x40:

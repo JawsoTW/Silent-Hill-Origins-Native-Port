@@ -68,7 +68,32 @@ namespace ps2x::iop::detail
         // raise a core's IRQ as if playback reached IRQA (fallback when nothing hits it, see iop_emulator.cpp)
         bool forceIrq(int core);
 
+        // port 9500: NATIVE SOUND. The PC's own sound code (core ps2x_snd_9500.c) drives this chip in place of the IOP's
+        // LIBSD / SDRDRV / RWA. takeForNative9500 unhooks the chip from the IOP's clock (advance() then does nothing);
+        // render9500 plays `frames` samples straight into the sound card's buffer (no ring, no catching up).
+        void takeForNative9500();
+        void render9500(int16_t *out, uint32_t frames);
+        [[nodiscard]] uint32_t voiceNaxBytes9500(int c, int v);
+        [[nodiscard]] bool voiceSounding9500(int c, int v);
+        void ramWrite9500(uint32_t byteAddr, const void *src, uint32_t bytes);
+        void ramRead9500(uint32_t byteAddr, void *dst, uint32_t bytes);
+        std::recursive_mutex &lock9500() noexcept { return m_lock5206; }
+        // port 9501: the streamed sound of cutscenes (sceSdBlockTrans) played natively: the IOP RAM the AutoDMA reads,
+        // a piece of it queued as the DMA would, the frames still queued, and the IOP address playing now
+        void setIopRam9501(const uint8_t *ram, uint32_t bytes) noexcept { m_iopRam9501 = ram; m_iopRamBytes9501 = bytes; }
+        bool admaPush9501(int c, uint32_t iopAddr, uint32_t bytes);
+        [[nodiscard]] uint32_t admaQueued9501(int c);
+        bool admaReached9501(int c, uint32_t &address);
+        // port 9502: `bytes` of IOP RAM at addr, read straight (no IOP lock); nullptr when outside it
+        [[nodiscard]] const uint8_t *iopRam9502(uint32_t addr, uint32_t bytes) const noexcept
+        {
+            return m_iopRam9501 && addr < m_iopRamBytes9501 && bytes <= m_iopRamBytes9501 - addr ? m_iopRam9501 + addr : nullptr;
+        }
+
     private:
+        int16_t *m_render9500 = nullptr; // port 9500: where step() writes while render9500 runs
+        const uint8_t *m_iopRam9501 = nullptr; // port 9501
+        uint32_t m_iopRamBytes9501 = 0;
         struct Envelope
         {
             int32_t level = 0;      // 0..0x7FFF
@@ -198,6 +223,7 @@ namespace ps2x::iop::detail
     };
 
     void spu2Active5206(Spu2 *spu); // port 5206: the chip the sound card's thread may run
+    void spu2Chip9500(Spu2 *spu);   // port 9500: the IOP's chip, for the native sound code
 
     // ring buffer between the SPU2 (IOP side) and the host's audio thread
     void spu2PushAudio(int16_t left, int16_t right);

@@ -46,6 +46,10 @@ struct Ps2xLibrwPreviewMesh
     std::string envTexture;
     float envCoef = 0.0f;
     bool envFbAlpha = false, envOwnFrame = false;
+    // port 9601: the window thread's handle to this mesh's texture (its own record of it: texture, opaque twin, env
+    // map), so a draw finds it without looking the name up; valid while gen9601 is the draw code's (ps2x_librw_draw.cpp)
+    mutable void *entry9601[3] = {nullptr, nullptr, nullptr};
+    mutable uint64_t gen9601[3] = {0u, 0u, 0u};
 };
 
 struct Ps2xLibrwPreviewWorld
@@ -127,6 +131,7 @@ void ps2xLibrwPreviewDrawnWorlds(std::vector<uint32_t> &out, bool &everSeen);
 // sho patch 0216: in a torch room (zone mode 2 / 5), the dark copy of its level the main camera drew in the last second
 // (the room's dim light in its vertex colours: what the game builds its light picture from); 0 elsewhere
 uint32_t ps2xLibrwPreviewDarkWorld();
+uint32_t ps2xLibrwPreviewDarkNormal9202(); // port 9202: the torch room's normal level for that dark copy (0: none)
 // sho patch 0218: that torch room's zone names, "a|b" (CZone +0x98 then +0x4C, lower case: SH.ARC members, e.g.
 // "ho_2_elevatorhallway|ho_1_elevator"); the first that has PSP colours is used
 std::string ps2xLibrwPreviewDarkZone();

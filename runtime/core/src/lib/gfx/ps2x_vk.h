@@ -36,9 +36,13 @@ namespace ps2x::vk
     X(vkDestroyDescriptorSetLayout) X(vkCreateDescriptorPool) X(vkDestroyDescriptorPool) X(vkResetDescriptorPool)      \
     X(vkAllocateDescriptorSets) X(vkUpdateDescriptorSets) X(vkCmdPipelineBarrier2) X(vkCmdBeginRendering)              \
     X(vkCmdEndRendering) X(vkCmdBindPipeline) X(vkCmdBindDescriptorSets) X(vkCmdBindVertexBuffers) X(vkCmdBindVertexBuffers2)                     \
-    X(vkCmdBindIndexBuffer) X(vkCmdDraw) X(vkCmdDrawIndexed) X(vkCmdSetViewport) X(vkCmdSetScissor)                    \
+    X(vkCmdBindIndexBuffer) X(vkCmdDraw) X(vkCmdDrawIndexed) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdSetDepthBias)                    \
     X(vkCmdPushConstants) X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer) X(vkCmdCopyImage) X(vkCmdBlitImage)      \
-    X(vkCmdClearColorImage) X(vkCmdClearAttachments) X(vkCmdCopyBuffer) X(vkFlushMappedMemoryRanges)
+    X(vkCmdClearColorImage) X(vkCmdClearAttachments) X(vkCmdCopyBuffer) X(vkFlushMappedMemoryRanges)                 \
+    X(vkCmdSetCullMode) X(vkCmdSetFrontFace) X(vkCmdSetDepthTestEnable) X(vkCmdSetDepthWriteEnable)                    \
+    X(vkCmdSetDepthCompareOp) X(vkCmdSetDepthBiasEnable) /* (port 9999m: Vulkan 1.3's own) */                       \
+    X(vkCreateQueryPool) X(vkDestroyQueryPool) X(vkGetQueryPoolResults) X(vkCmdResetQueryPool) X(vkCmdBeginQuery)      \
+    X(vkCmdEndQuery) X(vkCmdWriteTimestamp) /* (port 10500: occlusion counts and timestamps) */
 
 struct Fns
 {
@@ -114,9 +118,11 @@ struct Image
     Alloc mem;
     VkFormat format = VK_FORMAT_UNDEFINED;
     uint32_t width = 0, height = 0, levels = 1;
+    uint32_t layers = 1; // port 8502: a texture array's layers
+    bool arrayed = false;
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED; // as last left by our command buffers
 };
-bool makeImage(Image &out, VkFormat fmt, uint32_t w, uint32_t h, uint32_t levels, VkImageUsageFlags usage);
+bool makeImage(Image &out, VkFormat fmt, uint32_t w, uint32_t h, uint32_t levels, VkImageUsageFlags usage, uint32_t arrayLayers = 0); // (0: plain 2D)
 void freeImage(Image &img); // (deferred until the frames using it are done)
 struct Buffer
 {
@@ -142,7 +148,7 @@ Slice stream(VkDeviceSize size, VkDeviceSize align = 16);
 // ---- uploads ----
 // pixels into an image level (copied now into staging, recorded into the frame's command buffer before any drawing
 // that frame; outside a frame: into a one-off command buffer, waited for)
-void uploadImage(Image &img, uint32_t level, int32_t x, int32_t y, uint32_t w, uint32_t h, const void *pixels, size_t bytes);
+void uploadImage(Image &img, uint32_t level, int32_t x, int32_t y, uint32_t w, uint32_t h, const void *pixels, size_t bytes, uint32_t layer = 0);
 // bytes into a kept buffer (vertices, indices): with into = null as uploadImage (before the frame's drawing, or a
 // one-off outside a frame); with into = the frame's command buffer (outside a render pass), in order, for a buffer the
 // frame has already drawn from. Either way the GPU's earlier reads finish first and later vertex reads see the bytes
@@ -155,6 +161,8 @@ struct Stats
 {
     uint64_t deviceBytes = 0, hostBytes = 0, streamPeak = 0;
     int blocks = 0;
+    // port 10506: where a picture waits (sums since start; the caller takes differences)
+    uint64_t frames = 0, slotWaitNs = 0, acquireNs = 0, submitNs = 0, presentNs = 0, flushes = 0, flushNs = 0;
 };
 Stats stats();
 } // namespace ps2x::vk

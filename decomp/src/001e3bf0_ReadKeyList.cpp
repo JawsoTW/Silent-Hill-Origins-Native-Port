@@ -58,11 +58,11 @@ PS2X_DECOMP(0x1E3BF0, ReadKeyList, ps2x_decomp::Calls)
         }
         const uint32_t index = g.ld32(f.at(0));
         g.st32(key, index == 0xFFFFFFFFu ? 0u : keys + (index << 4));
-        std::memcpy(&ctx->f[0], &rdram[f.at(4) & 0x1FFFFFFu], 4);
+        std::memcpy(&ctx->f[0], &rdram[ps2xRamOff9711(f.at(4))], 4);
         g.st32(key + 4u, g.ld32(f.at(4)));
-        std::memcpy(&ctx->f[1], &rdram[f.at(0xC) & 0x1FFFFFFu], 4);
+        std::memcpy(&ctx->f[1], &rdram[ps2xRamOff9711(f.at(0xC))], 4);
         g.st32(key + 0xCu, g.ld32(f.at(0xC)));
-        std::memcpy(&ctx->f[0], &rdram[f.at(8) & 0x1FFFFFFu], 4);
+        std::memcpy(&ctx->f[0], &rdram[ps2xRamOff9711(f.at(8))], 4);
         g.st32(key + 8u, g.ld32(f.at(8)));
         setReg(ctx, 2, index << 4);
     }

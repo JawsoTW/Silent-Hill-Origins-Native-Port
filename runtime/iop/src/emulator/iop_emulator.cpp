@@ -147,6 +147,7 @@ namespace ps2x::iop::detail
               loadcore(memory, imports)
         {
             memory.spu2().bind(&totalCycles, memory.changeGenerationCounter());
+            memory.spu2().setIopRam9501(memory.ram().data(), static_cast<uint32_t>(memory.ram().size())); // port 9501
             memory.setClock(&totalCycles);
             reset();
         }

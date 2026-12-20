@@ -22,7 +22,7 @@ PS2X_DECOMP(0x225F50, RwFrameCloneHierarchy225F50, ps2x_decomp::Calls)
         ~Restore()
         {
             for (int i = 0; i < 4; ++i)
-                std::memcpy(&ctx->r[16 + i], &rdram[(at + 0x40u - 0x10u * static_cast<uint32_t>(i)) & PS2_RAM_MASK], 16);
+                std::memcpy(&ctx->r[16 + i], &rdram[ps2xRamOff9711(at + 0x40u - 0x10u * static_cast<uint32_t>(i))], 16);
         }
     };
     for (int i = 0; i < 4; ++i) // sq s0 0x40, s1 0x30, s2 0x20, s3 0x10

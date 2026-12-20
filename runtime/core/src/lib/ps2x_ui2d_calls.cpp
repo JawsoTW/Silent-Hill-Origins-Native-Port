@@ -1,5 +1,6 @@
 // port 2134: the game's Im2D calls recorded as it makes them (see runtime/ps2x_ui2d_calls.h)
 #include "runtime/ps2x_ui2d_calls.h"
+#include "runtime/ps2_memory_constants.h" // port 9712: ps2xRamOff9711 / g_ps2xRamBytes9711
 
 #include <algorithm>
 #include <atomic>
@@ -33,25 +34,25 @@ bool on()
 uint32_t rd32(const uint8_t *r, uint32_t a)
 {
     uint32_t v;
-    std::memcpy(&v, r + (a & kRamMask & ~3u), 4);
+    std::memcpy(&v, r + (ps2xRamOff9711(a) & ~3u), 4);
     return v;
 }
 uint64_t rd64(const uint8_t *r, uint32_t a)
 {
     uint64_t v;
-    std::memcpy(&v, r + (a & kRamMask & ~7u), 8);
+    std::memcpy(&v, r + (ps2xRamOff9711(a) & ~7u), 8);
     return v;
 }
 float rdf(const uint8_t *r, uint32_t a)
 {
     float v;
-    std::memcpy(&v, r + (a & kRamMask & ~3u), 4);
+    std::memcpy(&v, r + (ps2xRamOff9711(a) & ~3u), 4);
     return v;
 }
 uint16_t rd16(const uint8_t *r, uint32_t a)
 {
     uint16_t v;
-    std::memcpy(&v, r + (a & kRamMask & ~1u), 2);
+    std::memcpy(&v, r + (ps2xRamOff9711(a) & ~1u), 2);
     return v;
 }
 
@@ -313,9 +314,9 @@ void ps2xUi2DCallsOnIm2D(const uint8_t *rdram, uint32_t pc, uint32_t returnPc, c
     c.models3D = models4866(c.flipNo); // port 4866
     c.screens7001 = g_screens7001.load(std::memory_order_relaxed); // port 7001
     {
-        const uint32_t cam = rd32(rdram, 0x730FC8u) & kRamMask; // port 4876: the camera being drawn into
-        const uint32_t r = cam >= 0x1000u ? rd32(rdram, cam + 0x60u) & kRamMask : 0u;
-        if (r >= 0x1000u && r + 0x14u <= kRamMask)
+        const uint32_t cam = ps2xRamOff9711(rd32(rdram, 0x730FC8u)); // port 4876: the camera being drawn into
+        const uint32_t r = cam >= 0x1000u ? ps2xRamOff9711(rd32(rdram, cam + 0x60u)) : 0u;
+        if (r >= 0x1000u && r + 0x14u < g_ps2xRamBytes9711)
         {
             c.offscreen = rd32(rdram, r + 0xCu) < 512u || rd32(rdram, r + 0x10u) < 400u;
             if (c.offscreen) // port 4896
@@ -384,7 +385,7 @@ void ps2xUi2DCallsOnIm2D(const uint8_t *rdram, uint32_t pc, uint32_t returnPc, c
         verts = a0;
         idx.assign({a2, a3});
     }
-    if (verts == 0u || (verts & kRamMask) == 0u)
+    if (verts == 0u || (ps2xRamOff9711(verts)) == 0u)
         return;
     c.tris.reserve(idx.size());
     float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;

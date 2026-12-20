@@ -4,6 +4,8 @@
 #include "ps2x_hd_font.h"
 #include "runtime/ps2x_ui2d.h"
 #include "runtime/ps2_iso.h" // port 2810
+#include "native/ps2x_lang_10000.h" // port 10000: Japanese switched while the game runs
+#include "runtime/ps2_memory_constants.h" // port 10001: ps2xRamOff9711 (the memory window)
 
 #include "gfx/ps2x_gfx.h" // port 6610: all drawing goes through the drawing layer
 #include "platform/ps2x_app.h" // port 6610: window, input, clock and sound device (raylib is behind these two now)
@@ -523,11 +525,12 @@ namespace
     // the first one known (then the main menu's words are swapped even with HD FONTS off)
     std::atomic<int> s_menuLang{-1};
     std::atomic<bool> s_menuLangLive{false};
-    // a language's first picture in kMenuPics: English 0, French 4, Italian 12, German 8, Spanish 20
+    // a language's first picture in kMenuPics: English 0, French 4, Italian 12, German 8, Spanish 20 (port 10000:
+    // Japanese 16, when it can be switched to while the game runs)
     int menuLangBase(int lang)
     {
-        static const int kBase[5] = {0, 4, 12, 8, 20};
-        return lang >= 0 && lang < 5 ? kBase[lang] : -1;
+        static const int kBase[6] = {0, 4, 12, 8, 20, 16};
+        return lang >= 0 && lang < (ps2xLangLive10000() ? 6 : 5) ? kBase[lang] : -1;
     }
 
     std::mutex s_mutex;
@@ -1079,7 +1082,7 @@ bool ps2xHdPicsWanted()
 
 void ps2xHdPicsSetMenuLanguage(int lang)
 {
-    if (lang < 0 || lang > 4)
+    if (lang < 0 || lang > (ps2xLangLive10000() ? 5 : 4)) // (port 10000: Japanese too)
         return;
     const int was = s_menuLang.exchange(lang);
     if (was >= 0 && was != lang && !s_menuLangLive.exchange(true))
@@ -1139,19 +1142,21 @@ void ps2xHdButtonsOnFontDrawn(const uint8_t *rdram, uint32_t ramSize, uint32_t f
 {
     if (s_btnMode.load(std::memory_order_relaxed) != 1 || !rdram || ramSize < 0x100000u)
         return;
-    const uint32_t mask = ramSize - 1u;
-    font &= mask;
+    // port 10001: guest addresses through the memory window (the fonts live in the game heap at 0x2000000+ since 9713;
+    // the old 32 MB mask cut them to other places)
+    auto mask = [](uint32_t a) { return ps2xRamOff9711(a); };
+    font = mask(font);
     if (font < 0x1000u || font + 0x40u > ramSize)
         return;
     auto rd32 = [&](uint32_t a) { uint32_t v; std::memcpy(&v, rdram + a, 4); return v; };
-    const uint32_t table = rd32(font + 0x3Cu) & mask;
+    const uint32_t table = mask(rd32(font + 0x3Cu));
     if (table < 0x1000u || table + 7u * 4u > ramSize)
         return;
     std::array<std::array<float, 4>, 7> g{};
     std::array<bool, 7> ok{};
     for (int i = 0; i < 7; ++i)
     {
-        const uint32_t e = rd32(table + static_cast<uint32_t>(i) * 4u) & mask;
+        const uint32_t e = mask(rd32(table + static_cast<uint32_t>(i) * 4u));
         if (e < 0x1000u || e + 24u > ramSize || rdram[e] != 0xFFu || rdram[e + 1u] != 0xFFu) // (a picture glyph: s16 -1 at +0)
             continue;
         std::memcpy(g[i].data(), rdram + e + 8u, 16u);
@@ -1162,8 +1167,8 @@ void ps2xHdButtonsOnFontDrawn(const uint8_t *rdram, uint32_t ramSize, uint32_t f
     // HD picture and the keyboard key shown are the button the game drew. PS2X_7931_OFF=1: by slot, as before.
     {
         static const bool kOn7931 = [] { const char *e = std::getenv("PS2X_7931_OFF"); return !(e && *e && std::atoi(e) != 0); }();
-        const uint32_t records = rd32(font + 0x38u) & mask;
-        if (kOn7931 && records != 0u && (rd32(table) & mask) == records + 0x18u && (rd32(table + 4u) & mask) == records)
+        const uint32_t records = mask(rd32(font + 0x38u));
+        if (kOn7931 && records != 0u && mask(rd32(table)) == records + 0x18u && mask(rd32(table + 4u)) == records)
         {
             std::swap(g[0], g[1]);
             std::swap(ok[0], ok[1]);
@@ -1224,7 +1229,7 @@ bool ps2xHdPicSwap(const Ps2xUi2DTexture &tex, int bits, const float *uv, int n,
                 out[k * 2] = uv[k * 2] - static_cast<float>(pic);
             moved = true;
         }
-        else if (want >= 0 && want != base && base != 16)
+        else if (want >= 0 && want != base && (base != 16 || ps2xLangLive10000())) // (port 10000: Japanese's own too)
         {
             use = want + id.id % 4;
             if (umax - umin > 0.9f) // the whole word: its rectangle as wide as that picture is at the same scale

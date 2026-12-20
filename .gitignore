@@ -13,3 +13,4 @@ controls.ini
 decomp.ini
 imgui.ini
 *.log
+/COMMITS.md

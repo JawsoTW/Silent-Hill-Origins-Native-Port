@@ -42,8 +42,10 @@
 #include <condition_variable>
 #include <deque>
 #include <thread>
+#include <array> // (port 9617)
 #include <cmath>
 #include "runtime/ps2x_librw_preview.h"
+#include "runtime/ps2_memory_constants.h" // port 9712: ps2xRamOff9711 / g_ps2xRamBytes9711
 #if __has_include("ps2x_mem_5900.h") // port 5605: counts into port 5900's RAM by kind once 5900 is in
 #include "ps2x_mem_5900.h"
 #define PS2X_MEM5900_5605 1
@@ -57,6 +59,9 @@ std::string ps2xUserDir(); // ps2_runtime.cpp (0112; port 7606: model_cache next
 #include <functional>
 #include <zlib.h>
 #include "runtime/ps2_iso.h"
+#include "native/ps2x_jobs_9970.h" // port 9971: posing on the worker threads
+#include "sho_arena.hpp"            // port 9972: the posing scratch from the thread's own arena
+#include "native/ps2x_cpu_9980.h"   // port 9980: CPU time by part (draw list recording, taking the game frame)
 // port 5910 (ps2x_mem_count_5910.cpp): librw's memory functions, counted
 void *ps2xRwMalloc5910(size_t n, uint32_t hint);
 void *ps2xRwRealloc5910(void *p, size_t n, uint32_t hint);
@@ -68,6 +73,8 @@ void ps2xRwFree5910(void *p);
 namespace rw { namespace gl3 { extern int ps2xAdoptWindow; } } // (port 2100, cmake/LibrwGl3.cmake)
 #if defined(PS2X_GLGPU) && defined(PS2X_LIBRW_GL3)
 #include "gfx/ps2x_glgpu.h" // port 6625
+#include "gfx/ps2x_gfx_vk.h"      // port 8503: gfxvk::on()
+#include "native/ps2x_render.h" // port 8503: pxrGlProc
 namespace rw { namespace gl3 { extern void *(*ps2xGetProc)(const char *); } } // (port 6625, cmake/LibrwGl3.cmake)
 #endif
 #endif
@@ -101,8 +108,8 @@ constexpr uint32_t kRamSize = 0x2000000u;
 uint32_t rd32(const uint8_t *rdram, uint32_t addr)
 {
     uint32_t v = 0;
-    const uint32_t p = addr & kRamMask;
-    if (p + 4u <= kRamSize)
+    const uint32_t p = ps2xRamOff9711(addr);
+    if (p + 4u <= g_ps2xRamBytes9711)
         std::memcpy(&v, rdram + p, 4);
     return v;
 }
@@ -129,6 +136,7 @@ int64_t g_mainWorldNs = 0;
 // copy is kept here for librw's own light picture. (Before, the main camera's world flipped between the two.)
 constexpr uint32_t kZoneManagerPtr = 0x33870Cu; // its +0xC: the current CZone
 uint32_t g_darkWorld = 0;
+uint32_t g_darkNormal9202 = 0; // port 9202: the torch room's normal level (the zone's +0x58) for that dark copy
 int64_t g_darkWorldNs = 0;
 std::string g_darkZone; // sho patch 0218: the zone's names (CZone +0x98 | +0x4C, lower case), for the PSP's room light
 int64_t nowNs()
@@ -159,10 +167,10 @@ struct DrawRec
     uint32_t gsAlpha = 0x44u, gsFix = 0x80u;
     // sho patch 0211: its delta-morph weights (RpDMorph: the faces' mouth shapes and blinks), one per target
     uint32_t numMorph = 0;
-    float morph[32] = {};
+    uint32_t morphAt = 0; // port 9620: its weights in the frame's morph list (was float morph[32] here)
     // sho patch 0214: its materials' colours now (RpMaterial +4), the first 16
     uint32_t numMatColors = 0;
-    uint32_t matColor[16] = {};
+    uint32_t matColorAt = 0; // port 9620: in the frame's colour list (was uint32_t matColor[16] here)
     uint32_t lightMask = 1u; // sho patch 0215: RpAtomic +0x62 (low byte), its light groups
     uint32_t renderGroups = 0u; // sho patch 0235: RpAtomic +0x63 (high byte), its render groups (0x25E908)
     // sho patch 0232: drawn by another camera into a raster (a CGroundShadow's shadow clump, posed by its character's
@@ -189,6 +197,11 @@ struct DrawFrame
     std::vector<float> bones;
     std::vector<float> uv; // sho patch 0172
     std::vector<float> live; // sho patch 0234: CPU-moved geometries' vertices of the frame (x y z each)
+    // port 9620 (native graphics list, plan step 1: a compact per-frame list): the models' face weights and material
+    // colours, which every record carried at full size (32 + 16 slots, ~190 of its ~520 bytes, mostly unused), are
+    // kept here as long as each model needs, like the bones; a record keeps where its own start (morphAt, matColorAt)
+    std::vector<float> morph;
+    std::vector<uint32_t> matColors;
     // sho patch 0297: the main camera as the frame's models were drawn with it (its frame's LTM, read at each model:
     // by then the camera's begin has brought the LTM up to date) and its view window
     bool camValid = false;
@@ -378,7 +391,7 @@ uint32_t g_gsFix = 0x80u;
 void sampleSkyGsAlpha(const uint8_t *rdram)
 {
     int64_t v = 0;
-    std::memcpy(&v, rdram + (kSkyGsAlpha & kRamMask), 8);
+    std::memcpy(&v, rdram + (ps2xRamOff9711(kSkyGsAlpha)), 8);
     if (v < 0)
         return;
     g_gsAlpha = static_cast<uint32_t>(v) & 0xFFu;
@@ -407,7 +420,7 @@ void noteRasterPassCamera(const uint8_t *rdram, RasterPass &rp, uint32_t camera)
 {
     rp.camera = camera;
     const uint32_t frame = rd32(rdram, camera + 4u);
-    if (frame != 0u && (frame & kRamMask) + 0x90u <= kRamSize)
+    if (frame != 0u && (ps2xRamOff9711(frame)) + 0x90u <= g_ps2xRamBytes9711)
         for (int k = 0; k < 16; ++k)
             rp.ltm[k] = rdF(rdram, frame + 0x50u + 4u * k);
     rp.window[0] = rdF(rdram, camera + 0x68u);
@@ -488,7 +501,7 @@ void keepScreenPass4439(const ScreenPass &p) // (under g_drawMutex)
 bool rasterTex0_4439(const uint8_t *rdram, uint32_t raster, uint32_t &tbp0, uint32_t &psm)
 {
     const uint32_t off = rd32(rdram, kRasterExtOffset4439);
-    if (raster == 0u || off == 0u || off > 0x400u || (raster & kRamMask) + off + 0x10u > kRamSize)
+    if (raster == 0u || off == 0u || off > 0x400u || (ps2xRamOff9711(raster)) + off + 0x10u > g_ps2xRamBytes9711)
         return false;
     const uint32_t lo = rd32(rdram, raster + off + 8u);
     if (lo == 0u)
@@ -509,9 +522,9 @@ void refresh4439(const uint8_t *rdram)
         return;
     s_lastNs = now;
     const uint32_t ui = rd32(rdram, kUiGlobal4439);
-    uint32_t status = (ui != 0u && (ui & kRamMask) + 0x220u <= kRamSize) ? rd32(rdram, ui + 0x210u) : 0u;
+    uint32_t status = (ui != 0u && (ps2xRamOff9711(ui)) + 0x220u <= g_ps2xRamBytes9711) ? rd32(rdram, ui + 0x210u) : 0u;
     uint32_t sTbp = 0u, sPsm = 0u;
-    if (status == 0u || (status & kRamMask) + 0x40u > kRamSize || rd32(rdram, status + 0xCu) != 128u ||
+    if (status == 0u || (ps2xRamOff9711(status)) + 0x40u > g_ps2xRamBytes9711 || rd32(rdram, status + 0xCu) != 128u ||
         rd32(rdram, status + 0x10u) != 64u || !rasterTex0_4439(rdram, status, sTbp, sPsm))
         status = 0u;
     std::lock_guard<std::mutex> lock(g_pic4439Mutex);
@@ -550,10 +563,10 @@ bool screenCamerasOn()
 }
 bool isScreenCamera(const uint8_t *rdram, uint32_t camera)
 {
-    if (!screenCamerasOn() || camera == 0u || (camera & kRamMask) + 0x90u > kRamSize)
+    if (!screenCamerasOn() || camera == 0u || (ps2xRamOff9711(camera)) + 0x90u > g_ps2xRamBytes9711)
         return false;
     const uint32_t mainCam = rd32(rdram, kMainCameraPtr);
-    if (mainCam == 0u || (mainCam & kRamMask) == (camera & kRamMask) || (mainCam & kRamMask) + 0x90u > kRamSize)
+    if (mainCam == 0u || (ps2xRamOff9711(mainCam)) == (ps2xRamOff9711(camera)) || (ps2xRamOff9711(mainCam)) + 0x90u > g_ps2xRamBytes9711)
         return false;
     const uint32_t ras = rd32(rdram, camera + 0x60u);
     return ras != 0u && ras == rd32(rdram, mainCam + 0x60u);
@@ -564,7 +577,7 @@ void noteScreenView(const uint8_t *rdram, ScreenPass &p, uint32_t camera)
     Ps2xLibrwPreviewScreenView &v = p.view;
     v.camera = camera;
     const uint32_t frame = rd32(rdram, camera + 4u);
-    if (frame != 0u && (frame & kRamMask) + 0xC0u <= kRamSize)
+    if (frame != 0u && (ps2xRamOff9711(frame)) + 0xC0u <= g_ps2xRamBytes9711)
         for (uint32_t i = 0; i < 3u; ++i)
         {
             v.right[i] = rdF(rdram, frame + 0x50u + 4u * i);
@@ -578,7 +591,7 @@ void noteScreenView(const uint8_t *rdram, ScreenPass &p, uint32_t camera)
     v.farPlane = rdF(rdram, camera + 0x84u);
     v.parallel = rd32(rdram, camera + 0x14u) == 2u;
     v.clearFlags = p.clearFlags;
-    if (p.world != 0u && (p.world & kRamMask) + 0x40u <= kRamSize)
+    if (p.world != 0u && (ps2xRamOff9711(p.world)) + 0x40u <= g_ps2xRamBytes9711)
         readWorldLights(rdram, p.world, v.lights);
 }
 // sho patch 0205: textures the game drew models with an unusual GS blend, by name (the last time)
@@ -589,6 +602,7 @@ struct TexBlend
 };
 std::mutex g_texBlendMutex;
 std::unordered_map<std::string, TexBlend> g_texBlend;
+std::atomic<uint64_t> g_texBlendGen9601{1u}; // port 9601: moves on when a name is added or its blend changes
 
 float rdF(const uint8_t *rdram, uint32_t addr)
 {
@@ -610,18 +624,18 @@ void readWorldLights(const uint8_t *rdram, uint32_t world, std::vector<Ps2xLibrw
         for (uint32_t link = rd32(rdram, head); link != 0u && link != head && n < 256; link = rd32(rdram, link), ++n)
         {
             const uint32_t light = link - 0x34u;
-            if ((light & kRamMask) + 0x40u > kRamSize)
+            if ((ps2xRamOff9711(light)) + 0x40u > g_ps2xRamBytes9711)
                 break;
             Ps2xLibrwPreviewLight l;
             l.guest = light;
-            l.type = static_cast<int>(rdram[(light + 1u) & kRamMask]);
-            l.flags = rdram[(light + 2u) & kRamMask];
+            l.type = static_cast<int>(rdram[ps2xRamOff9711(light + 1u)]);
+            l.flags = rdram[ps2xRamOff9711(light + 2u)];
             l.radius = rdF(rdram, light + 0x14u);
             for (int i = 0; i < 3; ++i)
                 l.color[i] = rdF(rdram, light + 0x18u + 4u * i);
             l.minusCosAngle = rdF(rdram, light + 0x28u);
             const uint32_t frame = rd32(rdram, light + 4u);
-            if (frame != 0u && (frame & kRamMask) + 0xC0u <= kRamSize)
+            if (frame != 0u && (ps2xRamOff9711(frame)) + 0xC0u <= g_ps2xRamBytes9711)
                 for (int i = 0; i < 3; ++i)
                 {
                     l.at[i] = rdF(rdram, frame + 0x70u + 4u * i);
@@ -649,10 +663,10 @@ void noteZone6004(const uint8_t *rdram, uint32_t zone)
         return;
     g_zone6004Ptr = zone;
     std::string name;
-    const uint32_t np = zone != 0u && (zone & kRamMask) + 0xA0u <= kRamSize ? rd32(rdram, zone + 0x98u) : 0u;
+    const uint32_t np = zone != 0u && (ps2xRamOff9711(zone)) + 0xA0u <= g_ps2xRamBytes9711 ? rd32(rdram, zone + 0x98u) : 0u;
     for (uint32_t i = 0; np != 0u && i < 64u; ++i)
     {
-        const char c = static_cast<char>(rdram[(np + i) & kRamMask]);
+        const char c = static_cast<char>(rdram[ps2xRamOff9711(np + i)]);
         if (c < 0x20 || c > 0x7E)
             break;
         name.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
@@ -670,6 +684,7 @@ std::string ps2xLibrwPreviewZone6004()
 
 void ps2xLibrwNoteCameraWorld(const uint8_t *rdram, uint32_t camera)
 {
+    Ps2xCpuScope9980 cpu9980(PS2X_9980_G_RECORD); // port 9980: the game thread making its draw list
     refresh4439(rdram); // port 4439
     const bool screen = isScreenCamera(rdram, camera); // sho patch 0252
     if (screen)
@@ -694,8 +709,8 @@ void ps2xLibrwNoteCameraWorld(const uint8_t *rdram, uint32_t camera)
                       << std::dec << "): the item viewer; librw draws its models with its view (sho 0252)" << std::endl;
     }
     // sho patch 0149: a camera other than the main one begins an update: what it draws now goes in its list
-    if (!screen && camera != 0u && (camera & kRamMask) + 0x90u <= kRamSize &&
-        (camera & kRamMask) != (rd32(rdram, kMainCameraPtr) & kRamMask) && rd32(rdram, camera + 0x60u) != 0u)
+    if (!screen && camera != 0u && (ps2xRamOff9711(camera)) + 0x90u <= g_ps2xRamBytes9711 &&
+        (ps2xRamOff9711(camera)) != (ps2xRamOff9711(rd32(rdram, kMainCameraPtr))) && rd32(rdram, camera + 0x60u) != 0u)
     {
         if (g_cameraPass.size() > 256u)
             g_cameraPass.clear();
@@ -711,10 +726,10 @@ void ps2xLibrwNoteCameraWorld(const uint8_t *rdram, uint32_t camera)
     if (camera == 0u || off == 0u || off > 0x4000u)
         return;
     uint32_t world = rd32(rdram, camera + off + 0xCu);
-    if (world == 0u || (world & kRamMask) + 0x40u > kRamSize)
+    if (world == 0u || (ps2xRamOff9711(world)) + 0x40u > g_ps2xRamBytes9711)
         return;
     bool fresh = false, mainChanged = false;
-    const bool isMain = (camera & kRamMask) == (rd32(rdram, kMainCameraPtr) & kRamMask);
+    const bool isMain = (ps2xRamOff9711(camera)) == (ps2xRamOff9711(rd32(rdram, kMainCameraPtr)));
     if (isMain) // sho patch 0216: the dark copy of a torch room's level: noted, and the room's normal level stands for it
     {
         const uint32_t mgr = rd32(rdram, kZoneManagerPtr), zone = mgr ? rd32(rdram, mgr + 0xCu) : 0u;
@@ -732,6 +747,7 @@ void ps2xLibrwNoteCameraWorld(const uint8_t *rdram, uint32_t camera)
                           << "): librw builds its light picture from it (sho 0216)" << std::endl;
             }
             g_darkWorld = world;
+            g_darkNormal9202 = normal; // port 9202
             g_darkWorldNs = nowNs();
             { // sho patch 0218: the level's zone name: CZone +0x98 (capture 26: HO_2_ElevatorHallway, whose level is the
               // world at +0x58, 3102 triangles), then +0x4C (there HO_1_Elevator), as "a|b"
@@ -740,7 +756,7 @@ void ps2xLibrwNoteCameraWorld(const uint8_t *rdram, uint32_t camera)
                     std::string name;
                     for (uint32_t i = 0; np != 0u && i < 64u; ++i)
                     {
-                        const char c = static_cast<char>(rdram[(np + i) & kRamMask]);
+                        const char c = static_cast<char>(rdram[ps2xRamOff9711(np + i)]);
                         if (c < 0x20 || c > 0x7E || c == '|')
                             break;
                         name.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
@@ -800,6 +816,8 @@ void ps2xLibrwNoteCameraWorld(const uint8_t *rdram, uint32_t camera)
             g_drawCur.bones.clear();
             g_drawCur.uv.clear(); // sho patch 0172
             g_drawCur.live.clear(); // sho patch 0234
+            g_drawCur.morph.clear(); // port 9620
+            g_drawCur.matColors.clear();
             g_drawCur.camValid = false; // sho patch 0297
             g_drawCur.torchValid[0] = g_drawCur.torchValid[1] = false;
             std::swap(g_im3dPrev2, g_im3dPrev); // port 2149
@@ -845,12 +863,13 @@ void ps2xLibrwNoteCameraWorld(const uint8_t *rdram, uint32_t camera)
 // sho patch 0141: AtomicDefaultRenderCallBack (0x2544B8) is being called for `atomic` (a0)
 void ps2xLibrwNoteAtomicRender(const uint8_t *rdram, uint32_t atomic)
 {
+    Ps2xCpuScope9980 cpu9980(PS2X_9980_G_RECORD); // port 9980: the game thread making its draw list
     static const bool s_on = []
     {
         const char *e = std::getenv("PS2X_LIBRW");
         return !(e && e[0] == '0');
     }();
-    if (!s_on || atomic == 0u || (atomic & kRamMask) + 0x80u > kRamSize)
+    if (!s_on || atomic == 0u || (ps2xRamOff9711(atomic)) + 0x80u > g_ps2xRamBytes9711)
         return;
     wait6908(rd32(rdram, atomic + 0x18u)); // port 6908: its model converted before the game draws it
     const uint32_t camera = rd32(rdram, kRwEngineInstance);
@@ -858,12 +877,12 @@ void ps2xLibrwNoteAtomicRender(const uint8_t *rdram, uint32_t atomic)
     bool screen = false;    // sho patch 0252: the item viewer's (a camera drawing into the screen itself)
     RasterPass pass6300;    // port 6300: the camera's place in this pass (an offscreen model's)
     bool pass6300Valid = false;
-    if (camera != 0u && (camera & kRamMask) != (rd32(rdram, kMainCameraPtr) & kRamMask))
+    if (camera != 0u && (ps2xRamOff9711(camera)) != (ps2xRamOff9711(rd32(rdram, kMainCameraPtr))))
     {
         std::lock_guard<std::mutex> lock(g_drawMutex);
         screen = g_screenCur.camera == camera && isScreenCamera(rdram, camera); // (still: its raster the screen's)
     }
-    if (!screen && (camera == 0u || (camera & kRamMask) != (rd32(rdram, kMainCameraPtr) & kRamMask)))
+    if (!screen && (camera == 0u || (ps2xRamOff9711(camera)) != (ps2xRamOff9711(rd32(rdram, kMainCameraPtr)))))
     {
         // another camera's (the flashlight's, the inventory's, a mirror's, a shadow buffer's...); sho patch 0149: kept
         // by the cameras that draw into a raster
@@ -871,7 +890,7 @@ void ps2xLibrwNoteAtomicRender(const uint8_t *rdram, uint32_t atomic)
         if (it != g_cameraPass.end() && it->second.size() < 256u)
             it->second.push_back(atomic);
         // sho patch 0226: by the raster the camera points at now (one camera may serve several characters' rasters)
-        const uint32_t ras = camera != 0u && (camera & kRamMask) + 0x90u <= kRamSize ? rd32(rdram, camera + 0x60u) : 0u;
+        const uint32_t ras = camera != 0u && (ps2xRamOff9711(camera)) + 0x90u <= g_ps2xRamBytes9711 ? rd32(rdram, camera + 0x60u) : 0u;
         auto cg = g_cameraGen.find(camera);
         if (ras != 0u && cg != g_cameraGen.end())
         {
@@ -908,46 +927,48 @@ void ps2xLibrwNoteAtomicRender(const uint8_t *rdram, uint32_t atomic)
             return;
     }
     const uint32_t geo = rd32(rdram, atomic + 0x18u), frame = rd32(rdram, atomic + 4u);
-    if (geo == 0u || frame == 0u || (geo & kRamMask) + 0x40u > kRamSize || (frame & kRamMask) + 0xC0u > kRamSize)
+    if (geo == 0u || frame == 0u || (ps2xRamOff9711(geo)) + 0x40u > g_ps2xRamBytes9711 || (ps2xRamOff9711(frame)) + 0xC0u > g_ps2xRamBytes9711)
         return;
     DrawRec r;
+    float morph9620[32] = {};        // port 9620: gathered here, put in the frame's lists with the record
+    uint32_t matColor9620[16] = {};
     r.atomic = atomic;
     r.geo = geo;
     r.numVerts = rd32(rdram, geo + 0x14u); // RpGeometry: numTriangles +0x10, numVertices +0x14
     { // sho patch 0211: the face's morph weights
         const uint32_t gOff = rd32(rdram, kDMorphGeoOffsetPtr), aOff = rd32(rdram, kDMorphAtomicOffsetPtr);
-        if (gOff >= 0x10u && gOff < 0x400u && aOff >= 0x10u && aOff < 0x400u && (geo & kRamMask) + gOff + 4u <= kRamSize &&
-            (atomic & kRamMask) + aOff + 4u <= kRamSize)
+        if (gOff >= 0x10u && gOff < 0x400u && aOff >= 0x10u && aOff < 0x400u && (ps2xRamOff9711(geo)) + gOff + 4u <= g_ps2xRamBytes9711 &&
+            (ps2xRamOff9711(atomic)) + aOff + 4u <= g_ps2xRamBytes9711)
         {
             const uint32_t dg = rd32(rdram, geo + gOff), vals = rd32(rdram, atomic + aOff);
-            const uint32_t n = (dg != 0u && (dg & kRamMask) + 4u <= kRamSize) ? rd32(rdram, dg) : 0u;
-            if (vals != 0u && n > 0u && n <= 32u && (vals & kRamMask) + n * 4u <= kRamSize)
+            const uint32_t n = (dg != 0u && (ps2xRamOff9711(dg)) + 4u <= g_ps2xRamBytes9711) ? rd32(rdram, dg) : 0u;
+            if (vals != 0u && n > 0u && n <= 32u && (ps2xRamOff9711(vals)) + n * 4u <= g_ps2xRamBytes9711)
             {
                 r.numMorph = n;
                 for (uint32_t i = 0; i < n; ++i)
                 {
                     const float w = rdF(rdram, vals + i * 4u);
-                    r.morph[i] = (std::isfinite(w) && std::fabs(w) < 4.0f) ? w : 0.0f;
+                    morph9620[i] = (std::isfinite(w) && std::fabs(w) < 4.0f) ? w : 0.0f;
                 }
             }
         }
     }
-    std::memcpy(r.ltm, rdram + ((frame + 0x50u) & kRamMask), sizeof r.ltm); // RwFrame: the LTM at +0x50
+    std::memcpy(r.ltm, rdram + (ps2xRamOff9711(frame + 0x50u)), sizeof r.ltm); // RwFrame: the LTM at +0x50
     // RpSkinAtomicGetHAnimHierarchy (0x282DD0): atomic + the skin plugin's offset; RpHAnimHierarchy: flags +0,
     // numNodes +4, the matrices +8 (64 bytes each: what the game's GetBoneMatrix 0x101AF0 reads)
     const uint32_t skinOff = rd32(rdram, kSkinGlobals + 4u);
     const uint32_t hier = (skinOff > 0u && skinOff < 0x400u) ? rd32(rdram, atomic + skinOff) : 0u;
     std::vector<float> bones;
-    if (hier != 0u && (hier & kRamMask) + 0x20u <= kRamSize)
+    if (hier != 0u && (ps2xRamOff9711(hier)) + 0x20u <= g_ps2xRamBytes9711)
     {
         const uint32_t n = rd32(rdram, hier + 4u), mats = rd32(rdram, hier + 8u);
-        if (n > 0u && n <= 256u && mats != 0u && (mats & kRamMask) + n * 64u <= kRamSize)
+        if (n > 0u && n <= 256u && mats != 0u && (ps2xRamOff9711(mats)) + n * 64u <= g_ps2xRamBytes9711)
         {
             r.hasHier = true;
             r.hierFlags = rd32(rdram, hier);
             r.numBones = n;
             bones.resize(n * 16u);
-            std::memcpy(bones.data(), rdram + (mats & kRamMask), n * 64u);
+            std::memcpy(bones.data(), rdram + (ps2xRamOff9711(mats)), n * 64u);
         }
     }
     // sho patch 0234: a geometry the game moved on the CPU since it was last drawn: RpGeometryLock (0x256620) sets
@@ -963,17 +984,17 @@ void ps2xLibrwNoteAtomicRender(const uint8_t *rdram, uint32_t atomic)
             const char *e = std::getenv("PS2X_LIBRW_LIVE_VERTS");
             return !(e && e[0] == '0');
         }();
-        const uint32_t locked = static_cast<uint32_t>(rdram[(geo + 0x0Cu) & kRamMask]) |
-                                (static_cast<uint32_t>(rdram[(geo + 0x0Du) & kRamMask]) << 8);
+        const uint32_t locked = static_cast<uint32_t>(rdram[ps2xRamOff9711(geo + 0x0Cu)]) |
+                                (static_cast<uint32_t>(rdram[ps2xRamOff9711(geo + 0x0Du)]) << 8);
         const uint32_t mt = rd32(rdram, geo + 0x5Cu);
         if (s_live && !r.hasHier && (locked & 2u) != 0u && r.numVerts > 0u && r.numVerts <= 4096u && mt != 0u &&
-            (mt & kRamMask) + 0x20u <= kRamSize)
+            (ps2xRamOff9711(mt)) + 0x20u <= g_ps2xRamBytes9711)
         {
             const uint32_t vp = rd32(rdram, mt + 0x14u);
-            if (vp != 0u && (vp & kRamMask) + r.numVerts * 12u <= kRamSize)
+            if (vp != 0u && (ps2xRamOff9711(vp)) + r.numVerts * 12u <= g_ps2xRamBytes9711)
             {
                 live.resize(static_cast<size_t>(r.numVerts) * 3u);
-                std::memcpy(live.data(), rdram + (vp & kRamMask), static_cast<size_t>(r.numVerts) * 12u);
+                std::memcpy(live.data(), rdram + (ps2xRamOff9711(vp)), static_cast<size_t>(r.numVerts) * 12u);
                 for (float f : live)
                     if (!std::isfinite(f) || std::fabs(f) > 1e6f)
                     {
@@ -988,7 +1009,7 @@ void ps2xLibrwNoteAtomicRender(const uint8_t *rdram, uint32_t atomic)
     // (RwTexture +0x10)
     std::vector<float> uv;
     const uint32_t mats = rd32(rdram, geo + 0x20u), numMats = rd32(rdram, geo + 0x24u);
-    if (mats != 0u && numMats > 0u && numMats <= 64u && (mats & kRamMask) + numMats * 4u <= kRamSize)
+    if (mats != 0u && numMats > 0u && numMats <= 64u && (ps2xRamOff9711(mats)) + numMats * 4u <= g_ps2xRamBytes9711)
     {
         const uint32_t fxOff = rd32(rdram, kMatFXOffsetPtr);
         constexpr int kStride = Ps2xLibrwPreviewModel::kUvAnimStride;
@@ -997,29 +1018,29 @@ void ps2xLibrwNoteAtomicRender(const uint8_t *rdram, uint32_t atomic)
         for (uint32_t i = 0; i < numMats; ++i)
         {
             const uint32_t mat = rd32(rdram, mats + i * 4u);
-            if (mat == 0u || (mat & kRamMask) + 0x40u > kRamSize)
+            if (mat == 0u || (ps2xRamOff9711(mat)) + 0x40u > g_ps2xRamBytes9711)
                 continue;
             if (i < 16u) // sho patch 0214: its colour as the game has it now
             {
                 for (uint32_t k = r.numMatColors; k < i; ++k)
-                    r.matColor[k] = 0xFFFFFFFFu;
-                r.matColor[i] = rd32(rdram, mat + 4u);
+                    matColor9620[k] = 0xFFFFFFFFu;
+                matColor9620[i] = rd32(rdram, mat + 4u);
                 r.numMatColors = i + 1u;
             }
             if (i == 0u)
             {
                 const uint32_t t = rd32(rdram, mat);
-                if (t != 0u && (t & kRamMask) + 0x30u <= kRamSize)
+                if (t != 0u && (ps2xRamOff9711(t)) + 0x30u <= g_ps2xRamBytes9711)
                     for (size_t k = 0; k + 1 < sizeof r.tex; ++k)
                     {
-                        const char ch = static_cast<char>(rdram[(t + 0x10u + k) & kRamMask]);
+                        const char ch = static_cast<char>(rdram[ps2xRamOff9711(t + 0x10u + k)]);
                         if (ch == 0)
                             break;
                         r.tex[k] = (ch >= 32 && ch < 127) ? ch : '?';
                     }
             }
             const uint32_t fx = (fxOff >= 0x10u && fxOff < 0x200u) ? rd32(rdram, mat + fxOff) : 0u;
-            if (fx == 0u || (fx & kRamMask) + 0x80u > kRamSize)
+            if (fx == 0u || (ps2xRamOff9711(fx)) + 0x80u > g_ps2xRamBytes9711)
                 continue;
             for (uint32_t e = 0; e < 2u; ++e)
             {
@@ -1029,7 +1050,7 @@ void ps2xLibrwNoteAtomicRender(const uint8_t *rdram, uint32_t atomic)
                 for (uint32_t which = 0; which < 2u; ++which)
                 {
                     const uint32_t mx = rd32(rdram, fx + e * 0x40u + which * 4u);
-                    if (mx == 0u || (mx & kRamMask) + 0x40u > kRamSize)
+                    if (mx == 0u || (ps2xRamOff9711(mx)) + 0x40u > g_ps2xRamBytes9711)
                         continue;
                     // RwMatrix: right +0, up +0x10, pos +0x30: u' = right.x u + up.x v + pos.x, v' = right.y u + up.y v + pos.y
                     const float m[6] = {rdF(rdram, mx), rdF(rdram, mx + 0x10u), rdF(rdram, mx + 0x30u),
@@ -1050,8 +1071,8 @@ void ps2xLibrwNoteAtomicRender(const uint8_t *rdram, uint32_t atomic)
         else
             r.uvMats = numMats;
     }
-    r.lightMask = rdram[(r.atomic + 0x62u) & kRamMask]; // sho patch 0215: its light groups
-    r.renderGroups = rdram[(r.atomic + 0x63u) & kRamMask]; // sho patch 0235: its render groups
+    r.lightMask = rdram[ps2xRamOff9711(r.atomic + 0x62u)]; // sho patch 0215: its light groups
+    r.renderGroups = rdram[ps2xRamOff9711(r.atomic + 0x63u)]; // sho patch 0235: its render groups
     r.offscreen = offscreen; // sho patch 0232
     r.camera = offscreen ? camera : 0u; // sho patch 0267
     if (offscreen && pass6300Valid) // port 6300
@@ -1065,7 +1086,7 @@ void ps2xLibrwNoteAtomicRender(const uint8_t *rdram, uint32_t atomic)
     sampleSkyGsAlpha(rdram); // sho patch 0205: the blend the GS draws this model with
     r.gsAlpha = g_gsAlpha;
     r.gsFix = g_gsFix;
-    if (!offscreen && !screen && r.gsAlpha != 0x44u && mats != 0u && numMats > 0u && numMats <= 64u && (mats & kRamMask) + numMats * 4u <= kRamSize)
+    if (!offscreen && !screen && r.gsAlpha != 0x44u && mats != 0u && numMats > 0u && numMats <= 64u && (ps2xRamOff9711(mats)) + numMats * 4u <= g_ps2xRamBytes9711)
     {
         // sho patch 0205: and its materials' textures by name, for the level's own atomics (drawn by the preview
         // from its converted level, not as models): a texture the game draws with an unusual blend
@@ -1073,13 +1094,13 @@ void ps2xLibrwNoteAtomicRender(const uint8_t *rdram, uint32_t atomic)
         for (uint32_t i = 0; i < numMats; ++i)
         {
             const uint32_t mat = rd32(rdram, mats + i * 4u);
-            const uint32_t t = (mat != 0u && (mat & kRamMask) + 8u <= kRamSize) ? rd32(rdram, mat) : 0u;
-            if (t == 0u || (t & kRamMask) + 0x30u > kRamSize)
+            const uint32_t t = (mat != 0u && (ps2xRamOff9711(mat)) + 8u <= g_ps2xRamBytes9711) ? rd32(rdram, mat) : 0u;
+            if (t == 0u || (ps2xRamOff9711(t)) + 0x30u > g_ps2xRamBytes9711)
                 continue;
             std::string name;
             for (uint32_t k = 0; k < 32u; ++k)
             {
-                const char ch = static_cast<char>(rdram[(t + 0x10u + k) & kRamMask]);
+                const char ch = static_cast<char>(rdram[ps2xRamOff9711(t + 0x10u + k)]);
                 if (!ch)
                     break;
                 name.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
@@ -1087,6 +1108,8 @@ void ps2xLibrwNoteAtomicRender(const uint8_t *rdram, uint32_t atomic)
             if (name.empty())
                 continue;
             auto &e = g_texBlend[name];
+            if (e.ns == 0 || e.alpha != r.gsAlpha || e.fix != r.gsFix)
+                g_texBlendGen9601.fetch_add(1u, std::memory_order_relaxed); // port 9601: (a new name or blend)
             if (e.ns == 0)
                 std::cerr << "[librw] texture '" << name << "' drawn with GS blend 0x" << std::hex << r.gsAlpha << " fix 0x"
                           << r.gsFix << std::dec << " (from atomic 0x" << std::hex << atomic << std::dec << ")" << std::endl;
@@ -1134,12 +1157,12 @@ void ps2xLibrwNoteAtomicRender(const uint8_t *rdram, uint32_t atomic)
         g_tagCur = g_ps2xGsDisplayFlips.load(std::memory_order_relaxed); // sho patch 0295
     // sho patch 0297: at every model of the frame (the last one's kept): by then the camera's begin has synced its LTM,
     // and the torch's frame (under Travis's) has been synced by his clump's own render at the latest
-    if (!screen && !offscreen && camera != 0u && (camera & kRamMask) + 0x70u <= kRamSize)
+    if (!screen && !offscreen && camera != 0u && (ps2xRamOff9711(camera)) + 0x70u <= g_ps2xRamBytes9711)
     {
         const uint32_t cf = rd32(rdram, camera + 4u);
-        if (cf != 0u && (cf & kRamMask) + 0x90u <= kRamSize)
+        if (cf != 0u && (ps2xRamOff9711(cf)) + 0x90u <= g_ps2xRamBytes9711)
         {
-            std::memcpy(dst.camLtm, rdram + ((cf + 0x50u) & kRamMask), sizeof dst.camLtm);
+            std::memcpy(dst.camLtm, rdram + (ps2xRamOff9711(cf + 0x50u)), sizeof dst.camLtm);
             dst.camWindow[0] = rdF(rdram, camera + 0x68u);
             dst.camWindow[1] = rdF(rdram, camera + 0x6Cu);
             dst.camValid = true;
@@ -1147,19 +1170,19 @@ void ps2xLibrwNoteAtomicRender(const uint8_t *rdram, uint32_t atomic)
             {
                 const uint32_t tf = g_watchFrame[i].load(std::memory_order_relaxed);
                 dst.torchValid[i] = false;
-                if (tf == 0u || (tf & kRamMask) + 0x90u > kRamSize)
+                if (tf == 0u || (ps2xRamOff9711(tf)) + 0x90u > g_ps2xRamBytes9711)
                     continue;
-                std::memcpy(dst.torchLtm[i], rdram + ((tf + 0x50u) & kRamMask), sizeof dst.torchLtm[i]);
+                std::memcpy(dst.torchLtm[i], rdram + (ps2xRamOff9711(tf + 0x50u)), sizeof dst.torchLtm[i]);
                 { // port 2147: the LTM as RwFrameGetLTM would give it after a sync: modelling x the parents' (F9 only)
                     uint32_t chain[16];
                     int nChain = 0;
-                    for (uint32_t fr = tf; fr != 0u && nChain < 16 && (fr & kRamMask) + 0xA4u <= kRamSize; fr = rd32(rdram, fr + 4u))
+                    for (uint32_t fr = tf; fr != 0u && nChain < 16 && (ps2xRamOff9711(fr)) + 0xA4u <= g_ps2xRamBytes9711; fr = rd32(rdram, fr + 4u))
                         chain[nChain++] = fr;
                     float L[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
                     for (int k = nChain - 1; k >= 0; --k)
                     {
                         float M[16];
-                        std::memcpy(M, rdram + ((chain[k] + 0x10u) & kRamMask), sizeof M);
+                        std::memcpy(M, rdram + (ps2xRamOff9711(chain[k] + 0x10u)), sizeof M);
                         M[3] = M[7] = M[11] = 0.0f;
                         M[15] = 1.0f;
                         float R[16];
@@ -1171,7 +1194,7 @@ void ps2xLibrwNoteAtomicRender(const uint8_t *rdram, uint32_t atomic)
                     }
                     std::memcpy(dst.torchSynced[i], L, sizeof L);
                     const uint32_t rootFrame = rd32(rdram, tf + 0xA0u);
-                    dst.torchRootFlags[i] = rootFrame != 0u ? rdram[(rootFrame + 3u) & kRamMask] : 0u;
+                    dst.torchRootFlags[i] = rootFrame != 0u ? rdram[ps2xRamOff9711(rootFrame + 3u)] : 0u;
                     if (i == 0 && nChain > 0)
                     {
                         g_torchSyncReads.fetch_add(1u, std::memory_order_relaxed);
@@ -1212,6 +1235,16 @@ void ps2xLibrwNoteAtomicRender(const uint8_t *rdram, uint32_t atomic)
         r.liveVerts = r.numVerts;
         dst.live.insert(dst.live.end(), live.begin(), live.end());
     }
+    if (r.numMorph != 0u) // port 9620
+    {
+        r.morphAt = static_cast<uint32_t>(dst.morph.size());
+        dst.morph.insert(dst.morph.end(), morph9620, morph9620 + r.numMorph);
+    }
+    if (r.numMatColors != 0u)
+    {
+        r.matColorAt = static_cast<uint32_t>(dst.matColors.size());
+        dst.matColors.insert(dst.matColors.end(), matColor9620, matColor9620 + r.numMatColors);
+    }
     dst.recs.push_back(r);
 }
 
@@ -1232,7 +1265,7 @@ void ps2xLibrwNoteCameraClear(const uint8_t *rdram, uint32_t camera, uint32_t fl
 // other raster: librw's last world picture
 void ps2xLibrwNoteTextureDraw4439(const uint8_t *rdram, uint32_t raster)
 {
-    if (off4439() || raster == 0u || (raster & kRamMask) + 0x40u > kRamSize)
+    if (off4439() || raster == 0u || (ps2xRamOff9711(raster)) + 0x40u > g_ps2xRamBytes9711)
         return;
     refresh4439(rdram);
     uint32_t tbp0 = 0u, psm = 0u;
@@ -1244,7 +1277,7 @@ void ps2xLibrwNoteTextureDraw4439(const uint8_t *rdram, uint32_t raster)
         return;
     uint32_t camera = 0u, view = 0u;
     int n = 0;
-    for (uint32_t v = rd32(rdram, kPictureViews4439); v != 0u && n < 64 && (v & kRamMask) + 0x90u <= kRamSize; v = rd32(rdram, v + 4u), ++n)
+    for (uint32_t v = rd32(rdram, kPictureViews4439); v != 0u && n < 64 && (ps2xRamOff9711(v)) + 0x90u <= g_ps2xRamBytes9711; v = rd32(rdram, v + 4u), ++n)
         if (rd32(rdram, v + 0xCu) == raster)
         {
             view = v;
@@ -1379,7 +1412,7 @@ bool ps2xLibrwOffscreenPicture4439(uint32_t tbp0, uint32_t psm, uint32_t tw, uin
 bool mainCameraDrawing(const uint8_t *rdram)
 {
     const uint32_t camera = rd32(rdram, kRwEngineInstance);
-    return camera != 0u && (camera & kRamMask) == (rd32(rdram, kMainCameraPtr) & kRamMask);
+    return camera != 0u && (ps2xRamOff9711(camera)) == (ps2xRamOff9711(rd32(rdram, kMainCameraPtr)));
 }
 
 // RwRenderStateSet: the device's (RwEngineInstance +0x20, called through it): a0 = the state, a1 = the value
@@ -1411,6 +1444,7 @@ void ps2xLibrwNoteGsRegister(uint32_t reg, uint32_t value)
 // rooms (0x1794D0) set nothing. Kept per world, for the preview's cut of the level's textures
 void ps2xLibrwNoteWorldRender(const uint8_t *rdram, uint32_t world, uint32_t flags, uint32_t sourcePc)
 {
+    Ps2xCpuScope9980 cpu9980(PS2X_9980_G_RECORD); // port 9980: the game thread making its draw list
     (void)flags;
     (void)sourcePc;
     wait6908(world); // port 6908: the level converted before the game draws it
@@ -1449,9 +1483,10 @@ bool ps2xLibrwPreviewLevelFog(uint32_t world, uint8_t &on, uint32_t &colour, boo
 // RwIm3DTransform(vertices, count, matrix or 0, flags): the vertices are kept for the primitive(s) drawn with them
 void ps2xLibrwNoteIm3DTransform(const uint8_t *rdram, uint32_t verts, uint32_t count, uint32_t ltm, uint32_t sourcePc)
 {
+    Ps2xCpuScope9980 cpu9980(PS2X_9980_G_RECORD); // port 9980: the game thread making its draw list
     g_im3d.active = false;
     if (!mainCameraDrawing(rdram) || verts == 0u || count == 0u || count > 65536u ||
-        (verts & kRamMask) + count * 36u > kRamSize)
+        (ps2xRamOff9711(verts)) + count * 36u > g_ps2xRamBytes9711)
         return;
     // sho patch 0220: the torch's cone mask (0x1451B0, two RwIm3D draws from 0x1452F8 / 0x145370): the game draws it
     // with FBMSK 0x00FFFFFF (0x247F70), into the frame's alpha only, to mark where the TorchLight texture may land
@@ -1461,10 +1496,10 @@ void ps2xLibrwNoteIm3DTransform(const uint8_t *rdram, uint32_t verts, uint32_t c
         return;
     g_im3d.active = true;
     g_im3d.caller = sourcePc;
-    g_im3d.verts.assign(rdram + (verts & kRamMask), rdram + (verts & kRamMask) + count * 36u);
-    g_im3d.hasMatrix = ltm != 0u && (ltm & kRamMask) + 64u <= kRamSize;
+    g_im3d.verts.assign(rdram + (ps2xRamOff9711(verts)), rdram + (ps2xRamOff9711(verts)) + count * 36u);
+    g_im3d.hasMatrix = ltm != 0u && (ps2xRamOff9711(ltm)) + 64u <= g_ps2xRamBytes9711;
     if (g_im3d.hasMatrix)
-        std::memcpy(g_im3d.m, rdram + (ltm & kRamMask), 64u);
+        std::memcpy(g_im3d.m, rdram + (ps2xRamOff9711(ltm)), 64u);
 }
 
 // a shadow: a blend that darkens (src ZERO with a colour dest), or mostly black see-through; sho patch 0149: or the
@@ -1498,11 +1533,11 @@ int ps2xLibrwIm3DKind(const uint8_t *rdram, uint32_t type)
 // or more, as the preview tells them apart), 0 an item or a prop
 int ps2xLibrwAtomicKind(const uint8_t *rdram, uint32_t atomic)
 {
-    if (atomic == 0u || (atomic & kRamMask) + 0x80u > kRamSize || !mainCameraDrawing(rdram))
+    if (atomic == 0u || (ps2xRamOff9711(atomic)) + 0x80u > g_ps2xRamBytes9711 || !mainCameraDrawing(rdram))
         return -1;
     const uint32_t skinOff = rd32(rdram, kSkinGlobals + 4u);
     const uint32_t hier = (skinOff > 0u && skinOff < 0x400u) ? rd32(rdram, atomic + skinOff) : 0u;
-    if (hier == 0u || (hier & kRamMask) + 0x20u > kRamSize)
+    if (hier == 0u || (ps2xRamOff9711(hier)) + 0x20u > g_ps2xRamBytes9711)
         return 0;
     const uint32_t n = rd32(rdram, hier + 4u);
     return (n >= 16u && n <= 256u) ? 1 : 0;
@@ -1512,6 +1547,7 @@ int ps2xLibrwAtomicKind(const uint8_t *rdram, uint32_t atomic)
 // the render states set now. Types: 3 triangle list, 4 strip, 5 fan (lines and points are left out)
 void ps2xLibrwNoteIm3DPrimitive(const uint8_t *rdram, uint32_t type, uint32_t indices, uint32_t count)
 {
+    Ps2xCpuScope9980 cpu9980(PS2X_9980_G_RECORD); // port 9980: the game thread making its draw list
     if (!g_im3d.active || ((type < 3u || type > 5u) && type != 7u)) // sho patch 0172: 7, PS2 sprites
         return;
     wait6908(g_rs[1]); // port 6908: its texture's dictionary converted before the game draws with it (fog, smoke)
@@ -1519,13 +1555,13 @@ void ps2xLibrwNoteIm3DPrimitive(const uint8_t *rdram, uint32_t type, uint32_t in
     std::vector<uint32_t> idx;
     if (indices != 0u)
     {
-        if (count > 3u * 65536u || (indices & kRamMask) + count * 2u > kRamSize)
+        if (count > 3u * 65536u || (ps2xRamOff9711(indices)) + count * 2u > g_ps2xRamBytes9711)
             return;
         idx.resize(count);
         for (uint32_t i = 0; i < count; ++i)
         {
             uint16_t v;
-            std::memcpy(&v, rdram + ((indices + i * 2u) & kRamMask), 2);
+            std::memcpy(&v, rdram + (ps2xRamOff9711(indices + i * 2u)), 2);
             idx[i] = v;
         }
     }
@@ -1600,7 +1636,7 @@ void ps2xLibrwNoteIm3DPrimitive(const uint8_t *rdram, uint32_t type, uint32_t in
         // (RwRaster +0x20 type 5) keeps its camera's record however long ago it was drawn, as the PS2's raster keeps
         // its picture. PS2X_4883_OFF=1: as before
         static const bool k4883 = [] { const char *e = std::getenv("PS2X_4883_OFF"); return !(e && *e == '1'); }();
-        const bool stillCamTex4883 = k4883 && (raster & kRamMask) + 0x24u <= kRamSize && (rdram[(raster & kRamMask) + 0x20u] & 7u) == 5u;
+        const bool stillCamTex4883 = k4883 && (ps2xRamOff9711(raster)) + 0x24u <= g_ps2xRamBytes9711 && (rdram[(ps2xRamOff9711(raster)) + 0x20u] & 7u) == 5u;
         if (rp != g_rasterPass.end() && !rp->second.atomics.empty() && (stillCamTex4883 || nowNs() - rp->second.ns < 1'000'000'000ll))
         {
             const RasterPass &r = rp->second;
@@ -1629,7 +1665,7 @@ void ps2xLibrwNoteIm3DPrimitive(const uint8_t *rdram, uint32_t type, uint32_t in
             if (rd32(rdram, cam + 0x60u) != raster)
                 continue;
             const uint32_t frame = rd32(rdram, cam + 4u);
-            if (frame == 0u || (frame & kRamMask) + 0x90u > kRamSize)
+            if (frame == 0u || (ps2xRamOff9711(frame)) + 0x90u > g_ps2xRamBytes9711)
                 break;
             d.fromCamera = true;
             d.camera = cam;
@@ -1668,7 +1704,7 @@ void ps2xLibrwNoteIm3DPrimitive(const uint8_t *rdram, uint32_t type, uint32_t in
     if (type == 7u)
     {
         const uint32_t cam = rd32(rdram, kMainCameraPtr), frame = cam ? rd32(rdram, cam + 4u) : 0u;
-        if (frame == 0u || (frame & kRamMask) + 0x90u > kRamSize)
+        if (frame == 0u || (ps2xRamOff9711(frame)) + 0x90u > g_ps2xRamBytes9711)
             return;
         for (int k = 0; k < 3; ++k)
         {
@@ -1944,18 +1980,12 @@ void ps2xLibrwNoteIm3DPrimitive(const uint8_t *rdram, uint32_t type, uint32_t in
         g_im3dCur.push_back(std::move(d));
 }
 
-bool ps2xLibrwPreviewIm3D(std::vector<Ps2xLibrwPreviewIm3D> &out)
-{
-    std::lock_guard<std::mutex> lock(g_drawMutex);
-    out = g_pick == 2 ? g_im3dPrev2 : g_pickPrev ? g_im3dPrev : g_im3dLast; // (sho patch 0295; port 2149)
-    return true;
-}
 
 // a texture dictionary the game read: its textures' rasters by name (RwTexDictionary +8: the texture list, linked at
 // RwTexture +8; RwTexture: raster +0, name +0x10)
 void ps2xLibrwNoteGuestTxd(const uint8_t *rdram, uint32_t txd)
 {
-    if (txd == 0u || (txd & kRamMask) + 0x20u > kRamSize)
+    if (txd == 0u || (ps2xRamOff9711(txd)) + 0x20u > g_ps2xRamBytes9711)
         return;
     std::lock_guard<std::mutex> lock(g_rasterMutex);
     const uint32_t head = txd + 8u;
@@ -1963,13 +1993,13 @@ void ps2xLibrwNoteGuestTxd(const uint8_t *rdram, uint32_t txd)
     for (uint32_t link = rd32(rdram, head); link != 0u && link != head && n < 4096; link = rd32(rdram, link), ++n)
     {
         const uint32_t tex = link - 8u;
-        if ((tex & kRamMask) + 0x30u > kRamSize)
+        if ((ps2xRamOff9711(tex)) + 0x30u > g_ps2xRamBytes9711)
             break;
         const uint32_t raster = rd32(rdram, tex);
         std::string name;
         for (uint32_t i = 0; i < 32u; ++i)
         {
-            const char c = static_cast<char>(rdram[(tex + 0x10u + i) & kRamMask]);
+            const char c = static_cast<char>(rdram[ps2xRamOff9711(tex + 0x10u + i)]);
             if (!c)
                 break;
             name.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
@@ -2260,7 +2290,56 @@ bool blendPlace7662(const float *o, const float *n, float a, float *out)
     return true;
 }
 // under g_drawMutex: how far the window is into the picked frame, and the frame before it
+// port 10223 (12-19 on 10221, native Vulkan: the chest glow "seems to jiggle a bit when running specifically").
+// 10222 took out 10217's one in-between state per picture with the other glow tries, so the torch's 3D pieces (10221)
+// again got their in-between amount from their own clock reading, apart from Travis's body and the torch light: a
+// little apart each picture, more the faster he moves. This brings that part back on its own: the window takes ONE
+// in-between state at the start of each picture (the frames and the amount), and every interpState7662 call in that
+// picture gets that same state unless a new game frame was handed over since (then it is taken again). Camera, torch
+// light, Travis's body and the torch's 3D pieces are then from the same moment. Plain C style.
+// PS2X_10223_OFF=1: each part reads its own, as before
+static Interp7662 interpState7662Now();
+struct Pic10223
+{
+    int valid;
+    uint64_t swaps;
+    int pick;
+    Interp7662 ip;
+};
+static Pic10223 g_pic10223 = {0, 0u, 0, Interp7662{}};
+static unsigned long long g_picTaken10223 = 0, g_picUsed10223 = 0, g_picRetaken10223 = 0;
+static int on10223()
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *e = std::getenv("PS2X_10223_OFF");
+        on = (e && e[0] == '1') ? 0 : 1;
+        std::fprintf(stderr, "[librw] port 10223: one in-between state per picture for the camera, torch, models and glow%s\n",
+                     on ? " (PS2X_10223_OFF=1: off)" : " - OFF (PS2X_10223_OFF)");
+    }
+    return on;
+}
+// under g_drawMutex: the picture's state (taken at its start), or a fresh one
 Interp7662 interpState7662()
+{
+    if (on10223() && g_pic10223.valid && g_pic10223.swaps == g_drawSwaps.load(std::memory_order_relaxed) &&
+        g_pic10223.pick == g_pick)
+    {
+        ++g_picUsed10223;
+        return g_pic10223.ip;
+    }
+    const Interp7662 ip = interpState7662Now();
+    if (on10223() && g_pic10223.valid)
+    {
+        ++g_picRetaken10223; // (a new game frame came in the middle of the picture)
+        g_pic10223.swaps = g_drawSwaps.load(std::memory_order_relaxed);
+        g_pic10223.pick = g_pick;
+        g_pic10223.ip = ip;
+    }
+    return ip;
+}
+static Interp7662 interpState7662Now()
 {
     Interp7662 ip;
     if (!on7662())
@@ -2313,40 +2392,87 @@ void blendFrame7662(const DrawFrame &o, DrawFrame &f, float a)
     };
     for (size_t i = 0; i < o.recs.size(); ++i)
         at.emplace(keyOf(o.recs[i]), i);
-    float tmp[16];
-    for (DrawRec &r : f.recs)
+    // port 9973 (the job system): each model's in-between place, bones, face weights and shadow camera depend only
+    // on its own record and its record in the frame before, so the records are shared over 9970's worker threads in
+    // runs of 32 (the window thread works too); the counts are added up after. Same numbers as one after another.
+    // PS2X_9973_OFF=1: on the window thread, as before
+    auto blendOne = [&](DrawRec &r, unsigned long long &blended, unsigned long long &snapped)
     {
-        auto it = at.find(keyOf(r));
-        if (it == at.end())
-            continue;
-        const DrawRec &q = o.recs[it->second];
-        if (q.geo != r.geo || q.hasHier != r.hasHier || q.numBones != r.numBones)
-            continue;
-        if (!blendPlace7662(q.ltm, r.ltm, a, tmp))
+        float tmp[16];
+        do
         {
-            ++g_snapped7662;
-            continue;
-        }
-        std::memcpy(r.ltm, tmp, sizeof tmp);
-        ++g_blended7662;
-        if (r.hasHier && r.numBones > 0u && size_t(q.boneAt) + size_t(q.numBones) * 16u <= o.bones.size() &&
-            size_t(r.boneAt) + size_t(r.numBones) * 16u <= f.bones.size())
-            for (uint32_t b = 0; b < r.numBones; ++b)
+            auto it = at.find(keyOf(r));
+            if (it == at.end())
+                break;
+            const DrawRec &q = o.recs[it->second];
+            if (q.geo != r.geo || q.hasHier != r.hasHier || q.numBones != r.numBones)
+                break;
+            if (!blendPlace7662(q.ltm, r.ltm, a, tmp))
             {
-                const float *ob = o.bones.data() + q.boneAt + b * 16u;
-                float *nb = f.bones.data() + r.boneAt + b * 16u;
-                if (!finiteMat7662(ob) || !finiteMat7662(nb) || dist3_7662(ob + 12, nb + 12) > 3.0f)
-                    continue;
-                blendMat7662(ob, nb, a, tmp, false);
-                std::memcpy(nb, tmp, sizeof tmp);
+                ++snapped;
+                break;
             }
-        if (q.numMorph == r.numMorph)
-            for (uint32_t m = 0; m < r.numMorph && m < 32u; ++m)
-                r.morph[m] = q.morph[m] + (r.morph[m] - q.morph[m]) * a;
-        if (r.offscreen && q.camValid6300 && r.camValid6300 && q.camParallel6300 == r.camParallel6300 &&
-            blendPlace7662(q.camLtm6300, r.camLtm6300, a, tmp))
-            std::memcpy(r.camLtm6300, tmp, sizeof tmp);
+            std::memcpy(r.ltm, tmp, sizeof tmp);
+            ++blended;
+            if (r.hasHier && r.numBones > 0u && size_t(q.boneAt) + size_t(q.numBones) * 16u <= o.bones.size() &&
+                size_t(r.boneAt) + size_t(r.numBones) * 16u <= f.bones.size())
+                for (uint32_t b = 0; b < r.numBones; ++b)
+                {
+                    const float *ob = o.bones.data() + q.boneAt + b * 16u;
+                    float *nb = f.bones.data() + r.boneAt + b * 16u;
+                    if (!finiteMat7662(ob) || !finiteMat7662(nb) || dist3_7662(ob + 12, nb + 12) > 3.0f)
+                        continue;
+                    blendMat7662(ob, nb, a, tmp, false);
+                    std::memcpy(nb, tmp, sizeof tmp);
+                }
+            if (q.numMorph == r.numMorph && size_t(q.morphAt) + q.numMorph <= o.morph.size() &&
+                size_t(r.morphAt) + r.numMorph <= f.morph.size()) // (port 9620: in the frames' lists)
+                for (uint32_t m = 0; m < r.numMorph && m < 32u; ++m)
+                    f.morph[r.morphAt + m] = o.morph[q.morphAt + m] + (f.morph[r.morphAt + m] - o.morph[q.morphAt + m]) * a;
+            if (r.offscreen && q.camValid6300 && r.camValid6300 && q.camParallel6300 == r.camParallel6300 &&
+                blendPlace7662(q.camLtm6300, r.camLtm6300, a, tmp))
+                std::memcpy(r.camLtm6300, tmp, sizeof tmp);
+        } while (false);
+    };
+    static const bool on9973 = []
+    {
+        const char *e = std::getenv("PS2X_9973_OFF");
+        const bool v = !(e && e[0] == '1');
+        std::fprintf(stderr, "[librw] port 9973: in-between pictures' models blended on the worker threads (PS2X_9973_OFF=1: on the window thread)%s\n",
+                     v ? "" : " - OFF");
+        return v;
+    }();
+    constexpr size_t kRun9973 = 32u;
+    if (on9973 && f.recs.size() >= 2u * kRun9973 && ps2xJobsThreads9970() > 1)
+    {
+        const size_t runs = (f.recs.size() + kRun9973 - 1u) / kRun9973;
+        std::vector<unsigned long long> counts(runs * 2u, 0ull);
+        struct Ctx9973
+        {
+            decltype(blendOne) *one;
+            DrawRec *recs;
+            size_t n;
+            unsigned long long *counts;
+        } ctx{&blendOne, f.recs.data(), f.recs.size(), counts.data()};
+        ps2xJobsRun9970(
+            [](void *arg, int index)
+            {
+                Ctx9973 &c = *static_cast<Ctx9973 *>(arg);
+                const size_t b = static_cast<size_t>(index) * kRun9973, e = std::min(c.n, b + kRun9973);
+                for (size_t i = b; i < e; ++i)
+                    (*c.one)(c.recs[i], c.counts[index * 2], c.counts[index * 2 + 1]);
+            },
+            &ctx, static_cast<int>(runs));
+        for (size_t i = 0; i < runs; ++i)
+        {
+            g_blended7662 += counts[i * 2];
+            g_snapped7662 += counts[i * 2 + 1];
+        }
     }
+    else
+        for (DrawRec &r : f.recs)
+            blendOne(r, g_blended7662, g_snapped7662);
+    float tmp[16];
     if (o.camValid && f.camValid && finiteMat7662(o.camLtm) && finiteMat7662(f.camLtm))
     {
         blendMat7662(o.camLtm, f.camLtm, a, tmp, true);
@@ -2370,6 +2496,32 @@ void log7662()
     g_pictures7662 = g_blended7662 = g_snapped7662 = g_noOlder7662 = g_cut7662 = 0;
 }
 } // namespace
+// port 10223: called once at the start of each window picture, before the camera, torch and models are read
+void ps2xLibrwPictureBegin10223()
+{
+    if (!on10223())
+        return;
+    std::lock_guard<std::mutex> lock(g_drawMutex);
+    g_pic10223.valid = 0;
+    const Interp7662 ip = interpState7662Now();
+    g_pic10223.swaps = g_drawSwaps.load(std::memory_order_relaxed);
+    g_pic10223.pick = g_pick;
+    g_pic10223.ip = ip;
+    g_pic10223.valid = 1;
+    ++g_picTaken10223;
+    static int64_t s_log = 0;
+    const int64_t now = nowNs();
+    if (s_log == 0)
+        s_log = now;
+    if (now - s_log > 30'000'000'000ll)
+    {
+        s_log = now;
+        std::fprintf(stderr, "[librw] port 10223: last 30 s: %llu pictures took one in-between state, read again %llu times in them, "
+                             "taken again mid-picture (new game frame) %llu\n",
+                     g_picTaken10223, g_picUsed10223, g_picRetaken10223);
+        g_picTaken10223 = g_picUsed10223 = g_picRetaken10223 = 0;
+    }
+}
 // port 8109: the game frame the window's in-between pictures are on (changes once per game frame), 0 without 7662
 uint64_t ps2xLibrwPictureTag8109()
 {
@@ -2456,8 +2608,42 @@ void ps2xLibrwPreviewTextureBlends(std::vector<Ps2xLibrwPreviewTextureBlendEntry
         out.push_back({kv.first, kv.second.alpha, kv.second.fix, (now - kv.second.ns) / 1'000'000ll});
     std::sort(out.begin(), out.end(), [](const Ps2xLibrwPreviewTextureBlendEntry &a, const Ps2xLibrwPreviewTextureBlendEntry &b) { return a.name < b.name; });
 }
+static bool blendSnap9601On() // port 9601 (PS2X_9601_OFF=1: the lock each time, as before)
+{
+    static const bool on = [] { const char *e = std::getenv("PS2X_9601_OFF"); return !(e && *e == '1'); }();
+    return on;
+}
 bool ps2xLibrwPreviewTextureBlend(const std::string &name, uint32_t &alpha, uint32_t &fix)
 {
+    // port 9601: the window thread (the only caller: each level mesh, 2108) reads its own copy of the table, taken again
+    // when a name or blend changes and every 256 asks (so "in the last 2 seconds" still holds), not the lock each time
+    if (blendSnap9601On())
+    {
+        struct Snap9601
+        {
+            std::unordered_map<std::string, TexBlend> table;
+            uint64_t gen = 0u;
+            int64_t ns = 0;
+            unsigned asks = 0u;
+        };
+        thread_local Snap9601 snap;
+        const uint64_t gen = g_texBlendGen9601.load(std::memory_order_relaxed);
+        if (snap.gen != gen || (++snap.asks & 255u) == 0u)
+        {
+            std::lock_guard<std::mutex> lock(g_texBlendMutex);
+            snap.table = g_texBlend;
+            snap.gen = gen;
+            snap.ns = nowNs();
+        }
+        if (snap.table.empty())
+            return false;
+        auto it = snap.table.find(name);
+        if (it == snap.table.end() || snap.ns - it->second.ns > 2'000'000'000ll)
+            return false;
+        alpha = it->second.alpha;
+        fix = it->second.fix;
+        return true;
+    }
     std::lock_guard<std::mutex> lock(g_texBlendMutex);
     auto it = g_texBlend.find(name);
     if (it == g_texBlend.end() || nowNs() - it->second.ns > 2'000'000'000ll)
@@ -2516,6 +2702,111 @@ void ps2xLibrwPreviewDrawnWorlds(std::vector<uint32_t> &out, bool &everSeen)
     std::sort(out.begin(), out.end());
 }
 
+// port 10221 (12-18 after 10219/10220: "There is like a dot that is attached to the light itself as well"; the
+// flare's 2D hidden and the diamond off, that dot stays and still runs ahead). Im3D draws (the game's own 3D sprites
+// and quads) are handed out as the picked game frame made them, in the world, with no in-between blending, while the
+// torch, Travis and the camera are blended (7662): anything the game draws at the torch is a game frame ahead. Now an
+// Im3D draw whose middle is within 0.6 units of the picked frame's torch is moved by the torch's own in-between step
+// (the drawn torch minus the picked frame's torch). Log: the first 16 such draws (caller, texture, size) and a count
+// every 600 pictures. TEST PS2X_10221_HIDE=1 (glow_dot_hide.bat): those draws left out. PS2X_10221_OFF=1: as before
+namespace
+{
+int on10221()
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *e = std::getenv("PS2X_10221_OFF");
+        on = (e && e[0] == '1') ? 0 : 1;
+        const char *h = std::getenv("PS2X_10221_HIDE");
+        if (h && h[0] == '1')
+            on = 2;
+        std::fprintf(stderr, "[librw] port 10221: Im3D draws at the torch moved with the drawn torch%s\n",
+                     on == 2 ? " - TEST: left out (PS2X_10221_HIDE=1)" : on ? " (PS2X_10221_OFF=1: off)" : " - OFF (PS2X_10221_OFF)");
+    }
+    return on;
+}
+unsigned long long g_pics10221 = 0, g_near10221 = 0, g_moved10221 = 0, g_hidden10221 = 0;
+int g_lines10221 = 0;
+} // namespace
+
+bool ps2xLibrwPreviewIm3D(std::vector<Ps2xLibrwPreviewIm3D> &out)
+{
+    std::lock_guard<std::mutex> lock(g_drawMutex);
+    out = g_pick == 2 ? g_im3dPrev2 : g_pickPrev ? g_im3dPrev : g_im3dLast; // (sho patch 0295; port 2149)
+    const int m10221 = on10221();
+    const DrawFrame &f = pickedFrame();
+    if (m10221 && f.torchValid[0] && !out.empty())
+    {
+        const float *T = f.torchLtm[0] + 12;
+        float step[3] = {0.0f, 0.0f, 0.0f};
+        const Interp7662 ip = interpState7662();
+        if (ip.active && ip.older && ip.older->torchValid[0])
+        {
+            float t[16];
+            if (blendPlace7662(ip.older->torchLtm[0], f.torchLtm[0], ip.a, t))
+                step[0] = t[12] - T[0], step[1] = t[13] - T[1], step[2] = t[14] - T[2];
+        }
+        ++g_pics10221;
+        std::vector<Ps2xLibrwPreviewIm3D> kept;
+        if (m10221 == 2)
+            kept.reserve(out.size());
+        for (Ps2xLibrwPreviewIm3D &d : out)
+        {
+            const size_t nv = d.pos.size() / 3u;
+            bool near = false;
+            if (nv != 0u)
+            {
+                float c[3] = {0.0f, 0.0f, 0.0f}, r2 = 0.0f;
+                for (size_t i = 0; i < nv; ++i)
+                    for (int k = 0; k < 3; ++k)
+                        c[k] += d.pos[i * 3u + k];
+                for (int k = 0; k < 3; ++k)
+                    c[k] /= float(nv);
+                for (size_t i = 0; i < nv; ++i)
+                {
+                    const float dx = d.pos[i * 3u] - c[0], dy = d.pos[i * 3u + 1] - c[1], dz = d.pos[i * 3u + 2] - c[2];
+                    r2 = std::max(r2, dx * dx + dy * dy + dz * dz);
+                }
+                const float dx = c[0] - T[0], dy = c[1] - T[1], dz = c[2] - T[2];
+                near = dx * dx + dy * dy + dz * dz < 0.6f * 0.6f && r2 < 2.0f * 2.0f; // (not a whole-room sheet)
+                if (near)
+                {
+                    ++g_near10221;
+                    if (g_lines10221 < 16)
+                    {
+                        ++g_lines10221;
+                        std::fprintf(stderr, "[librw] port 10221: Im3D at the torch: caller 0x%x texture '%s' %zu corners, %.2f units from the torch, "
+                                             "size %.2f, blend %d/%d, z write %d test %d, in-between step %.3f %.3f %.3f\n",
+                                     d.caller, d.texture.c_str(), nv, std::sqrt(dx * dx + dy * dy + dz * dz), std::sqrt(r2), d.srcBlend,
+                                     d.dstBlend, d.zWrite ? 1 : 0, d.zTest ? 1 : 0, step[0], step[1], step[2]);
+                    }
+                }
+            }
+            if (near && m10221 == 2)
+            {
+                ++g_hidden10221;
+                continue;
+            }
+            if (near && (step[0] != 0.0f || step[1] != 0.0f || step[2] != 0.0f))
+            {
+                for (size_t i = 0; i < nv; ++i)
+                    for (int k = 0; k < 3; ++k)
+                        d.pos[i * 3u + k] += step[k];
+                ++g_moved10221;
+            }
+            if (m10221 == 2)
+                kept.push_back(std::move(d));
+        }
+        if (m10221 == 2)
+            out.swap(kept);
+        if (g_pics10221 % 600u == 0u)
+            std::fprintf(stderr, "[librw] port 10221: %llu pictures, Im3D draws at the torch %llu, moved %llu, left out %llu\n",
+                         g_pics10221, g_near10221, g_moved10221, g_hidden10221);
+    }
+    return true;
+}
+
 std::string ps2xLibrwPreviewDarkZone() // sho patch 0218
 {
     std::lock_guard<std::mutex> lock(g_seenMutex);
@@ -2526,6 +2817,11 @@ uint32_t ps2xLibrwPreviewDarkWorld() // sho patch 0216
 {
     std::lock_guard<std::mutex> lock(g_seenMutex);
     return g_darkWorld != 0u && nowNs() - g_darkWorldNs <= 1'000'000'000ll ? g_darkWorld : 0u;
+}
+uint32_t ps2xLibrwPreviewDarkNormal9202() // port 9202: the normal level of the dark copy above (0: none)
+{
+    std::lock_guard<std::mutex> lock(g_seenMutex);
+    return g_darkWorld != 0u && nowNs() - g_darkWorldNs <= 1'000'000'000ll ? g_darkNormal9202 : 0u;
 }
 
 // port 2500: PS2 BUG FIXES: a level's normals that disagree with the level's own shape are smoothed to it. The game's
@@ -3121,6 +3417,8 @@ bool start(void *window = nullptr)
 #if defined(PS2X_GLGPU)
     if (ps2x::glgpu::running()) // port 6625: RENDERER VULKAN: librw's OpenGL answered on SDL_GPU (no OpenGL context)
         gl3::ps2xGetProc = ps2x::glgpu::getProc;
+    else if (ps2x::gfxvk::on()) // port 8503: native VULKAN: librw's OpenGL answered by the shared renderer base on Vulkan
+        gl3::ps2xGetProc = pxrGlProc;
 #endif
     EngineOpenParams params{};
     params.window = &s_window;
@@ -3239,6 +3537,7 @@ ps2::MatPipeline *PS2MeshPipe(Atomic *a, Mesh *m)
 
 // true when every mesh will un-instance; otherwise tries the stock skin / default pipelines and a copy with the
 // batch size found in the data, and gives up if none fits
+thread_local std::vector<std::pair<Material *, Pipeline *>> t_matRestore9614; // port 9614: materials' pipelines to put back
 bool PS2FixPipelines(Atomic *a)
 {
     Geometry *g = a->geometry;
@@ -3350,6 +3649,178 @@ bool PS2FixPipelines(Atomic *a)
                 return true;
         }
     }
+    // port 9614 (12-17 1:28 AM CT: with PSP GEOMETRY on "the staffroom goes black and part of the butcher shop
+    // still goes black"). geo_port puts the PSP's extra props into the PS2 room's own world sector, so one sector holds
+    // meshes made with different batch sizes / layouts (the PS2's and geo_port's). Every try above gives the whole
+    // sector ONE layout, so none fitted every mesh and the sector was left out: ho_1_stafflounge's level 0 of 1
+    // sectors ("1 with a vertex layout librw doesn't read", 0 triangles: the room black), to_butchershopback 1 of 4.
+    // Now, when that happens, each mesh gets its own layout: its material's pipeline (librw's PS2 un-instance reads
+    // the material's when the atomic's has none), from the same bases with the batch size and position format found
+    // in THAT mesh's data. The materials' pipelines are put back after the un-instance (t_matRestore9614).
+    // PS2X_9614_OFF=1: the sector left out, as before
+    static const bool kOn9614 = []
+    {
+        const char *e = std::getenv("PS2X_9614_OFF");
+        const bool on = !(e && *e == '1');
+        std::fprintf(stderr, "[librw] port 9614: a level sector whose meshes have different layouts (PSP GEOMETRY) read mesh by mesh (PS2X_9614_OFF=1: left out)%s\n", on ? "" : " - OFF");
+        return on;
+    }();
+    if (kOn9614 && !Skin::get(g))
+    {
+        static ps2::ObjPipeline *s_byMat9614 = nullptr; // an object pipeline with no group pipeline: each mesh its material's
+        static std::map<uint32, ps2::MatPipeline *> s_mats9614[4];
+        if (!s_byMat9614)
+        {
+            s_byMat9614 = ps2::ObjPipeline::create();
+            s_byMat9614->groupPipeline = nil;
+            s_byMat9614->pluginID = orig ? orig->pluginID : 0;
+            s_byMat9614->pluginData = orig ? orig->pluginData : 0;
+        }
+        ps2::MatPipeline *bases9614[] = {ps2::defaultMatPipe, ((ps2::ObjPipeline *)skinGlobals.pipelines[PLATFORM_PS2])->groupPipeline,
+                                         (ps2::MatPipeline *)ps2::getPDSPipe(0x11001), (ps2::MatPipeline *)ps2::getPDSPipe(0x1100b)};
+        a->pipeline = s_byMat9614;
+        bool all = true;
+        // port 9616 (12-17 2:01 AM CT after 9615: "The staff room is fixed the butcher room is not"; the log still
+        // had to_butchershopback's "1 with a vertex layout librw doesn't read"): geo_port's PSP props can use the same
+        // material (the same texture) as one of the PS2 room's own meshes, and librw's un-instance reads a mesh's layout
+        // from its MATERIAL, so the two meshes could not have different ones and the whole sector was left out again.
+        // Now a mesh whose material an earlier mesh already set to a layout that doesn't fit it gets its own copy of
+        // the material (same texture, colour, plugins; added to the geometry's material list). A mesh that fits nothing
+        // is described once in the log. PS2X_9616_OFF=1: as 9614
+        static const bool kOn9616 = []
+        {
+            const char *e = std::getenv("PS2X_9616_OFF");
+            const bool on = !(e && *e == '1');
+            std::fprintf(stderr, "[librw] port 9616: a level mesh sharing its material with a mesh of another layout gets its own copy (PS2X_9616_OFF=1: as 9614)%s\n", on ? "" : " - OFF");
+            return on;
+        }();
+        std::vector<Material *> set9616; // materials an earlier mesh of this sector already set
+        for (uint32 i = 0; i < h->numMeshes && all; i++)
+        {
+            Mesh *m = &g->meshHeader->getMeshes()[i];
+            ps2::InstanceData *inst = &h->instanceMeshes[i];
+            if (kOn9616 && std::find(set9616.begin(), set9616.end(), m->material) != set9616.end())
+            {
+                if (PS2MeshFits((ps2::MatPipeline *)m->material->pipeline, g, m, inst))
+                    continue; // (the layout the earlier mesh chose fits this one too)
+                // port 9618 (the boot crash 12-17 ~2:43 AM CT, access violation in strlen < rw::copyUserData <
+                // rw::Material::clone, here): librw's copyUserData writes the copy into the SOURCE's arrays (dsta =
+                // srcext->arrays) and then reads garbage. The material's user data (none of it used by the game's
+                // drawing) is hidden from the clone: numArrays 0 while it copies, put back after. PS2X_9616_OFF=1 too
+                UserDataExtension *ud9618 = UserDataExtension::get(m->material);
+                const int32 udN9618 = ud9618 ? ud9618->numArrays : 0;
+                if (ud9618)
+                    ud9618->numArrays = 0;
+                Material *own = m->material->clone();
+                if (ud9618)
+                    ud9618->numArrays = udN9618;
+                if (own)
+                {
+                    own->pipeline = matPipes[i];
+                    g->matList.appendMaterial(own); // (the list keeps it)
+                    own->destroy();
+                    m->material = own;
+                    t_matRestore9614.push_back({own, matPipes[i]});
+                    static int s_said9616 = 0;
+                    if (s_said9616++ < 20)
+                        std::fprintf(stderr, "[librw] port 9616: level mesh %u of %u shares its material with a mesh of another layout: given its own copy\n",
+                                     (unsigned)i, (unsigned)h->numMeshes);
+                }
+            }
+            // this mesh's own batch size and position format (as 0097 / 4428, one mesh)
+            uint32 seen = 0, pos = 0x68;
+            uint32 *w = (uint32 *)inst->data;
+            const uint32 n = inst->dataSize / 4;
+            for (uint32 k = 3; k < n && k < 256; k += 4)
+            {
+                const uint32 op = (w[k] >> 24) & 0x6F;
+                if ((w[k] & 0x60000000) == 0x60000000 && (w[k] & 0x3FF) == 0 && (op == 0x68 || op == 0x6C))
+                {
+                    seen = (w[k] >> 16) & 0xFF;
+                    pos = op;
+                    break;
+                }
+            }
+            bool fits = false;
+            for (int bi = 0; bi < 4 && !fits; bi++)
+            {
+                ps2::MatPipeline *b = bases9614[bi];
+                if (!b)
+                    continue;
+                m->material->pipeline = b; // the base as it is
+                if (PS2MeshFits(b, g, m, inst))
+                {
+                    fits = true;
+                    break;
+                }
+                if (seen < 3)
+                    continue;
+                ps2::MatPipeline *&mp = s_mats9614[bi][seen | (pos << 16)];
+                if (!mp)
+                {
+                    mp = ps2::MatPipeline::create();
+                    for (int k = 0; k < 10; k++)
+                        mp->attribs[k] = b->attribs[k];
+                    const bool xyzw = pos == 0x6C && mp->attribs[0] == &ps2::attribXYZ;
+                    if (xyzw)
+                        mp->attribs[0] = &ps2::attribXYZW;
+                    mp->pluginID = b->pluginID;
+                    mp->pluginData = b->pluginData;
+                    mp->inputStride = b->inputStride;
+                    mp->triStripCount = seen;
+                    mp->triListCount = seen / 3 * 3;
+                    mp->vifOffset = mp->inputStride * seen;
+                    mp->instanceCB = b->instanceCB;
+                    mp->uninstanceCB = b->uninstanceCB;
+                    mp->preUninstCB = b->preUninstCB;
+                    mp->postUninstCB = b->postUninstCB;
+                    if (xyzw)
+                    {
+                        mp->uninstanceCB = ps2::genericUninstanceCB;
+                        if (!mp->preUninstCB)
+                            mp->preUninstCB = ps2::genericPreCB;
+                    }
+                }
+                m->material->pipeline = mp;
+                fits = PS2MeshFits(mp, g, m, inst);
+            }
+            if (kOn9616)
+                set9616.push_back(m->material);
+            if (!fits) // port 9616: say what didn't fit
+            {
+                static int s_bad9616 = 0;
+                if (s_bad9616++ < 10)
+                {
+                    uint32 seen = 0, pos = 0, k = 3;
+                    const uint32 *w = (const uint32 *)inst->data;
+                    const uint32 n = inst->dataSize / 4;
+                    for (; k < n && k < 256; k += 4)
+                        if ((w[k] & 0x60000000) == 0x60000000 && (((w[k] >> 24) & 0x6F) == 0x68 || ((w[k] >> 24) & 0x6F) == 0x6C))
+                        {
+                            seen = (w[k] >> 16) & 0xFF;
+                            pos = (w[k] >> 24) & 0x6F;
+                            break;
+                        }
+                    std::fprintf(stderr, "[librw] port 9616: level mesh %u of %u fits no layout: %u indices (%s), %u bytes, batch %u, position unpack 0x%02X, texture %s\n",
+                                 (unsigned)i, (unsigned)h->numMeshes, (unsigned)m->numIndices,
+                                 g->meshHeader->flags == MeshHeader::TRISTRIP ? "strip" : "list", (unsigned)inst->dataSize, (unsigned)seen,
+                                 (unsigned)pos, m->material && m->material->texture ? m->material->texture->name : "-");
+                }
+            }
+            all = fits;
+        }
+        if (all && !allFit()) // (a material two meshes share must fit both)
+            all = false;
+        if (all)
+        {
+            for (uint32 i = 0; i < h->numMeshes; i++)
+                t_matRestore9614.push_back({g->meshHeader->getMeshes()[i].material, matPipes[i]});
+            static int s_said9614 = 0;
+            if (s_said9614++ < 20)
+                std::fprintf(stderr, "[librw] port 9614: a level piece with %u meshes of different layouts read mesh by mesh\n", (unsigned)h->numMeshes);
+            return true;
+        }
+    }
     a->pipeline = orig;
     for (uint32 i = 0; i < h->numMeshes; i++)
         g->meshHeader->getMeshes()[i].material->pipeline = matPipes[i];
@@ -3379,6 +3850,9 @@ void convertAtomic(Atomic *a, Totals &t)
         return;
     }
     a->uninstance();
+    for (auto &r : t_matRestore9614) // port 9614: the materials' own pipelines back after the un-instance
+        r.first->pipeline = r.second;
+    t_matRestore9614.clear();
     a->pipeline = skinned ? skinGlobals.pipelines[platform] : nil;
     t.verts += g->numVertices;
     t.tris += g->numTriangles;
@@ -3736,7 +4210,12 @@ bool on7615()
     }();
     return v;
 }
-constexpr uint32_t kFormat7606 = 1u;            // bump when the saved form or the conversion changes
+// port 9616: 2 -> 3 (9616 changes how mixed level sectors convert: everything is converted once more)
+constexpr uint32_t kFormat7606 = 3u;            // bump when the saved form or the conversion changes
+// port 9615 (12-17 1:49 AM CT after 9614: "the psp geometry still has the black spots ... the butcher shop"): 1 -> 2.
+// 9614 changed convertAtomic, but the level was read back from model_cache as converted before it (the folder is named
+// by this number, 7617, not by the build), so 9614 never ran. A new number: everything is converted once more at the
+// next start (the boot's pre-convert, ~10 s once) into a new folder, and the old one is let go
 constexpr uint64_t kMagic7606 = 0x3630373643484F53ull; // "SHOC7606"
 
 struct Key7606
@@ -5079,14 +5558,14 @@ void queueLoad6906(const uint8_t *rdram, Kind kind, std::vector<uint8_t> &&bytes
                 if (g)
                     snap.keys6908.push_back(g);
         }
-        else if (kind == Kind::TexDict && (guestObject & kRamMask) + 0x20u <= kRamSize)
+        else if (kind == Kind::TexDict && (ps2xRamOff9711(guestObject)) + 0x20u <= g_ps2xRamBytes9711)
         {
             const uint32_t head = guestObject + 8u;
             int n = 0;
             for (uint32_t link = rd32(rdram, head); link != 0u && link != head && n < 4096; link = rd32(rdram, link), ++n)
             {
                 const uint32_t tex = link - 8u;
-                if ((tex & kRamMask) + 0x30u > kRamSize)
+                if ((ps2xRamOff9711(tex)) + 0x30u > g_ps2xRamBytes9711)
                     break;
                 const uint32_t raster = rd32(rdram, tex);
                 if (raster)
@@ -5119,8 +5598,8 @@ void flushRead(const uint8_t *rdram, uint32_t got, bool late, bool atReturn = fa
         c.atReturn++;
         late = false;
     }
-    const uint32_t dst = c.readDest & kRamMask;
-    if (got && got < 64u * 1024u * 1024u && dst + got <= kRamSize && c.bytes.size() < 128u * 1024u * 1024u)
+    const uint32_t dst = ps2xRamOff9711(c.readDest);
+    if (got && got < 64u * 1024u * 1024u && dst + got <= g_ps2xRamBytes9711 && c.bytes.size() < 128u * 1024u * 1024u)
     {
         const size_t at = c.bytes.size();
         c.bytes.insert(c.bytes.end(), rdram + dst, rdram + dst + got);
@@ -5148,7 +5627,7 @@ void noteInflate(const uint8_t *rdram)
     const uint32_t lo = std::max(from, c.readDest), hi = std::min(out, c.readDest + (uint32_t)c.stage.size());
     for (uint32_t a = lo; a < hi; ++a)
     {
-        c.stage[a - c.readDest] = rdram[a & kRamMask];
+        c.stage[a - c.readDest] = rdram[ps2xRamOff9711(a)];
         c.covered[a - c.readDest] = 1u;
     }
 }
@@ -5312,10 +5791,10 @@ bool ps2xLibrwBeforeCall(uint8_t *rdram, uint32_t pc, uint32_t sourcePc, uint32_
         {
             const uint32_t len = rd32(rdram, block + at + 4u);
             if (len <= size - at - 12u && len < 64u * 1024u * 1024u &&
-                ((block + at) & kRamMask) + 12u + len <= kRamSize)
+                (ps2xRamOff9711(block + at)) + 12u + len <= g_ps2xRamBytes9711)
             {
                 c.bytes.resize(12u + len);
-                std::memcpy(c.bytes.data(), rdram + ((block + at) & kRamMask), 12u + len);
+                std::memcpy(c.bytes.data(), rdram + (ps2xRamOff9711(block + at)), 12u + len);
                 c.fromMemory = true;
             }
         }
@@ -5769,6 +6248,231 @@ void split8104(Ps2xLibrwPreviewWorld &w)
     w.meshes = std::move(out);
 }
 
+// port 9617 (12-17 1:3x AM CT: "the door on 206 uses the right texture for it's handle but the door for 205
+// doesn't"; it turns very white under the flashlight). In the game's own PS2 level file (ho_2_hallway2, the 2nd floor
+// hallway) the room 206 door handle was re-textured for the PS2 with the door's texture (ho_hallwaydoor01_ps2), but the
+// room 205 handle kept the old light desk texture (ho_lowdesk1), as both still have on the PSP disc: an original-game
+// slip, the same on a real PS2. With PS2 BUG FIXES on (read when the level is converted), each 205 handle triangle takes
+// the texture and texture mapping of its twin on the 206 door (the same shape, found where the room signs say the other
+// door is: the 206 sign's place minus the 205 sign's). PS2X_9617_OFF=1: as the game has it
+// port 9623 (12-17 3:12 AM CT after 9619: "the door handle looks better but ... on the side of the door handle
+// plate there is a missing texture on both doors"): the few thin side pieces of each plate kept the desk texture
+// (ho_lowdesk1) on BOTH doors in the PS2 level (4 triangles on 205 after 9619, the same on 206), with texture mapping
+// that doesn't match the door texture around them. With PS2 BUG FIXES on, those side pieces take the door texture
+// (ho_hallwaydoor01_ps2) too, each corner the mapping of the nearest corner of the plate's front (within 5 cm), so the
+// sides carry on the plate's own edge colour. PS2X_9623_OFF=1: left with the desk texture (as 9619)
+static void plateSides9623(Ps2xLibrwPreviewWorld &w, const float sign[3])
+{
+    static const bool on = [] { const char *e = std::getenv("PS2X_9623_OFF"); return !(e && *e == '1'); }();
+    if (!on)
+        return;
+    auto nearSign = [sign](const float *p)
+    {
+        const float dx = p[0] - sign[0], dz = p[2] - sign[2];
+        return dx * dx + dz * dz < 0.75f * 0.75f && p[1] < sign[1] && p[1] > sign[1] - 0.7f;
+    };
+    // the plate's front corners (door texture) near this sign, with their mapping
+    size_t door = w.meshes.size();
+    std::vector<float> dPos, dUv;
+    for (size_t mi = 0; mi < w.meshes.size(); ++mi)
+    {
+        const Ps2xLibrwPreviewMesh &m = w.meshes[mi];
+        if (m.texture != "ho_hallwaydoor01_ps2")
+            continue;
+        const size_t mt = m.pos.size() / 9u;
+        if (m.uv.size() < mt * 6u)
+            continue;
+        for (size_t t = 0; t < mt; ++t)
+        {
+            const float *v = &m.pos[t * 9u];
+            if (!nearSign(v) || !nearSign(v + 3) || !nearSign(v + 6))
+                continue;
+            if (door == w.meshes.size())
+                door = mi;
+            dPos.insert(dPos.end(), v, v + 9);
+            dUv.insert(dUv.end(), m.uv.begin() + t * 6u, m.uv.begin() + t * 6u + 6u);
+        }
+    }
+    if (door == w.meshes.size() || dPos.empty())
+        return;
+    size_t moved = 0;
+    for (size_t src = 0; src < w.meshes.size(); ++src)
+    {
+        if (w.meshes[src].texture != "ho_lowdesk1")
+            continue;
+        const Ps2xLibrwPreviewMesh &sm = w.meshes[src];
+        const size_t ntri = sm.pos.size() / 9u;
+        if (sm.uv.size() < ntri * 6u || sm.rgba.size() < ntri * 12u || sm.nrm.size() < ntri * 9u)
+            continue;
+        Ps2xLibrwPreviewMesh keep = sm;
+        keep.pos.clear(); keep.uv.clear(); keep.rgba.clear(); keep.nrm.clear();
+        size_t here = 0;
+        for (size_t t = 0; t < ntri; ++t)
+        {
+            const float *v = &sm.pos[t * 9u];
+            float uv[6];
+            bool take = nearSign(v) && nearSign(v + 3) && nearSign(v + 6);
+            for (int a = 0; a < 3 && take; ++a)
+            {
+                float best = 0.05f * 0.05f;
+                int bi = -1;
+                for (size_t k = 0; k < dPos.size() / 3u; ++k)
+                {
+                    const float x = dPos[k * 3u] - v[a * 3], y = dPos[k * 3u + 1u] - v[a * 3 + 1], z = dPos[k * 3u + 2u] - v[a * 3 + 2];
+                    const float d2 = x * x + y * y + z * z;
+                    if (d2 < best)
+                    {
+                        best = d2;
+                        bi = static_cast<int>(k);
+                    }
+                }
+                if (bi < 0)
+                    take = false;
+                else
+                {
+                    uv[a * 2] = dUv[static_cast<size_t>(bi) * 2u];
+                    uv[a * 2 + 1] = dUv[static_cast<size_t>(bi) * 2u + 1u];
+                }
+            }
+            Ps2xLibrwPreviewMesh &dst = take ? w.meshes[door] : keep;
+            dst.pos.insert(dst.pos.end(), sm.pos.begin() + t * 9u, sm.pos.begin() + t * 9u + 9u);
+            if (take)
+                dst.uv.insert(dst.uv.end(), uv, uv + 6);
+            else
+                dst.uv.insert(dst.uv.end(), sm.uv.begin() + t * 6u, sm.uv.begin() + t * 6u + 6u);
+            dst.rgba.insert(dst.rgba.end(), sm.rgba.begin() + t * 12u, sm.rgba.begin() + t * 12u + 12u);
+            dst.nrm.insert(dst.nrm.end(), sm.nrm.begin() + t * 9u, sm.nrm.begin() + t * 9u + 9u);
+            if (take)
+                ++here;
+        }
+        if (here)
+        {
+            w.meshes[src] = std::move(keep);
+            moved += here;
+        }
+    }
+    if (moved)
+        std::fprintf(stderr, "[librw] port 9623: %zu side pieces of a door handle plate given the door texture (PS2 BUG FIXES; PS2X_9623_OFF=1: as 9619)\n", moved);
+}
+
+void fix205Handle9617(Ps2xLibrwPreviewWorld &w)
+{
+    static const bool on = [] { const char *e = std::getenv("PS2X_9617_OFF"); return !(e && *e == '1'); }();
+    if (!on)
+        return;
+    auto centre = [&w](const char *tex, float c[3]) -> bool
+    {
+        for (const Ps2xLibrwPreviewMesh &m : w.meshes)
+            if (m.texture == tex && m.pos.size() >= 9u)
+            {
+                const size_t n = m.pos.size() / 3u;
+                c[0] = c[1] = c[2] = 0.0f;
+                for (size_t i = 0; i < n; ++i)
+                    for (int k = 0; k < 3; ++k)
+                        c[k] += m.pos[i * 3u + k];
+                for (int k = 0; k < 3; ++k)
+                    c[k] /= static_cast<float>(n);
+                return true;
+            }
+        return false;
+    };
+    float s205[3], s206[3];
+    if (!centre("ho_2_sign_205", s205) || !centre("ho_2_sign_206", s206))
+        return;
+    if (!ps2xPs2FixesOn())
+        return;
+    const float d[3] = {s206[0] - s205[0], s206[1] - s205[1], s206[2] - s205[2]};
+    for (size_t src = 0; src < w.meshes.size(); ++src)
+    {
+        if (w.meshes[src].texture != "ho_lowdesk1")
+            continue;
+    // port 9619 (12-17 2:57 AM CT after 9617: "The door handle is also not fixed"; no 9617 line in the log): the
+    // two signs are 5.327 m apart but the two handles 5.337 m, so 9617's 1 cm match found no twin. Now 5 mm across
+    // the move and 2.5 cm along it (checked against the disc's ho_2_hallway2: 20 of the 24 handle triangles get the
+    // door texture, 4 keep the desk one, as on the 206 door)
+    float dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (dl < 1e-3f)
+        return;
+    float tolv[3];
+    for (int k = 0; k < 3; ++k)
+        tolv[k] = 0.005f + 0.02f * std::fabs(d[k]) / dl;
+    auto same = [&tolv](const float *a, const float *b) { return std::fabs(a[0] - b[0]) < tolv[0] && std::fabs(a[1] - b[1]) < tolv[1] && std::fabs(a[2] - b[2]) < tolv[2]; };
+    auto nearSign = [&s205](const float *p)
+    {
+        const float dx = p[0] - s205[0], dz = p[2] - s205[2];
+        return dx * dx + dz * dz < 0.75f * 0.75f && p[1] < s205[1] && p[1] > s205[1] - 0.7f;
+    };
+    // (moved triangles are added to their twin's mesh; the source mesh keeps the rest)
+    Ps2xLibrwPreviewMesh keep = w.meshes[src];
+    keep.pos.clear(); keep.uv.clear(); keep.rgba.clear(); keep.nrm.clear();
+    std::vector<std::pair<size_t, std::array<float, 6>>> moves; // (target mesh, uvs) per moved triangle, in source order
+    std::vector<size_t> movedTris;
+    const Ps2xLibrwPreviewMesh &sm = w.meshes[src];
+    const size_t ntri = sm.pos.size() / 9u;
+    for (size_t t = 0; t < ntri; ++t)
+    {
+        const float *v = &sm.pos[t * 9u];
+        if (!nearSign(v) || !nearSign(v + 3) || !nearSign(v + 6))
+            continue;
+        float q[9];
+        for (int k = 0; k < 9; ++k)
+            q[k] = v[k] + d[k % 3];
+        bool found = false;
+        for (size_t mi = 0; mi < w.meshes.size() && !found; ++mi)
+        {
+            const Ps2xLibrwPreviewMesh &m = w.meshes[mi];
+            const size_t mt = m.pos.size() / 9u;
+            if (m.uv.size() < mt * 6u)
+                continue;
+            for (size_t u = 0; u < mt && !found; ++u)
+            {
+                const float *o = &m.pos[u * 9u];
+                int map[3] = {-1, -1, -1};
+                for (int a = 0; a < 3; ++a)
+                    for (int b = 0; b < 3; ++b)
+                        if (map[a] < 0 && same(q + a * 3, o + b * 3) && map[0] != b && map[1] != b)
+                            map[a] = b;
+                if (map[0] < 0 || map[1] < 0 || map[2] < 0)
+                    continue;
+                found = true;
+                if (mi == src)
+                    break; // (its twin has the same texture: left as it is)
+                std::array<float, 6> uv;
+                for (int a = 0; a < 3; ++a)
+                {
+                    uv[a * 2] = m.uv[u * 6u + map[a] * 2u];
+                    uv[a * 2 + 1] = m.uv[u * 6u + map[a] * 2u + 1u];
+                }
+                moves.push_back({mi, uv});
+                movedTris.push_back(t);
+            }
+        }
+    }
+    if (moves.empty())
+        continue;
+    size_t mv = 0;
+    for (size_t t = 0; t < ntri; ++t)
+    {
+        const bool moved = mv < movedTris.size() && movedTris[mv] == t;
+        Ps2xLibrwPreviewMesh &dst = moved ? w.meshes[moves[mv].first] : keep;
+        dst.pos.insert(dst.pos.end(), sm.pos.begin() + t * 9u, sm.pos.begin() + t * 9u + 9u);
+        if (moved)
+            dst.uv.insert(dst.uv.end(), moves[mv].second.begin(), moves[mv].second.end());
+        else
+            dst.uv.insert(dst.uv.end(), sm.uv.begin() + t * 6u, sm.uv.begin() + t * 6u + 6u);
+        dst.rgba.insert(dst.rgba.end(), sm.rgba.begin() + t * 12u, sm.rgba.begin() + t * 12u + 12u);
+        dst.nrm.insert(dst.nrm.end(), sm.nrm.begin() + t * 9u, sm.nrm.begin() + t * 9u + 9u);
+        if (moved)
+            ++mv;
+    }
+    w.meshes[src] = std::move(keep);
+    std::fprintf(stderr, "[librw] port 9617: the room 205 door handle given the 206 handle's texture (%zu triangles; PS2 BUG FIXES; PS2X_9617_OFF=1: as the game has it)\n",
+                 movedTris.size());
+    }
+    plateSides9623(w, s205); // port 9623: both doors' plate sides
+    plateSides9623(w, s206);
+}
+
 void buildPreviewWorld(void *arg)
 {
     PvWorldJob &j = *static_cast<PvWorldJob *>(arg);
@@ -5793,6 +6497,7 @@ void buildPreviewWorld(void *arg)
         mesh.rgba.resize(n * 4u);
         mesh.nrm.resize(n * 3u);
     }
+    fix205Handle9617(*j.w); // port 9617
     split8104(*j.w); // port 8104
 }
 
@@ -6266,7 +6971,7 @@ bool sharedGeometry6906(const uint8_t *rdram, uint32_t object)
         if (geo == 0u)
             continue;
         int16_t refs = 0;
-        std::memcpy(&refs, rdram + ((geo + 0xEu) & kRamMask), 2);
+        std::memcpy(&refs, rdram + (ps2xRamOff9711(geo + 0xEu)), 2);
         if (refs > 1)
             return true;
     }
@@ -6311,6 +7016,7 @@ std::condition_variable &g_doneCv6908 = *new std::condition_variable;
 uint64_t g_pushSeq6908 = 0;
 void worker6906()
 {
+    ps2xCpu9980Name("SHO model helper"); // port 9980: its name in the [cpu] line, Tracy and debuggers
     double sumMs = 0.0, worstMs = 0.0;
     double heldSum7615 = 0.0, heldWorst7615 = 0.0; // port 7615: how long each job held the bridge's lock
     uint64_t jobs = 0, worstBytes = 0;
@@ -6516,6 +7222,7 @@ void wait6908(uint32_t key)
 {
     if (key == 0u || g_pending6908.load(std::memory_order_acquire) == 0 || !on6906() || !on6908() || t_helper6907)
         return;
+    Ps2xCpuScope9980 cpu9980(PS2X_9980_G_CONVERT); // port 9980: the game thread waiting for a conversion
     static uint64_t s_waits = 0, s_timeouts = 0;
     static double s_sumMs = 0.0, s_worstMs = 0.0;
     static auto s_lastLog = std::chrono::steady_clock::now();
@@ -6653,7 +7360,7 @@ void ps2xLibrwObjectDestroyed5612(const uint8_t *rdram, int kind, uint32_t objec
             if (geo == 0u)
                 continue;
             int16_t refs = 0;
-            std::memcpy(&refs, rdram + ((geo + 0xEu) & kRamMask), 2);
+            std::memcpy(&refs, rdram + (ps2xRamOff9711(geo + 0xEu)), 2);
             if (refs > 1)
             {
                 ++g_keptShared5612;
@@ -6754,6 +7461,7 @@ struct PvPoseJob
     bool morphed = false; // sho patch 0211
     const float *live = nullptr; // sho patch 0234: the game's vertices of the frame (rec->liveVerts x 3 floats)
     std::vector<float> *bones8111 = nullptr; // port 8111: the bones as rows for the GPU (cleared when it can't)
+    const float *morph = nullptr; // port 9620: rec->numMorph weights (the frame's morph list), null: none
 };
 // RenderWare's skinning (librw's uploadSkinMatrices): bone i's matrix = the skin's inverse bind matrix, then the
 // hierarchy's matrix i -- in the world, or (LOCALSPACEMATRICES) in the atomic's space, then its LTM
@@ -6763,6 +7471,24 @@ bool on8111Bridge()
     static const bool v = [] { const char *e = std::getenv("PS2X_8111_OFF"); return !(e && e[0] && e[0] != '0'); }();
     return v;
 }
+// port 9972 (the job system's per-worker memory): posing's scratch lists (the bones' matrices, a face's morphed
+// vertices) came from malloc and went back for every model every picture, from several threads at once with 9971.
+// Now they come from the posing thread's own arena (9970: each worker has one, so no lock), all let go when the
+// model is done. Same values, only where they're kept changes. PS2X_9972_OFF=1: malloc, as before
+static ShoArena *arena9972()
+{
+    static const bool on = []
+    {
+        const char *e = std::getenv("PS2X_9972_OFF");
+        const bool o = !(e && e[0] == '1');
+        std::fprintf(stderr, "[librw] port 9972: posing's scratch memory from each thread's own arena (PS2X_9972_OFF=1: malloc)%s\n",
+                     o ? "" : " - OFF");
+        return o;
+    }();
+    return on ? ps2xJobsArena9970() : nullptr;
+}
+template <class T>
+using Scratch9972 = std::vector<T, ShoArenaAllocator<T>>;
 void posePreviewModel(void *arg)
 {
     PvPoseJob &j = *static_cast<PvPoseJob *>(arg);
@@ -6775,7 +7501,9 @@ void posePreviewModel(void *arg)
     Matrix ltm;
     std::memcpy(&ltm, j.rec->ltm, sizeof ltm);
     ltm.flags = 0;
-    std::vector<Matrix> bone(skin->numBones);
+    ShoArena *const ar9972 = arena9972(); // port 9972
+    ShoArenaScope scope9972(ar9972);
+    Scratch9972<Matrix> bone(static_cast<size_t>(skin->numBones), ShoArenaAllocator<Matrix>(ar9972));
     for (int32 i = 0; i < skin->numBones; ++i)
     {
         Matrix inv, b, t;
@@ -6793,15 +7521,15 @@ void posePreviewModel(void *arg)
     const V3d *nv = (g->flags & Geometry::NORMALS) ? g->morphTargets[0].normals : nil; // sho patch 0143
     // sho patch 0211: the face's delta targets, by the game's weights this frame, before the bones (RenderWare's
     // order: RpDMorph builds the morphed geometry, the skin then poses it)
-    std::vector<V3d> mv, mn;
-    if (g_dmorphOffset >= 0 && j.rec->numMorph != 0u)
+    Scratch9972<V3d> mv{ShoArenaAllocator<V3d>(ar9972)}, mn{ShoArenaAllocator<V3d>(ar9972)}; // (port 9972)
+    if (g_dmorphOffset >= 0 && j.rec->numMorph != 0u && j.morph)
     {
         const DMorphData *d = dmorphOf(g);
         if (d && !d->native && d->numVerts == g->numVertices && d->dv.size() == j.rec->numMorph)
         {
             bool any = false;
             for (uint32_t t = 0; t < j.rec->numMorph; ++t)
-                any = any || j.rec->morph[t] != 0.0f;
+                any = any || j.morph[t] != 0.0f;
             if (any)
             {
                 mv.assign(v, v + g->numVertices);
@@ -6809,7 +7537,7 @@ void posePreviewModel(void *arg)
                     mn.assign(nv, nv + g->numVertices);
                 for (uint32_t t = 0; t < j.rec->numMorph; ++t)
                 {
-                    const float w = j.rec->morph[t];
+                    const float w = j.morph[t];
                     if (w == 0.0f)
                         continue;
                     const float *dv = d->dv[t].data(), *dn = d->dn[t].data();
@@ -7032,24 +7760,26 @@ void morphPreviewModel(void *arg)
 {
     PvPoseJob &j = *static_cast<PvPoseJob *>(arg);
     Geometry *g = j.m->a ? j.m->a->geometry : nil;
-    if (!g || g_dmorphOffset < 0 || j.rec->numMorph == 0u || !g->morphTargets || !g->morphTargets[0].vertices)
+    if (!g || g_dmorphOffset < 0 || j.rec->numMorph == 0u || !j.morph || !g->morphTargets || !g->morphTargets[0].vertices)
         return;
     const DMorphData *d = dmorphOf(g);
     if (!d || d->native || d->numVerts != g->numVertices || d->dv.size() != j.rec->numMorph)
         return;
     bool any = false;
     for (uint32_t t = 0; t < j.rec->numMorph; ++t)
-        any = any || j.rec->morph[t] != 0.0f;
+        any = any || j.morph[t] != 0.0f;
     if (!any)
         return;
     const V3d *v0 = g->morphTargets[0].vertices;
     const V3d *n0 = (g->flags & Geometry::NORMALS) ? g->morphTargets[0].normals : nil;
-    std::vector<V3d> mv(v0, v0 + g->numVertices), mn;
+    ShoArena *const ar9972 = arena9972(); // port 9972
+    ShoArenaScope scope9972(ar9972);
+    Scratch9972<V3d> mv(v0, v0 + g->numVertices, ShoArenaAllocator<V3d>(ar9972)), mn{ShoArenaAllocator<V3d>(ar9972)};
     if (n0)
         mn.assign(n0, n0 + g->numVertices);
     for (uint32_t t = 0; t < j.rec->numMorph; ++t)
     {
-        const float w = j.rec->morph[t];
+        const float w = j.morph[t];
         if (w == 0.0f)
             continue;
         const float *dv = d->dv[t].data(), *dn = d->dn[t].data();
@@ -7382,10 +8112,37 @@ static bool previewModels8114(std::vector<Ps2xLibrwPreviewModel> &out, Ps2xLibrw
         key[3] = g_geoMap.size();
         key[4] = g_objects.size();
     }
+    // port 9621 (native graphics list, plan step 1): the window no longer copies the picked frame (its models, bones,
+    // uvs, morphs ...) while holding the game's draw lock at every picture. Each handed-over frame is copied ONCE into a
+    // shared snapshot (with the older frame 7662 blends from), the lock is let go, and a blended picture is made in a
+    // kept scratch frame whose lists keep their room (no allocations in a steady room). PS2X_9621_OFF=1: copied under
+    // the lock at every picture, as before
+    static const bool on9621 = []
+    {
+        const char *e = std::getenv("PS2X_9621_OFF");
+        const bool o = !(e && *e == '1');
+        std::fprintf(stderr, "[librw] port 9621: the window takes each game frame's model list once, without copying it under the lock (PS2X_9621_OFF=1: as before)%s\n",
+                     o ? "" : " - OFF");
+        return o;
+    }();
+    static std::shared_ptr<const DrawFrame> s_pick9621, s_old9621;
+    static uint64_t s_key9621[3] = {~0ull, ~0ull, ~0ull};
+    static DrawFrame s_scratch9621;
+    static unsigned long long s_snaps9621 = 0, s_pics9621 = 0;
+    static int64_t s_logNs9621 = 0;
+    bool snap9621 = false;
+    float blendA9621 = 0.0f;
     DrawFrame frame;
     bool blended7662 = false; // port 7662
+    ps2xCpu9980WindowPicture(); // port 9980
     {
-        std::lock_guard<std::mutex> lock(g_drawMutex);
+        Ps2xCpuScope9980 cpuTake9980(PS2X_9980_W_TAKE); // port 9980: taking the game frame (this block)
+        std::unique_lock<std::mutex> lock(g_drawMutex, std::try_to_lock); // port 9980: a wait for the game timed
+        if (!lock.owns_lock())
+        {
+            Ps2xCpuScope9980 cpuLock9980(PS2X_9980_W_LOCK);
+            lock.lock();
+        }
         key[0] = g_drawSwaps.load(std::memory_order_relaxed);
         key[1] = static_cast<uint64_t>(g_pick);
         const Interp7662 ip7662 = interpState7662(); // port 7662: blended pictures are never the kept ones
@@ -7415,8 +8172,24 @@ static bool previewModels8114(std::vector<Ps2xLibrwPreviewModel> &out, Ps2xLibrw
                     return s_bRet8101;
                 }
             }
-            frame = pickedFrame();
-            blendFrame7662(*ip7662.older, frame, ip7662.a);
+            if (on9621)
+            {
+                const uint64_t k[3] = {key[0], key[1], reinterpret_cast<uintptr_t>(ip7662.older)};
+                if (!s_pick9621 || !std::equal(k, k + 3, s_key9621))
+                {
+                    s_pick9621 = std::make_shared<const DrawFrame>(pickedFrame());
+                    s_old9621 = std::make_shared<const DrawFrame>(*ip7662.older);
+                    std::copy(k, k + 3, s_key9621);
+                    ++s_snaps9621;
+                }
+                snap9621 = true;
+                blendA9621 = ip7662.a;
+            }
+            else
+            {
+                frame = pickedFrame();
+                blendFrame7662(*ip7662.older, frame, ip7662.a);
+            }
             blended7662 = true;
         }
         if (!blended7662 && on && s_kept && std::equal(key, key + 5, s_keptKey))
@@ -7426,11 +8199,61 @@ static bool previewModels8114(std::vector<Ps2xLibrwPreviewModel> &out, Ps2xLibrw
             return s_keptRet;
         }
         if (!blended7662)
-            frame = pickedFrame(); // (sho patch 0295; port 2149)
+        {
+            if (on9621)
+            {
+                const uint64_t k[3] = {key[0], key[1], 0u};
+                if (!s_pick9621 || !std::equal(k, k + 3, s_key9621))
+                {
+                    s_pick9621 = std::make_shared<const DrawFrame>(pickedFrame());
+                    s_old9621.reset();
+                    std::copy(k, k + 3, s_key9621);
+                    ++s_snaps9621;
+                }
+                snap9621 = true;
+            }
+            else
+                frame = pickedFrame(); // (sho patch 0295; port 2149)
+        }
+    }
+    const DrawFrame *use9621 = &frame;
+    if (snap9621) // port 9621: the lock is let go; the snapshot (or a blend of it in the scratch frame) is used
+    {
+        ++s_pics9621;
+        if (blended7662 && s_old9621)
+        {
+            s_scratch9621.recs.assign(s_pick9621->recs.begin(), s_pick9621->recs.end());
+            s_scratch9621.bones.assign(s_pick9621->bones.begin(), s_pick9621->bones.end());
+            s_scratch9621.uv.assign(s_pick9621->uv.begin(), s_pick9621->uv.end());
+            s_scratch9621.live.assign(s_pick9621->live.begin(), s_pick9621->live.end());
+            s_scratch9621.morph.assign(s_pick9621->morph.begin(), s_pick9621->morph.end());
+            s_scratch9621.matColors.assign(s_pick9621->matColors.begin(), s_pick9621->matColors.end());
+            s_scratch9621.camValid = s_pick9621->camValid;
+            std::memcpy(s_scratch9621.camLtm, s_pick9621->camLtm, sizeof s_scratch9621.camLtm);
+            std::memcpy(s_scratch9621.camWindow, s_pick9621->camWindow, sizeof s_scratch9621.camWindow);
+            std::memcpy(s_scratch9621.torchValid, s_pick9621->torchValid, sizeof s_scratch9621.torchValid);
+            std::memcpy(s_scratch9621.torchLtm, s_pick9621->torchLtm, sizeof s_scratch9621.torchLtm);
+            std::memcpy(s_scratch9621.torchSynced, s_pick9621->torchSynced, sizeof s_scratch9621.torchSynced);
+            std::memcpy(s_scratch9621.torchRootFlags, s_pick9621->torchRootFlags, sizeof s_scratch9621.torchRootFlags);
+            blendFrame7662(*s_old9621, s_scratch9621, blendA9621);
+            use9621 = &s_scratch9621;
+        }
+        else
+            use9621 = s_pick9621.get();
+        const int64_t now9621 = nowNs();
+        if (s_logNs9621 == 0)
+            s_logNs9621 = now9621;
+        if (now9621 - s_logNs9621 > 30'000'000'000ll)
+        {
+            s_logNs9621 = now9621;
+            std::fprintf(stderr, "[librw] port 9621: last 30 s: %llu game frames taken, %llu pictures made from them without the lock\n",
+                         s_snaps9621, s_pics9621);
+            s_snaps9621 = s_pics9621 = 0;
+        }
     }
     out.clear(); // (port 8114: cleared here, not on the way in)
     stats = Ps2xLibrwPreviewModelStats{};
-    const bool ret = previewModelsFrom(frame, out, stats, true, hold6906.owns_lock());
+    const bool ret = previewModelsFrom(*use9621, out, stats, true, hold6906.owns_lock());
     if (hold6906.owns_lock())
         hold6906.unlock();
     const uint64_t fresh8114 = ++s_next8114; // port 8114: this result's number
@@ -7560,6 +8383,55 @@ bool ps2xLibrwOffscreenPictures4439(uint64_t have, std::vector<Ps2xLibrwOffscree
     return !out.empty();
 }
 
+// port 9971 (12-17, the job system: "build the draw lists on worker threads"): every character posed by its
+// bones (0142 / 0211 / 8115), every model drawn from the game's moved vertices (0234) and every morphed model (0213)
+// was worked out one after another on the window thread each picture. They don't depend on each other: each reads
+// its own model and record and writes only its own result. Now the list of them is shared over 9970's worker threads
+// (the window thread works on it too) and the results are taken in the models' own order, so every number, every
+// count and every 8110 serial is the same as before. PS2X_9971_OFF=1: all on the window thread, as before
+static bool on9971()
+{
+    static const bool v = []
+    {
+        const char *e = std::getenv("PS2X_9971_OFF");
+        const bool o = !(e && e[0] == '1');
+        std::fprintf(stderr, "[librw] port 9971: characters and moving models posed on the worker threads (PS2X_9971_OFF=1: on the window thread)%s\n",
+                     o ? "" : " - OFF");
+        return o;
+    }();
+    return v;
+}
+struct Pose9971
+{
+    PvPoseJob job{};
+    size_t at = 0;         // its model in out
+    int kind = 0;          // 0 posed by bones, 1 the game's vertices, 2 morphed
+    bool run = false;      // worked out (as the old code's condition before runGuarded)
+    bool wants8111 = false;
+    bool ok = false;       // runGuarded && job.ok
+};
+static void pose9971(void *arg, int index)
+{
+    Pose9971 &p = (*static_cast<std::vector<Pose9971> *>(arg))[static_cast<size_t>(index)];
+    if (!p.run)
+        return;
+    void (*fn)(void *) = p.kind == 0 ? posePreviewModel : (p.kind == 1 ? livePreviewModel : morphPreviewModel);
+    try
+    {
+        p.ok = runGuarded(fn, &p.job) && p.job.ok;
+    }
+    catch (...) // (out of memory on a worker: not posed this picture)
+    {
+        p.ok = false;
+    }
+}
+
+// port 8110: the next posed result's own number (port 9971: one counter for both ways of posing)
+static uint64_t nextPose8110()
+{
+    static std::atomic<uint64_t> s_pose8110{0};
+    return s_pose8110.fetch_add(1, std::memory_order_relaxed) + 1u;
+}
 static bool previewModelsFrom(const DrawFrame &frame, std::vector<Ps2xLibrwPreviewModel> &out, Ps2xLibrwPreviewModelStats &stats,
                               bool mainLog, bool haveLock6906)
 {
@@ -7587,6 +8459,10 @@ static bool previewModelsFrom(const DrawFrame &frame, std::vector<Ps2xLibrwPrevi
     int withMorph = 0, morphedFaces = 0; // sho patch 0211
     int morphedModels = 0; // sho patch 0213
     std::map<std::string, int> unmatchedTex; // sho patch 0172
+    const bool use9971 = on9971(); // port 9971
+    thread_local std::vector<Pose9971> t_poses9971; // (keeps its room from picture to picture)
+    std::vector<Pose9971> &poses9971 = t_poses9971;
+    poses9971.clear();
     for (const DrawRec &r : frame.recs)
     {
         auto gm = g_geoMap.find(r.geo);
@@ -7625,7 +8501,8 @@ static bool previewModelsFrom(const DrawFrame &frame, std::vector<Ps2xLibrwPrevi
         m.character = pm.skinned && r.hasHier && r.numBones >= 16u; // sho patch 0142
         m.gsAlpha = r.gsAlpha; // sho patch 0205
         m.gsFix = r.gsFix;
-        m.matColors.assign(r.matColor, r.matColor + r.numMatColors); // sho patch 0214
+        if (size_t(r.matColorAt) + r.numMatColors <= frame.matColors.size()) // sho patch 0214 (port 9620: the frame's list)
+            m.matColors.assign(frame.matColors.begin() + r.matColorAt, frame.matColors.begin() + r.matColorAt + r.numMatColors);
         m.lightMask = r.lightMask;                                    // sho patch 0215
         m.renderGroups = r.renderGroups;                              // sho patch 0235
         m.fogOn = r.fogOn; // sho patch 0234
@@ -7643,9 +8520,23 @@ static bool previewModelsFrom(const DrawFrame &frame, std::vector<Ps2xLibrwPrevi
         m.camParallel6300 = r.camParallel6300;
         if (r.uvMats && r.uvAt + r.uvMats * Ps2xLibrwPreviewModel::kUvAnimStride <= frame.uv.size()) // sho patch 0172
             m.uvAnim.assign(frame.uv.begin() + r.uvAt, frame.uv.begin() + r.uvAt + r.uvMats * Ps2xLibrwPreviewModel::kUvAnimStride);
-        if (pm.skinned)
+        if (pm.skinned && use9971) // port 9971: worked out below, on the worker threads
+        {
+            Pose9971 p;
+            p.job = PvPoseJob{&pm, &r, frame.bones.data() + r.boneAt, nullptr, nullptr};
+            if (r.numMorph != 0u && size_t(r.morphAt) + r.numMorph <= frame.morph.size()) // port 9620
+                p.job.morph = frame.morph.data() + r.morphAt;
+            p.wants8111 = on8111Bridge() && pm.skin8111 != nullptr; // port 8111
+            p.at = out.size();
+            p.kind = 0;
+            p.run = r.hasHier && r.boneAt + r.numBones * 16u <= frame.bones.size();
+            poses9971.push_back(p);
+        }
+        else if (pm.skinned)
         {
             PvPoseJob job{&pm, &r, frame.bones.data() + r.boneAt, &m.posed, &m.posedNrm};
+            if (r.numMorph != 0u && size_t(r.morphAt) + r.numMorph <= frame.morph.size()) // port 9620
+                job.morph = frame.morph.data() + r.morphAt;
             if (on8111Bridge() && pm.skin8111) // port 8111
                 job.bones8111 = &m.bones8111;
             if (r.hasHier && r.boneAt + r.numBones * 16u <= frame.bones.size() && runGuarded(posePreviewModel, &job) && job.ok)
@@ -7669,9 +8560,35 @@ static bool previewModelsFrom(const DrawFrame &frame, std::vector<Ps2xLibrwPrevi
                 (r.hasHier ? skinnedMismatch : skinnedNoBones)++;
             }
         }
+        else if (use9971 && r.liveVerts != 0u && r.liveAt + static_cast<size_t>(r.liveVerts) * 3u <= frame.live.size()) // port 9971
+        {
+            Pose9971 p;
+            p.job = PvPoseJob{&pm, &r, nullptr, nullptr, nullptr};
+            if (r.numMorph != 0u && size_t(r.morphAt) + r.numMorph <= frame.morph.size()) // port 9620
+                p.job.morph = frame.morph.data() + r.morphAt;
+            p.job.live = frame.live.data() + r.liveAt;
+            p.at = out.size();
+            p.kind = 1;
+            p.run = true;
+            poses9971.push_back(p);
+        }
+        else if (use9971 && r.numMorph) // port 9971 (0213)
+        {
+            withMorph++;
+            Pose9971 p;
+            p.job = PvPoseJob{&pm, &r, nullptr, nullptr, nullptr};
+            if (r.numMorph != 0u && size_t(r.morphAt) + r.numMorph <= frame.morph.size()) // port 9620
+                p.job.morph = frame.morph.data() + r.morphAt;
+            p.at = out.size();
+            p.kind = 2;
+            p.run = true;
+            poses9971.push_back(p);
+        }
         else if (r.liveVerts != 0u && r.liveAt + static_cast<size_t>(r.liveVerts) * 3u <= frame.live.size()) // sho patch 0234
         {
             PvPoseJob job{&pm, &r, nullptr, &m.posed, &m.posedNrm};
+            if (r.numMorph != 0u && size_t(r.morphAt) + r.numMorph <= frame.morph.size()) // port 9620
+                job.morph = frame.morph.data() + r.morphAt;
             job.live = frame.live.data() + r.liveAt;
             if (runGuarded(livePreviewModel, &job) && job.ok)
             {
@@ -7690,6 +8607,8 @@ static bool previewModelsFrom(const DrawFrame &frame, std::vector<Ps2xLibrwPrevi
         {
             withMorph++;
             PvPoseJob job{&pm, &r, nullptr, &m.posed, &m.posedNrm};
+            if (r.numMorph != 0u && size_t(r.morphAt) + r.numMorph <= frame.morph.size()) // port 9620
+                job.morph = frame.morph.data() + r.morphAt;
             if (runGuarded(morphPreviewModel, &job) && job.ok)
             {
                 for (int k = 0; k < 16; ++k)
@@ -7703,12 +8622,86 @@ static bool previewModelsFrom(const DrawFrame &frame, std::vector<Ps2xLibrwPrevi
             }
         }
         (r.offscreen ? stats.shadowClumps : stats.drawn)++; // sho patch 0232
-        if (!m.posed.empty()) // port 8110: this posed result's own number
-        {
-            static std::atomic<uint64_t> s_pose8110{0};
-            m.poseSerial8110 = s_pose8110.fetch_add(1, std::memory_order_relaxed) + 1u;
-        }
+        if (!use9971 && !m.posed.empty()) // port 8110: this posed result's own number (port 9971: below, in order)
+            m.poseSerial8110 = nextPose8110();
         out.push_back(std::move(m));
+    }
+    if (use9971) // port 9971: the poses worked out on the worker threads, then taken in the models' order
+    {
+        for (Pose9971 &p : poses9971) // (out doesn't grow any more: its models stay where they are)
+        {
+            Ps2xLibrwPreviewModel &m = out[p.at];
+            p.job.out = &m.posed;
+            p.job.outNrm = &m.posedNrm;
+            if (p.wants8111)
+                p.job.bones8111 = &m.bones8111;
+        }
+        ps2xJobsRun9970(pose9971, &poses9971, static_cast<int>(poses9971.size()));
+        size_t ti = 0;
+        for (size_t i = 0; i < out.size(); ++i)
+        {
+            Ps2xLibrwPreviewModel &m = out[i];
+            if (ti < poses9971.size() && poses9971[ti].at == i)
+            {
+                Pose9971 &p = poses9971[ti++];
+                const DrawRec &r = *p.job.rec;
+                if (p.kind == 0) // (as the skinned branch above)
+                {
+                    if (p.run && p.ok)
+                    {
+                        if (!m.bones8111.empty()) // port 8111
+                            m.skin8111 = p.job.m->skin8111;
+                        for (int k = 0; k < 16; ++k)
+                            m.m[k] = (k % 5 == 0) ? 1.0f : 0.0f; // posed in the world already
+                        stats.posed++;
+                        morphedFaces += p.job.morphed ? 1 : 0; // sho patch 0211
+                        if (r.numMorph)
+                            withMorph++;
+                    }
+                    else
+                    {
+                        m.posed.clear();
+                        m.posedNrm.clear();
+                        m.bones8111.clear(); // port 8111
+                        m.skin8111.reset();
+                        stats.unposed++;
+                        (r.hasHier ? skinnedMismatch : skinnedNoBones)++;
+                    }
+                }
+                else if (p.kind == 1) // (0234)
+                {
+                    if (p.ok)
+                    {
+                        for (int k = 0; k < 16; ++k)
+                            m.m[k] = (k % 5 == 0) ? 1.0f : 0.0f; // in the world already
+                        m.liveVerts = true;
+                        stats.live++;
+                    }
+                    else
+                    {
+                        m.posed.clear();
+                        m.posedNrm.clear();
+                    }
+                }
+                else // (0213)
+                {
+                    if (p.ok)
+                    {
+                        for (int k = 0; k < 16; ++k)
+                            m.m[k] = (k % 5 == 0) ? 1.0f : 0.0f; // in the world already
+                        morphedModels++;
+                    }
+                    else
+                    {
+                        m.posed.clear();
+                        m.posedNrm.clear();
+                    }
+                }
+            }
+            if (!m.posed.empty()) // port 8110 (in the same order as before)
+                m.poseSerial8110 = nextPose8110();
+        }
+        poses9971.clear();
     }
     for (auto it = frame.recs.rbegin(); it != frame.recs.rend(); ++it) // sho patch 0234: the alpha pass's fog (the main
         if (!it->offscreen)                                             // camera's last model's)
@@ -7718,6 +8711,8 @@ static bool previewModelsFrom(const DrawFrame &frame, std::vector<Ps2xLibrwPrevi
             stats.lastFogColour = it->fogColour;
             break;
         }
+    if (mainLog) // port 9971: the job system's line (every 30 s)
+        ps2xJobsLog9970(static_cast<long long>(now));
     static int64_t s_logNs = 0;
     static int s_logs = 0;
     if (mainLog && now - s_logNs > 5'000'000'000ll && s_logs < 400 && !frame.recs.empty())

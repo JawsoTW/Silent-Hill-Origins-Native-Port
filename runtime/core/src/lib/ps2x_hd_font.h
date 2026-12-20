@@ -119,6 +119,7 @@ std::shared_ptr<const Ps2xUi2DTexture> ps2xHdFontTextureSmall7954(const uint32_t
 // port 7955: the dark-ink atlas's texture (font_eur_new_small.png) for a letter drawn in dark ink (lum: 0.3 r + 0.59 g
 // + 0.11 b of its colour, 0..255); null: light ink, keep Light
 std::shared_ptr<const Ps2xUi2DTexture> ps2xHdFontTextureInk7955(const uint32_t clut[16], float lum);
+std::shared_ptr<const Ps2xUi2DTexture> ps2xHdFontTextureInkColour9206(const uint32_t clut[16]); // port 9206
 // window thread, librw (GL3) builds only: the HD atlas as an rw::Texture (C8888, mipmapped, bilinear), in the glyph
 // cache's own palette as RenderWare keeps it; made once; null without the atlas or librw
 namespace rw { struct Texture; }

@@ -10,6 +10,20 @@
 constexpr uint32_t PS2_RAM_SIZE = 32u * 1024u * 1024u; // 32MB
 constexpr uint32_t PS2_RAM_MASK = PS2_RAM_SIZE - 1u;   // Mask for 32MB alignment
 constexpr uint32_t PS2_RAM_BASE = 0x00000000;          // Physical base of RDRAM
+// port 9711 (native memory, full rewrite path, step 1: the window): main RAM sits at the bottom of one reserved
+// 256 MB range; guest addresses 0x02000000-0x0FFFFFFF (unmapped on a real EE, so the game never uses them) are kept
+// for native arenas above it. Every main-RAM read / write turns a guest address into an offset with ps2xRamOff9711:
+// the address itself (any of its 0x2/0x3/0x8/0xA mirrors) when it lies inside the part of the window in use, else
+// the old 32 MB wrap. The part in use stays 32 MB until the arenas start (step 2), so nothing changes yet.
+constexpr uint32_t PS2X_WINDOW_SIZE_9711 = 256u * 1024u * 1024u;
+// the part of the window guest addresses reach (9713: grows when the game heap moves in; one variable for C and
+// C++ alike, defined in native/ps2x_mem_9700.c)
+extern "C" uint32_t g_ps2xRamBytes9711;
+inline uint32_t ps2xRamOff9711(uint32_t addr)
+{
+    const uint32_t o = addr & 0x0FFFFFFFu;
+    return o < g_ps2xRamBytes9711 ? o : (addr & PS2_RAM_MASK);
+}
 constexpr uint32_t PS2_SCRATCHPAD_BASE = 0x70000000;
 constexpr uint32_t PS2_SCRATCHPAD_ALIAS_BASE = 0xF0000000;
 constexpr uint32_t PS2_SCRATCHPAD_SIZE = 16u * 1024u;  // 16KB
