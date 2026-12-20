@@ -73,7 +73,23 @@ namespace sho8800
         return parts;
     }
 
-    // 1 when a is newer than b, -1 older, 0 the same; -2 when either has no number (then nothing is said)
+    // port 8809: letters right after the number ("0.90a" -> "a", "Beta 0.90" -> ""), lower case
+    inline std::string versionLetters(const std::string &text)
+    {
+        size_t i = 0;
+        while (i < text.size() && !std::isdigit(static_cast<unsigned char>(text[i])))
+            ++i;
+        while (i < text.size() && (std::isdigit(static_cast<unsigned char>(text[i])) ||
+                                   (text[i] == '.' && i + 1 < text.size() && std::isdigit(static_cast<unsigned char>(text[i + 1])))))
+            ++i;
+        std::string out;
+        while (i < text.size() && std::isalpha(static_cast<unsigned char>(text[i])))
+            out += static_cast<char>(std::tolower(static_cast<unsigned char>(text[i++])));
+        return out;
+    }
+
+    // 1 when a is newer than b, -1 older, 0 the same; -2 when either has no number (then nothing is said).
+    // Port 8809: with the same number, letters after it count: 0.90 < 0.90a < 0.90b
     inline int versionCompare(const std::string &a, const std::string &b)
     {
         const std::vector<std::string> pa = versionParts(a), pb = versionParts(b);
@@ -100,6 +116,9 @@ namespace sho8800
             if (x != y)
                 return x > y ? 1 : -1;
         }
+        const std::string la = versionLetters(a), lb = versionLetters(b); // port 8809
+        if (la != lb)
+            return la.size() != lb.size() ? (la.size() > lb.size() ? 1 : -1) : (la > lb ? 1 : -1);
         return 0;
     }
 

@@ -15,6 +15,11 @@
 //   shoUpdateOpenPage     the release's page in the web browser
 //
 // Windows: WinHTTP (part of Windows, no DLL beside the game). Linux: curl started with its arguments (no shell).
+// Port 8809: each platform takes only its own release file (shoUpdateAssetName). Linux from a game folder: the
+// SHO_Native_Port_Linux.tar.xz is unpacked by tar (started with its arguments, no shell) into updates/new-<time>/ and
+// its files swapped in as the zip's are. Linux from the AppImage: the new AppImage is downloaded beside the running
+// one, the old one renamed NAME.old-<version> (kept), the new one put at its name, and started (its AppRun copies the
+// new game files into the game's folder, ~/.local/share/silent-hill-origins).
 // Nothing starts cmd.exe or PowerShell, and no .exe is edited in place: files are only moved and written whole.
 #include <algorithm>
 #include <atomic>
@@ -867,10 +872,44 @@ bool shoUpdateFetchLatest(const std::string &repo, const std::string &assetName,
         why = "GitHub gave no release";
         return false;
     }
+    // port 8806: the exact name wins; else a zip whose name starts with the same name (SHO_Native_Port_Windows_Beta_0.87.zip)
+    // port 8809: the same for each platform's own ending (.zip, .tar.xz, .AppImage): another platform's file never counts
+    const std::string want = lower(assetName);
+    std::string stem = want, ext;
+    for (const char *e : {".tar.xz", ".tar.gz", ".appimage", ".zip"})
+    {
+        const size_t n = std::strlen(e);
+        if (stem.size() > n && stem.compare(stem.size() - n, n, e) == 0)
+        {
+            ext = e;
+            stem.resize(stem.size() - n);
+            break;
+        }
+    }
+    const Json *pick = nullptr;
     if (const Json *assets = j.get("assets"))
+    {
         for (const Json &a : assets->arr)
-            if (lower(a.s("name")) == lower(assetName))
+            if (lower(a.s("name")) == want)
             {
+                pick = &a;
+                break;
+            }
+        if (!pick)
+            for (const Json &a : assets->arr)
+            {
+                const std::string n = lower(a.s("name"));
+                if (!ext.empty() && n.size() >= stem.size() + ext.size() && n.compare(0, stem.size(), stem) == 0 &&
+                    n.compare(n.size() - ext.size(), ext.size(), ext) == 0)
+                {
+                    pick = &a;
+                    break;
+                }
+            }
+    }
+    if (pick)
+            {
+                const Json &a = *pick;
                 r.assetUrl = a.s("browser_download_url");
                 r.assetDigest = a.s("digest");
                 const Json *sz = a.get("size");
@@ -981,10 +1020,32 @@ bool shoUpdateCheckFile(const fs::path &file, long long size, const std::string 
     return true;
 }
 
+static bool swapInFiles8809(const std::vector<std::string> &rels, const fs::path &stage, const fs::path &gameDir, const std::string &oldVersion,
+                            int &done, std::string &why);
+static bool installTar8809(const fs::path &file, const fs::path &gameDir, const std::string &oldVersion, int &done, std::string &why);
+static bool installAppImage8809(const fs::path &file, const std::string &oldVersion, int &done, std::string &why);
+
+// "Beta 0.90" -> "Beta_0.90" (a file or folder name)
+static std::string nameSafe8809(const std::string &text)
+{
+    std::string out;
+    for (char c : text)
+        out += std::isalnum(static_cast<unsigned char>(c)) || c == '.' ? c : '_';
+    return out;
+}
+
 // unpacks zip into gameDir (see the top). done: the files put in
 bool shoUpdateInstall(const fs::path &zip, const fs::path &gameDir, const std::string &oldVersion, int &done, std::string &why)
 {
     done = 0;
+    { // port 8809: the Linux release files
+        const std::string n = lower(u8(zip.filename()));
+        auto ends = [&](const char *e) { const size_t k = std::strlen(e); return n.size() >= k && n.compare(n.size() - k, k, e) == 0; };
+        if (ends(".appimage") || ends(".appimage.new"))
+            return installAppImage8809(zip, oldVersion, done, why);
+        if (ends(".tar.xz") || ends(".tar.gz"))
+            return installTar8809(zip, gameDir, oldVersion, done, why);
+    }
     std::ifstream f(zip, std::ios::binary);
     std::vector<ZipEntry> all;
     if (!f || !zipList(f, all, why))
@@ -1036,22 +1097,31 @@ bool shoUpdateInstall(const fs::path &zip, const fs::path &gameDir, const std::s
         if (!zipExtract(f, fe.first, stage / fromU8(fe.second), why))
             return false;
     f.close();
-    // 2: the game and its tools closed
+    std::vector<std::string> rels;
     for (const auto &fe : files)
+        rels.push_back(fe.second);
+    (void)skipped;
+    return swapInFiles8809(rels, stage, gameDir, oldVersion, done, why);
+}
+
+// port 8809 (was the end of shoUpdateInstall): the unpacked files (fresh/<rel>) swapped into the game folder
+static bool swapInFiles8809(const std::vector<std::string> &rels, const fs::path &stage, const fs::path &gameDir, const std::string &oldVersion,
+                            int &done, std::string &why)
+{
+    std::error_code ec;
+    // 2: the game and its tools closed
+    for (const std::string &rel : rels)
     {
-        const std::string l = lower(fe.second);
-        if (l.size() > 4 && l.compare(l.size() - 4, 4, ".exe") == 0 && l != "launcher.exe" && !notInUse(gameDir / fromU8(fe.second)))
+        const std::string l = lower(rel);
+        if (l.size() > 4 && l.compare(l.size() - 4, 4, ".exe") == 0 && l != "launcher.exe" && !notInUse(gameDir / fromU8(rel)))
         {
-            why = fe.second + " is running: close the game and try again.";
+            why = rel + " is running: close the game and try again.";
             return false;
         }
     }
     // 3: each old file moved aside to updates\old-<version>-<time>\, the new one moved in; any failure puts back
     // everything moved so far
-    std::string tagDir = "old-";
-    for (char c : oldVersion)
-        tagDir += std::isalnum(static_cast<unsigned char>(c)) || c == '.' ? c : '_';
-    tagDir += "-" + std::to_string(static_cast<long long>(std::time(nullptr)));
+    const std::string tagDir = "old-" + nameSafe8809(oldVersion) + "-" + std::to_string(static_cast<long long>(std::time(nullptr)));
     const fs::path backup = gameDir / "updates" / fromU8(tagDir);
     std::vector<std::pair<fs::path, fs::path>> movedAside, movedIn; // (where it is now, where it was)
     auto rollBack = [&]
@@ -1061,14 +1131,14 @@ bool shoUpdateInstall(const fs::path &zip, const fs::path &gameDir, const std::s
         for (auto it = movedAside.rbegin(); it != movedAside.rend(); ++it)
             moveFile(it->first, it->second);
     };
-    for (const auto &fe : files)
+    for (const std::string &rel : rels)
     {
-        const fs::path target = gameDir / fromU8(fe.second), fresh = stage / fromU8(fe.second), old = backup / fromU8(fe.second);
+        const fs::path target = gameDir / fromU8(rel), fresh = stage / fromU8(rel), old = backup / fromU8(rel);
         if (fs::exists(target, ec))
         {
             if (!moveFile(target, old))
             {
-                why = "couldn't move " + fe.second + " aside (in use?). Nothing was changed.";
+                why = "couldn't move " + rel + " aside (in use?). Nothing was changed.";
                 rollBack();
                 return false;
             }
@@ -1076,16 +1146,174 @@ bool shoUpdateInstall(const fs::path &zip, const fs::path &gameDir, const std::s
         }
         if (!moveFile(fresh, target))
         {
-            why = "couldn't put in the new " + fe.second + ". Nothing was changed.";
+            why = "couldn't put in the new " + rel + ". Nothing was changed.";
             rollBack();
             return false;
         }
         movedIn.emplace_back(target, fresh);
         ++done;
     }
-    (void)skipped;
     return true;
 }
+
+// port 8809: which release file this copy of the game updates from (see sho_launcher_update.h)
+std::string shoUpdateAssetName()
+{
+#if defined(_WIN32)
+    return SHO_UPDATE_ASSET;
+#else
+    return shoUpdateAppImage().empty() ? "SHO_Native_Port_Linux.tar.xz" : "SHO_Native_Port_Linux.AppImage";
+#endif
+}
+
+fs::path shoUpdateAppImage()
+{
+#if defined(_WIN32)
+    return fs::path();
+#else
+    const char *app = std::getenv("APPIMAGE"); // (set by the AppImage's runtime for everything it starts)
+    std::error_code ec;
+    if (!app || !*app || !fs::is_regular_file(fs::path(app), ec))
+        return fs::path();
+    return fs::path(app);
+#endif
+}
+
+fs::path shoUpdateDownloadPath(const fs::path &gameDir, const std::string &assetName)
+{
+    const fs::path app = shoUpdateAppImage();
+    const std::string l = lower(assetName);
+    if (!app.empty() && l.size() > 9 && l.compare(l.size() - 9, 9, ".appimage") == 0)
+        return app.parent_path() / fromU8(u8(app.filename()) + ".new"); // (same folder: renamed into place)
+    return gameDir / "updates" / fromU8(assetName);
+}
+
+#if defined(_WIN32)
+static bool installTar8809(const fs::path &, const fs::path &, const std::string &, int &, std::string &why)
+{
+    why = "That is the Linux release file.";
+    return false;
+}
+static bool installAppImage8809(const fs::path &, const std::string &, int &, std::string &why)
+{
+    why = "That is the Linux release file.";
+    return false;
+}
+#else
+// port 8809: the Linux game folder's release: tar unpacks it into updates/new-<time>/ (its own new folder, so nothing
+// left from an earlier try mixes in), then the files are swapped in as the zip's are. tar keeps the programs runnable
+static bool installTar8809(const fs::path &file, const fs::path &gameDir, const std::string &oldVersion, int &done, std::string &why)
+{
+    std::error_code ec;
+    const fs::path unpack = gameDir / "updates" / ("new-" + std::to_string(static_cast<long long>(std::time(nullptr))));
+    fs::create_directories(unpack, ec);
+    if (ec)
+    {
+        why = "couldn't make " + u8(unpack);
+        return false;
+    }
+    const std::string n = lower(u8(file.filename()));
+    std::vector<std::string> args = {"tar", n.size() > 3 && n.compare(n.size() - 3, 3, ".gz") == 0 ? "-xzf" : "-xJf", file.string(), "-C",
+                                     unpack.string(), "--no-same-owner"};
+    std::vector<char *> argv;
+    for (std::string &a : args)
+        argv.push_back(a.data());
+    argv.push_back(nullptr);
+    pid_t pid = 0;
+    int st = 0;
+    if (posix_spawnp(&pid, "tar", nullptr, nullptr, argv.data(), environ) != 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st) ||
+        WEXITSTATUS(st) != 0)
+    {
+        why = "tar couldn't unpack " + u8(file.filename()) + " (is xz installed?)";
+        return false;
+    }
+    // the game at the top, or in one folder (sho-linux/sho)
+    fs::path root;
+    if (fs::is_regular_file(unpack / "sho", ec))
+        root = unpack;
+    else
+        for (const fs::directory_entry &d : fs::directory_iterator(unpack, ec))
+            if (d.is_directory(ec) && !d.is_symlink(ec) && fs::is_regular_file(d.path() / "sho", ec))
+            {
+                root = d.path();
+                break;
+            }
+    if (root.empty())
+    {
+        why = "The file has no sho in it: it isn't the Linux game.";
+        return false;
+    }
+    std::vector<std::string> rels;
+    for (fs::recursive_directory_iterator it(root, ec), end; it != end; it.increment(ec))
+    {
+        if (ec)
+            break;
+        if (it->is_symlink(ec) || !it->is_regular_file(ec)) // (links are never put in: they could point anywhere)
+            continue;
+        const std::string rel = fs::relative(it->path(), root, ec).generic_string();
+        if (ec || !safeRel(rel))
+        {
+            why = "The file has something outside the game folder (" + rel + ").";
+            return false;
+        }
+        if (!protectedPath(rel))
+            rels.push_back(rel);
+    }
+    if (ec)
+    {
+        why = "couldn't read the unpacked files (" + ec.message() + ")";
+        return false;
+    }
+    return swapInFiles8809(rels, root, gameDir, oldVersion, done, why);
+}
+
+// port 8809: the AppImage's release: the downloaded file (NAME.new beside the running AppImage) becomes the AppImage.
+// The old one is renamed NAME.old-<version> and kept; the game folder is filled by the new AppImage's AppRun at start
+static bool installAppImage8809(const fs::path &file, const std::string &oldVersion, int &done, std::string &why)
+{
+    const fs::path app = shoUpdateAppImage();
+    if (app.empty())
+    {
+        why = "This launcher wasn't started from the AppImage.";
+        return false;
+    }
+    {
+        std::ifstream in(file, std::ios::binary);
+        char magic[4] = {};
+        in.read(magic, 4);
+        if (!in || std::memcmp(magic, "\x7f" "ELF", 4) != 0)
+        {
+            why = "The download isn't an AppImage.";
+            return false;
+        }
+    }
+    std::error_code ec;
+    fs::permissions(file, fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec | fs::perms::others_read | fs::perms::others_exec,
+                    fs::perm_options::replace, ec);
+    if (ec)
+    {
+        why = "couldn't make the new AppImage runnable (" + ec.message() + ")";
+        return false;
+    }
+    fs::path old = app;
+    old += ".old-" + nameSafe8809(oldVersion);
+    if (fs::exists(old, ec))
+        old += "-" + std::to_string(static_cast<long long>(std::time(nullptr)));
+    if (!moveFile(app, old))
+    {
+        why = "couldn't rename the old AppImage (can its folder be written to?). Nothing was changed.";
+        return false;
+    }
+    if (!moveFile(file, app))
+    {
+        moveFile(old, app);
+        why = "couldn't put the new AppImage in place. Nothing was changed.";
+        return false;
+    }
+    done = 1;
+    return true;
+}
+#endif
 
 // starts the launcher (the new one, after an update) and doesn't wait
 bool shoUpdateStartLauncher(const fs::path &exe, std::string &why)

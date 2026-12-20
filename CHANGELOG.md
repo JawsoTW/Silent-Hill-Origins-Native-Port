@@ -2,11 +2,18 @@
 
 Everything that has changed compared to the original PS2 game, and how the port got here. Grouped by area, newest work first inside each group.
 
-This covers the code in this repository: **Beta 0.88** (12 December 2026), which is everything up to change 8146 plus the launcher updater (8800–8805), the save / load screen work (8609–8611, 9000–9010), FSR updates (8003–8006) and the film grain setting move (8007), plus later changes listed under Next release. Every item has an off switch for testing, and the full technical history of every change, with its number, is in [`docs/PATCH_HISTORY.md`](docs/PATCH_HISTORY.md). The numbers in brackets below point there.
+This covers the code in this repository: **Beta 0.901** (20 December 2026), with Beta 0.901 and Beta 0.90 in their own sections below. Beta 0.88 (12 December 2026) was everything up to change 8146 plus the launcher updater (8800–8805), the save / load screen work (8609–8611, 9000–9010), FSR updates (8003–8006) and the film grain setting move (8007). Every item has an off switch for testing, and the full technical history of every change, with its number, is in [`docs/PATCH_HISTORY.md`](docs/PATCH_HISTORY.md). The numbers in brackets below point there.
 
 ---
 
-## Next release
+## Beta 0.901 (20 December 2026)
+
+- **Each platform updates from its own file:** the launcher's Update now only takes this platform's release file: Windows `SHO_Native_Port_Windows.zip`, Linux AppImage `SHO_Native_Port_Linux.AppImage`, Linux game folder `SHO_Native_Port_Linux.tar.xz`. On Linux, Update now installs the new version instead of only opening the release page; settings, saves and PSP files are never overwritten and the old files are kept. A file name with the version in it also works (`SHO_Native_Port_Windows_Beta_0.901.zip`). [8806, 8809]
+- **Version letters count:** a version like 0.90a is now newer than 0.90. [8809]
+- **Linux build fills the game folder:** `build.sh` now puts the launcher, the debug tools and the game's fonts and other files into `build/pc` on a fresh build, not only `sho` (as `build.bat` does on Windows). [6507]
+- Version number Beta 0.901. [8810]
+
+## Beta 0.90 (20 December 2026)
 
 - **PC Settings split into Video and Graphics pages:** the old "Display & Graphics" page is now two pages, Video and Graphics, in the game's PC Settings and in the launcher. [9100]
 - **Saving is fully native:** the PS2 memory card drivers no longer load and the old card image is never opened. Saves stay as `N.sav` files, and old saves load as before. [9400]

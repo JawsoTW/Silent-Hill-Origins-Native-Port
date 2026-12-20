@@ -20,6 +20,15 @@ bool shoUpdateCheckFile(const std::filesystem::path &file, long long size, const
 bool shoUpdateInstall(const std::filesystem::path &zip, const std::filesystem::path &gameDir, const std::string &oldVersion, int &done, std::string &why);
 bool shoUpdateStartLauncher(const std::filesystem::path &exe, std::string &why);
 void shoUpdateOpenPage(const std::string &url);
+// port 8809: each platform updates from its own release file, never another platform's:
+//   Windows                         SHO_Native_Port_Windows.zip      (the game folder's files swapped in)
+//   Linux, run from the AppImage    SHO_Native_Port_Linux.AppImage   (the AppImage file itself replaced)
+//   Linux, run from a game folder   SHO_Native_Port_Linux.tar.xz     (the game folder's files swapped in)
+// A name with more after it works too (SHO_Native_Port_Linux_Beta_0.91.tar.xz), as long as the ending is the same
+std::string shoUpdateAssetName();
+std::filesystem::path shoUpdateAppImage(); // the AppImage this launcher was started from ("" = none)
+// where the download goes: beside the AppImage for an AppImage (so it can be renamed into place), else updates/
+std::filesystem::path shoUpdateDownloadPath(const std::filesystem::path &gameDir, const std::string &assetName);
 // port 8803: a folder standing in for GitHub (update.ini test_source=, for testing the updater without a release):
 // its latest.json is read as GitHub's answer and a download address that isn't https:// is a file in that folder.
 // Empty = GitHub (the default)

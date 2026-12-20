@@ -2698,7 +2698,7 @@ namespace
         {
             ShoUpdateRelease r;
             std::string why;
-            if (!shoUpdateFetchLatest(repo, SHO_UPDATE_ASSET, r, why))
+            if (!shoUpdateFetchLatest(repo, shoUpdateAssetName(), r, why)) // port 8809: this platform's own release file
             {
                 std::fprintf(stderr, "launcher: port 8801: no update check (%s)\n", why.c_str());
                 {
@@ -2740,7 +2740,7 @@ namespace
         g_upd.worker = std::thread([dir, r]
         {
             std::string why;
-            const fs::path zip = dir / "updates" / SHO_UPDATE_ASSET;
+            const fs::path zip = shoUpdateDownloadPath(dir, shoUpdateAssetName()); // port 8809 (beside the AppImage for one)
             int files = 0;
             bool ok = shoUpdateDownload(r.assetUrl, zip, g_upd.got, g_upd.total, g_upd.cancel, why) && shoUpdateCheckFile(zip, r.assetSize, r.assetDigest, why);
             if (ok)
@@ -2800,7 +2800,7 @@ namespace
         say("update test: CHECK OK: newest release " + r.tag + " \"" + r.title + "\", page " + r.page);
         say("update test: update_note.txt says latest=" + note.latest + " (the main menu shows: " +
             (sho8800::newerThanThis(note).empty() ? std::string("version only") : "UPDATE " + sho8800::newerThanThis(note) + " AVAILABLE") + ")");
-        say("update test: its " + std::string(SHO_UPDATE_ASSET) + ": " + (r.assetUrl.empty() ? std::string("NOT in the release") : r.assetUrl + " (" + std::to_string(r.assetSize) + " bytes, digest " + (r.assetDigest.empty() ? std::string("none") : r.assetDigest) + ")"));
+        say("update test: its " + shoUpdateAssetName() + ": " + (r.assetUrl.empty() ? std::string("NOT in the release") : r.assetUrl + " (" + std::to_string(r.assetSize) + " bytes, digest " + (r.assetDigest.empty() ? std::string("none") : r.assetDigest) + ")"));
         if (g_upd.phase.load() != Updater::kNewer)
         {
             say("update test: not newer than this version: nothing to install");
@@ -2832,7 +2832,8 @@ namespace
     // top right, on PC SETTINGS' line. With a newer version known it updates at once; otherwise it asks GitHub again
     // and updates if it finds one (the line under the buttons says when there's nothing newer or GitHub can't be
     // reached). Greyed while it checks, downloads or installs, and while the PSP files are built. Not there with
-    // PS2X_8801_OFF=1. Linux: a newer version's page opens instead (the release zip is the Windows game).
+    // PS2X_8801_OFF=1. Port 8809: Linux updates too, from its own release file (the AppImage, or the game folder's
+    // .tar.xz); a release without this platform's file opens its page instead.
     void drawUpdateButton(App &a, float scale, float y)
     {
         if (updaterOff())
@@ -3245,12 +3246,10 @@ int main(int argc, char **argv)
             }
             if (g_upd.phase.load() == Updater::kNewer)
             {
-#if defined(_WIN32)
-                if (!r.assetUrl.empty())
+                if (!r.assetUrl.empty()) // port 8809: Linux as well (its own file)
                     updateInstallStart(a);
                 else
-#endif
-                    shoUpdateOpenPage(r.page); // (no game zip in the release, or Linux: its page)
+                    shoUpdateOpenPage(r.page); // (no file for this platform in the release: its page)
             }
             else
             {
@@ -3263,7 +3262,9 @@ int main(int argc, char **argv)
         if (g_upd.phase.load() == Updater::kInstalled)
         {
             std::string why;
-            const fs::path next = a.dir / (fs::exists(a.dir / "launcher.exe") ? "launcher.exe" : "launcher");
+            fs::path next = a.dir / (fs::exists(a.dir / "launcher.exe") ? "launcher.exe" : "launcher");
+            if (!shoUpdateAppImage().empty())
+                next = shoUpdateAppImage(); // port 8809: the new AppImage (its AppRun copies the new game files in first)
             if (shoUpdateStartLauncher(next, why))
                 a.quit = true;
             else

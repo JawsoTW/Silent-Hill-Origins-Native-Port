@@ -380,6 +380,15 @@ if [ -f "$OUT/build.ninja" ] && [ "$CMAKECACHED" != "$CMAKEREAL" ]; then
   echo "cmake moved ($CMAKECACHED -> $CMAKEREAL): configuring again" >> "$LOG"
   rm -f "build/cmake$SUF.stamp"
 fi
+# port 6507 (12-20): build/pc must exist before cmake runs. The runtime's CMake only adds its copy steps into the game
+# folder (debug/libsho_debug.so, debug/sho_autotest + autotest/, launcher, gamedata/hd_fonts) when it finds
+# "build/pc/.." as a folder; Windows reads that path even with no build\pc yet, Linux doesn't, so a fresh Linux build
+# put none of them in build/pc. A build folder made without those steps is configured once more
+mkdir -p build/pc
+if [ -f "$OUT/build.ninja" ] && ! grep -q "port 6400: debug tools" "$OUT/build.ninja"; then
+  echo "port 6507: $OUT has no copy steps into build/pc: configuring again" >> "$LOG"
+  rm -f "build/cmake$SUF.stamp"
+fi
 if [ -f "$OUT/build.ninja" ] && "$PY" tools/prepare.py stamp check "build/cmake$SUF.stamp" "$C/build/cmake_args$SUF.txt" "$C/$P/.sho_clean_base" >/dev/null 2>&1; then
   echo "[3/4] Configuring   skipped, settings unchanged"; echo "[3/4] skipped: cmake settings unchanged" >> "$LOG"
 else
@@ -393,7 +402,28 @@ EXE=$(find "$OUT" -name sho_game -type f | head -1)
 mkdir -p build/pc
 cp -f "$EXE" build/pc/sho || fail "could not copy sho: is the game still running?"
 # shared libraries next to the runner (SYSTEMCC=1 builds with a shared FFmpeg), if any
-find "$(dirname "$EXE")" -maxdepth 1 -name '*.so*' -exec cp -f {} build/pc/ \;
+find "$(dirname "$EXE")" -maxdepth 1 -name '*.so*' ! -name 'libsho_debug*' -exec cp -f {} build/pc/ \;
+# port 7920: psp_tool goes to build/pc/tools (its CMake post-build step copies it there when it is linked; this copies
+# it on every build, as build.bat does), so build/pc works on its own. An old build/pc/psp_tool is moved (not
+# deleted) to build/old_tools/<time>, so nothing finds a stale copy
+PT=$(find "$OUT" -name psp_tool -type f -perm -u+x 2>/dev/null | head -1)
+if [ -n "$PT" ]; then
+  mkdir -p build/pc/tools
+  cp -f "$PT" build/pc/tools/psp_tool || echo "  could not copy tools/psp_tool (is it running?)"
+fi
+# port 6507: the launcher copied on every build too, as build.bat does (port 7700); the debug tools library goes in
+# build/pc/debug (where the game looks for it), not next to sho (left out of the *.so copy above)
+LA=$(find "$OUT" -name launcher -type f -perm -u+x 2>/dev/null | head -1)
+[ -n "$LA" ] && { cp -f "$LA" build/pc/launcher || echo "  could not copy launcher (is it running?)"; }
+DBG=$(find "$OUT" -name libsho_debug.so -type f 2>/dev/null | head -1)
+if [ -n "$DBG" ]; then
+  mkdir -p build/pc/debug && cp -f "$DBG" build/pc/debug/ || echo "  could not copy debug/libsho_debug.so"
+fi
+if [ -f build/pc/psp_tool ]; then
+  OLDTOOLS="build/old_tools/$(date +%Y%m%d_%H%M%S)"
+  echo "  moving the old build/pc/psp_tool to $OLDTOOLS (psp_tool is in build/pc/tools now) ..."
+  mkdir -p "$OLDTOOLS" && mv -f build/pc/psp_tool "$OLDTOOLS/" >> "$LOG" 2>&1
+fi
 echo "compiler: $COMPILERNAME" >> "$LOG"
 echo BUILD_FINISHED >> "$LOG"
 echo "Build finished: build/pc/sho"
