@@ -1,0 +1,2 @@
+# port 12608: the PSP switch series (autotest_psp_bisect.bat): one spot, the elevator car (one picture ~10 s in)
+room_ho_1_elevator

@@ -17,6 +17,10 @@ namespace ps2x::gfxvk
 bool wanted();                      // sho_pc.ini vulkan_native=1 (or PS2X_8501_NATIVE=1) and PS2X_8501_OFF not set
 bool start(SDL_Window *window, bool vsync); // the device on the window (false: OpenGL / SDL_GPU as before)
 bool on();
+// port 10514: the drawing layer's own Vulkan path (menus, 2D, its pictures) is used: false while native VULKAN sends
+// the drawing layer through the shared base's OpenGL front end like OPENGL (10510) and DIRECTX 9 (10513) do
+bool layer();
+bool layerOnBase10514(); // native VULKAN with the drawing layer going through the shared base (PS2X_10514_OFF=1: never)
 void stop();
 void setVsync(bool on);
 void windowResized(int pixelWidth, int pixelHeight);

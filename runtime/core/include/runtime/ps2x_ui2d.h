@@ -25,6 +25,7 @@ struct Ps2xUi2DTexture
     std::vector<uint8_t> rgba; // as GS memory holds it: alpha 0x80 = opaque, colours 0..255
     bool hdFont = false;       // port 2800: the HD letters' atlas (drawn bilinear with mipmaps)
     bool greyAlpha = false;    // port 2801: rgba holds 2 bytes a texel (grey, alpha), drawn as (grey, grey, grey, alpha)
+    bool mips11900 = false;    // port 11900: given smaller copies (mipmaps) and read from them when drawn smaller (the joined map)
 };
 
 struct Ps2xUi2DVertex

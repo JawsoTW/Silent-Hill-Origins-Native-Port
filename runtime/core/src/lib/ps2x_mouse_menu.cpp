@@ -1618,6 +1618,53 @@ namespace
 
 // once a frame on the main thread, after the picture is shown: the game's menus. fx..fh: where the PS2's 512 x 448
 // picture is in the window (in the mouse's pixels). pcScreen: the PC SETTINGS screen is up (it does its own).
+// port 11001 (automatic test runs: the script's select / waitfocus): the highlighted menu item's name, as this frame
+// found it, and when (a name older than half a second counts as no menu)
+namespace
+{
+std::mutex g_focusMutex11001;
+std::string g_focus11001;
+std::chrono::steady_clock::time_point g_focusAt11001{};
+std::vector<std::string> g_items11009; // port 11009: the menu's items with links, top to bottom (then left to right)
+// port 11017 (Vulkan run 008: the hospital elevator's panel "hospital_lift_screen" opened, but it is no menu (its
+// buttons have no links), so the script's waitfocus * never saw it): the shown screen's own name, menu or not
+std::string g_screen11017;
+std::chrono::steady_clock::time_point g_screenAt11017{};
+void noteScreen11017(const std::string &name)
+{
+    std::lock_guard<std::mutex> lock(g_focusMutex11001);
+    g_screen11017 = name;
+    g_screenAt11017 = std::chrono::steady_clock::now();
+}
+void noteFocus11001(const std::string &name)
+{
+    std::lock_guard<std::mutex> lock(g_focusMutex11001);
+    g_focus11001 = name;
+    g_focusAt11001 = std::chrono::steady_clock::now();
+}
+} // namespace
+std::vector<std::string> ps2xMenuItems11009() // port 11009
+{
+    std::lock_guard<std::mutex> lock(g_focusMutex11001);
+    if (std::chrono::steady_clock::now() - g_focusAt11001 > std::chrono::milliseconds(500))
+        return {};
+    return g_items11009;
+}
+std::string ps2xMenuScreen11017() // port 11017 ("" when none shows; older than half a second counts as none)
+{
+    std::lock_guard<std::mutex> lock(g_focusMutex11001);
+    if (std::chrono::steady_clock::now() - g_screenAt11017 > std::chrono::milliseconds(500))
+        return std::string();
+    return g_screen11017;
+}
+std::string ps2xMenuFocus11001()
+{
+    std::lock_guard<std::mutex> lock(g_focusMutex11001);
+    if (std::chrono::steady_clock::now() - g_focusAt11001 > std::chrono::milliseconds(500))
+        return std::string();
+    return g_focus11001;
+}
+
 void ps2xMouseMenuFrame(const uint8_t *rdram, float fx, float fy, float fw, float fh, bool pcScreen)
 {
     const Guest g{rdram};
@@ -1784,6 +1831,22 @@ void ps2xMouseMenuFrame(const uint8_t *rdram, float fx, float fy, float fw, floa
     const bool menu = focusAt < items.size() && hasLinks(items[focusAt]);
     ps2xMouseSetMenuUp(menu);
     g_escIsBack.store(menu && directOn(), std::memory_order_relaxed); // port 4300
+    noteFocus11001(menu && focusAt < items.size() ? items[focusAt].name : std::string()); // port 11001
+    noteScreen11017(g.str(g.u32(screen + 0x48u))); // port 11017
+    {
+        // port 11009: the items in screen order (the order DOWN goes through), for the script's counted presses
+        std::vector<const Item *> order;
+        if (menu)
+            for (const Item &it : items)
+                if (hasLinks(it))
+                    order.push_back(&it);
+        std::stable_sort(order.begin(), order.end(), [](const Item *a, const Item *b) { return a->y0 != b->y0 ? a->y0 < b->y0 : a->x0 < b->x0; });
+        std::vector<std::string> names;
+        for (const Item *it : order)
+            names.push_back(it->name);
+        std::lock_guard<std::mutex> lock(g_focusMutex11001);
+        g_items11009.swap(names);
+    }
     if (screen != s_lastScreen && s_logged < 40)
     {
         ++s_logged;
@@ -2178,12 +2241,24 @@ bool ps2xMousePanelSize7208(float &w, float &h, float &tipU, float &tipV)
     return w > 1.0f && h > 1.0f;
 }
 
+// port 11020: the test script's "point x y": the panel pointer goes there next DrawMarker, as a mouse move (7207)
+// puts it (still kept in the panel by ClampView's limits). Works with PS2X_7207_OFF=1 too (the script asked for it)
+static std::atomic<bool> g_forced11020{false};
+void ps2xMousePanelSet11020(float x, float y)
+{
+    g_markX7207.store(x, std::memory_order_relaxed);
+    g_markY7207.store(y, std::memory_order_relaxed);
+    g_forced11020.store(true, std::memory_order_relaxed);
+    g_markMoves7207.fetch_add(1u, std::memory_order_relaxed);
+}
+
 bool ps2xMousePanelPoint7207(float &x, float &y)
 {
     static uint32_t s_seen = 0;
     g_panelMs7207.store(nowMs(), std::memory_order_relaxed);
-    if (off7207())
+    if (off7207() && !g_forced11020.load(std::memory_order_relaxed)) // (port 11020: the script's point still goes)
         return false;
+    g_forced11020.store(false, std::memory_order_relaxed);
     const uint32_t m = g_markMoves7207.load(std::memory_order_relaxed);
     if (m == s_seen)
         return false;

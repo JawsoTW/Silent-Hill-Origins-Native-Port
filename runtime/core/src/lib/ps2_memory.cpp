@@ -1,11 +1,15 @@
 #include "ps2x_mem_5900.h" // sho port 5900
 #include "native/ps2x_mem_9700.h" // port 9700: the PS2 memories zeroed from the system
+#include "native/ps2x_allocs_12401.h" // port 12401: what is asked for per frame (log)
+#include "native/ps2x_hwuse_12400.h" // port 12400: who still uses the scratchpad, VU0, VU1, sound voices (log)
+#include "native/ps2x_limits_12100.h" // port 12100: no PS2 size limits left in the native pieces
 #include "runtime/ps2_memory.h"
 #include "runtime/ps2_address.h"
 #include "runtime/gs/gs_frontend.h"
 #include "ps2_log.h"
 #include "ps2_runtime.h"
 #include <cstdio>
+static bool scratchpadOnDemand12415(); // port 12415 (below)
 #include <chrono>  // port 9610
 #include <cstdlib> // port 9610
 #include <array>
@@ -54,6 +58,45 @@ static int on9610(void)
     }
     return s_on && ps2xGsFrontOff5527();
 }
+// port 12434: the byte buffers that DMA chain transfers are gathered into (and the copies of plain transfers for the
+// graphics thread) come from a small shelf of emptied buffers, and go back to it once the graphics thread has sent
+// them (12433's job records), so a chain no longer regrows its buffer from nothing many times over (Ally run 142 call
+// chains: vector<uchar> insert under writeIORegister, ~78 MB asked for in motel_boss). Same bytes, same order.
+// At most 64 buffers of up to 1 MB each are kept. PS2X_12434_OFF=1: new buffers each time, as before.
+static bool on12434()
+{
+    static const bool on = [] {
+        const char *e = std::getenv("PS2X_12434_OFF");
+        return !(e && e[0] == '1');
+    }();
+    return on;
+}
+static std::mutex g_bytesLock12434;
+static std::vector<std::vector<uint8_t>> g_spareBytes12434;
+static void takeSpareBytes12434(std::vector<uint8_t> &into) // into: an empty buffer
+{
+    if (!on12434() || into.capacity() != 0u)
+        return;
+    std::lock_guard<std::mutex> lock(g_bytesLock12434);
+    if (!g_spareBytes12434.empty())
+    {
+        into.swap(g_spareBytes12434.back());
+        g_spareBytes12434.pop_back();
+    }
+}
+static void giveBackBytes12434(std::vector<uint8_t> &bytes)
+{
+    if (!on12434() || bytes.capacity() == 0u || bytes.capacity() > (1u << 20))
+        return;
+    bytes.clear();
+    std::lock_guard<std::mutex> lock(g_bytesLock12434);
+    if (g_spareBytes12434.size() < 64u)
+    {
+        g_spareBytes12434.emplace_back();
+        g_spareBytes12434.back().swap(bytes);
+    }
+}
+
 void ps2xKickBegin9610(void)
 {
     t_ps2xDone9610 = 0u;
@@ -185,6 +228,8 @@ namespace
         {
             s_fbp[which] = fbp;
             g_ps2xGsDisplayFlips.fetch_add(1u, std::memory_order_relaxed);
+            ps2xAlloc12401Frame(static_cast<unsigned long long>(ps2xRoomLoadCount5908())); // port 12401
+            ps2xUse12400Frame(); // port 12400
         }
     }
 
@@ -392,6 +437,7 @@ PS2Memory::~PS2Memory()
 
 bool PS2Memory::initialize(size_t ramSize)
 {
+    ps2xLimitsInit12100(); // port 12100
     auto cleanup = [this]()
     {
         freeBlock9700(m_rdram); // port 9700
@@ -443,9 +489,13 @@ bool PS2Memory::initialize(size_t ramSize)
         }
 
         // Allocate scratchpad
-        m_scratchpad = new uint8_t[PS2_SCRATCHPAD_SIZE];
-        std::memset(m_scratchpad, 0, PS2_SCRATCHPAD_SIZE);
-        ps2SetScratchpadHostPtr(m_scratchpad);
+        // port 12415: only with PS2X_12415_OFF=1; otherwise made by the first thing that still needs it
+        if (!scratchpadOnDemand12415())
+        {
+            m_scratchpad = new uint8_t[PS2_SCRATCHPAD_SIZE]; // PS2-LIMIT-KEPT: the emulated scratchpad itself, only for a stray user (12415)
+            std::memset(m_scratchpad, 0, PS2_SCRATCHPAD_SIZE); // PS2-LIMIT-KEPT: the emulated scratchpad itself, only for a stray user (12415)
+            ps2SetScratchpadHostPtr(m_scratchpad);
+        }
 
         // Initialize EE TLB entries (R5900 has 48 entries).
         m_tlbEntries.assign(48, TLBEntry{0, 0, 0, false});
@@ -693,6 +743,36 @@ uint64_t PS2Memory::cyclesUntilNextEeTimerInterrupt() const noexcept
     return nearest;
 }
 
+// port 12415: the scratchpad made only when something still needs it (see ps2_memory.h)
+static bool scratchpadOnDemand12415()
+{
+    static const bool on = []
+    {
+        const char *e = std::getenv("PS2X_12415_OFF");
+        return !(e && e[0] == '1');
+    }();
+    return on;
+}
+uint8_t *ps2xScratchpadOnDemand12415(uint32_t addr, const char *who)
+{
+    static std::mutex s_lock;
+    std::lock_guard<std::mutex> lock(s_lock);
+    if (uint8_t *p = ps2GetScratchpadHostPtr())
+        return p;
+    uint8_t *p = new uint8_t[PS2_SCRATCHPAD_SIZE](); // zeroed, kept for the run; PS2-LIMIT-KEPT: the emulated scratchpad itself, only for a stray user
+    ps2SetScratchpadHostPtr(p);
+    std::fprintf(stderr, "[mem] port 12415: the PS2 scratchpad was still needed (address 0x%x, %s): made it now\n", addr,
+                 who ? who : "?");
+    return p;
+}
+uint8_t *PS2Memory::spr12415(int line)
+{
+    char where[48];
+    std::snprintf(where, sizeof where, "ps2_memory.cpp line %d", line);
+    uint8_t *p = ps2GetScratchpadHostPtr();
+    return p ? p : ps2xScratchpadOnDemand12415(0u, where);
+}
+
 bool PS2Memory::isScratchpad(uint32_t address) const
 {
     return ps2IsScratchpadAddress(address);
@@ -855,7 +935,8 @@ uint8_t PS2Memory::read8(uint32_t address)
 
     if (scratch)
     {
-        return m_scratchpad[physAddr];
+        ps2xSprCount12400(1, physAddr); // port 12400
+        return spr12415(__LINE__)[physAddr];
     }
     if (physAddr < g_ps2xRamBytes9711)
     {
@@ -891,7 +972,8 @@ uint16_t PS2Memory::read16(uint32_t address)
 
     if (scratch)
     {
-        return loadScalar<uint16_t>(m_scratchpad, physAddr, PS2_SCRATCHPAD_SIZE, "read16 scratchpad", address);
+        ps2xSprCount12400(1, physAddr); // port 12400
+        return loadScalar<uint16_t>(spr12415(__LINE__), physAddr, PS2_SCRATCHPAD_SIZE, "read16 scratchpad", address); // PS2-LIMIT-KEPT: the emulated scratchpad itself, only for a stray user (12415)
     }
     if (physAddr < g_ps2xRamBytes9711)
     {
@@ -944,7 +1026,8 @@ uint32_t PS2Memory::read32(uint32_t address)
 
     if (scratch)
     {
-        return loadScalar<uint32_t>(m_scratchpad, physAddr, PS2_SCRATCHPAD_SIZE, "read32 scratchpad", address);
+        ps2xSprCount12400(1, physAddr); // port 12400
+        return loadScalar<uint32_t>(spr12415(__LINE__), physAddr, PS2_SCRATCHPAD_SIZE, "read32 scratchpad", address); // PS2-LIMIT-KEPT: the emulated scratchpad itself, only for a stray user (12415)
     }
     if (physAddr < g_ps2xRamBytes9711)
     {
@@ -989,7 +1072,8 @@ uint64_t PS2Memory::read64(uint32_t address)
 
     if (scratch)
     {
-        return loadScalar<uint64_t>(m_scratchpad, physAddr, PS2_SCRATCHPAD_SIZE, "read64 scratchpad", address);
+        ps2xSprCount12400(1, physAddr); // port 12400
+        return loadScalar<uint64_t>(spr12415(__LINE__), physAddr, PS2_SCRATCHPAD_SIZE, "read64 scratchpad", address); // PS2-LIMIT-KEPT: the emulated scratchpad itself, only for a stray user (12415)
     }
     if (physAddr < g_ps2xRamBytes9711)
     {
@@ -1025,8 +1109,9 @@ __m128i PS2Memory::read128(uint32_t address)
 
     if (scratch)
     {
+        ps2xSprCount12400(1, physAddr); // port 12400
         inRange(physAddr, sizeof(__m128i), PS2_SCRATCHPAD_SIZE, "read128 scratchpad", address);
-        return _mm_loadu_si128(reinterpret_cast<__m128i *>(&m_scratchpad[physAddr]));
+        return _mm_loadu_si128(reinterpret_cast<__m128i *>(&spr12415(__LINE__)[physAddr]));
     }
     if (physAddr < g_ps2xRamBytes9711)
     {
@@ -1053,7 +1138,8 @@ void PS2Memory::write8(uint32_t address, uint8_t value)
 
     if (scratch)
     {
-        m_scratchpad[physAddr] = value;
+        ps2xSprCount12400(1, physAddr); // port 12400
+        spr12415(__LINE__)[physAddr] = value;
     }
     else if (physAddr < g_ps2xRamBytes9711)
     {
@@ -1097,7 +1183,8 @@ void PS2Memory::write16(uint32_t address, uint16_t value)
 
     if (scratch)
     {
-        storeScalar<uint16_t>(m_scratchpad, physAddr, PS2_SCRATCHPAD_SIZE, value, "write16 scratchpad", address);
+        ps2xSprCount12400(1, physAddr); // port 12400
+        storeScalar<uint16_t>(spr12415(__LINE__), physAddr, PS2_SCRATCHPAD_SIZE, value, "write16 scratchpad", address); // PS2-LIMIT-KEPT: the emulated scratchpad itself, only for a stray user (12415)
     }
     else if (physAddr < g_ps2xRamBytes9711)
     {
@@ -1165,7 +1252,8 @@ void PS2Memory::write32(uint32_t address, uint32_t value)
 
     if (scratch)
     {
-        storeScalar<uint32_t>(m_scratchpad, physAddr, PS2_SCRATCHPAD_SIZE, value, "write32 scratchpad", address);
+        ps2xSprCount12400(1, physAddr); // port 12400
+        storeScalar<uint32_t>(spr12415(__LINE__), physAddr, PS2_SCRATCHPAD_SIZE, value, "write32 scratchpad", address); // PS2-LIMIT-KEPT: the emulated scratchpad itself, only for a stray user (12415)
     }
     else if (physAddr < g_ps2xRamBytes9711)
     {
@@ -1228,7 +1316,8 @@ void PS2Memory::write64(uint32_t address, uint64_t value)
 
     if (scratch)
     {
-        storeScalar<uint64_t>(m_scratchpad, physAddr, PS2_SCRATCHPAD_SIZE, value, "write64 scratchpad", address);
+        ps2xSprCount12400(1, physAddr); // port 12400
+        storeScalar<uint64_t>(spr12415(__LINE__), physAddr, PS2_SCRATCHPAD_SIZE, value, "write64 scratchpad", address); // PS2-LIMIT-KEPT: the emulated scratchpad itself, only for a stray user (12415)
     }
     else if (physAddr < g_ps2xRamBytes9711)
     {
@@ -1288,8 +1377,9 @@ void PS2Memory::write128(uint32_t address, __m128i value)
 
     if (scratch)
     {
+        ps2xSprCount12400(1, physAddr); // port 12400
         inRange(physAddr, sizeof(__m128i), PS2_SCRATCHPAD_SIZE, "write128 scratchpad", address);
-        _mm_storeu_si128(reinterpret_cast<__m128i *>(&m_scratchpad[physAddr]), value);
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(&spr12415(__LINE__)[physAddr]), value);
     }
     else if (physAddr < g_ps2xRamBytes9711)
     {
@@ -1554,6 +1644,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                     const bool tieEnabled = (chcr & (1u << 7)) != 0u;
                     const int kMaxChainTags = 4096;
                     std::vector<uint8_t> chainBuf;
+                    takeSpareBytes12434(chainBuf); // port 12434: an emptied buffer that has already grown
 
                     auto appendData = [&](uint32_t srcAddr, uint32_t qwCount)
                     {
@@ -1566,7 +1657,8 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                         uint32_t maxSz2;
                         if (scratch)
                         {
-                            base2 = m_scratchpad;
+                            ps2xSprCount12400(5, src); // port 12400: chain data in the scratchpad
+                            base2 = spr12415(__LINE__);
                             maxSz2 = PS2_SCRATCHPAD_SIZE;
                         }
                         else
@@ -1596,7 +1688,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                         const bool tagScratch = isScratchpad(localTagAddr);
                         tagPhys = translateAddress(localTagAddr);
 
-                        const uint8_t *localBase = tagScratch ? m_scratchpad : m_rdram;
+                        const uint8_t *localBase = tagScratch ? spr12415(__LINE__) : m_rdram;
                         const uint32_t localMax = tagScratch ? PS2_SCRATCHPAD_SIZE : g_ps2xRamBytes9711;
                         if (tagPhys + 16u > localMax)
                             return;
@@ -1630,7 +1722,8 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                         uint32_t tagMax;
                         if (tagInSPR)
                         {
-                            tagBase = m_scratchpad;
+                            ps2xSprCount12400(5, physTag); // port 12400: chain tag in the scratchpad
+                            tagBase = spr12415(__LINE__);
                             tagMax = PS2_SCRATCHPAD_SIZE;
                         }
                         else
@@ -1822,9 +1915,10 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
         return false;
 
     const bool fromScratchpad = channelBase == kSprFromChannel;
+    ps2xSprCount12400(fromScratchpad ? 3 : 4, originalSadr); // port 12400: scratchpad DMA out / in
     // sho patch 0088: a scratchpad -> RAM copy writes game memory without a store instruction (see ps2NoteHostWrite)
     if (fromScratchpad && byteCount != 0u && originalSadr + byteCount <= PS2_SCRATCHPAD_SIZE)
-        ps2NoteHostWrite(mainOffset, byteCount, m_scratchpad + originalSadr, "scratchpad->RAM DMA");
+        ps2NoteHostWrite(mainOffset, byteCount, spr12415(__LINE__) + originalSadr, "scratchpad->RAM DMA");
     else if (fromScratchpad && byteCount != 0u)
         ps2NoteHostWrite(mainOffset, byteCount, nullptr, "scratchpad->RAM DMA");
     uint32_t scratchOffset = originalSadr;
@@ -1836,12 +1930,12 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
         const uint32_t chunk = std::min(bytesLeft, scratchChunk);
         if (fromScratchpad)
         {
-            std::memcpy(m_rdram + mainOffset + copied, m_scratchpad + scratchOffset, chunk);
+            std::memcpy(m_rdram + mainOffset + copied, spr12415(__LINE__) + scratchOffset, chunk);
             markModified(mainOffset + copied, chunk);
         }
         else
         {
-            std::memcpy(m_scratchpad + scratchOffset, m_rdram + mainOffset + copied, chunk);
+            std::memcpy(spr12415(__LINE__) + scratchOffset, m_rdram + mainOffset + copied, chunk);
         }
 
         copied += chunk;
@@ -1872,6 +1966,96 @@ void PS2Memory::completeDmacChannel(uint32_t channelBase, uint32_t cause)
     m_ioRegisters[kDStat] = dstat;
     queueCompletedDmacCause(cause);
 }
+
+namespace
+{
+// port 12427: the GIF / VIF1 transfer lists handed to the graphics thread come back to a few spare lists when it
+// is done with them, and the next frame's lists are taken from there, so the list itself isn't made anew on the PC
+// heap every hand-over (run 124 call chains #7: PendingTransfer list growth). Same transfers, same order.
+// PS2X_12427_OFF=1: new lists each time, as before.
+using Transfers12427 = std::vector<PS2Memory::PendingTransfer>;
+std::mutex g_spareLock12427;
+std::vector<Transfers12427> g_spare12427;
+bool on12427()
+{
+    static const bool on = [] {
+        const char *e = std::getenv("PS2X_12427_OFF");
+        return !(e && e[0] == '1');
+    }();
+    return on;
+}
+void takeSpareTransfers12427(Transfers12427 &into)
+{
+    std::lock_guard<std::mutex> lock(g_spareLock12427);
+    if (!g_spare12427.empty() && into.capacity() == 0u)
+    {
+        into.swap(g_spare12427.back());
+        g_spare12427.pop_back();
+    }
+}
+void giveBackTransfers12427(Transfers12427 &list)
+{
+    list.clear(); // (each transfer's copied bytes go now, as before)
+    if (list.capacity() == 0u || list.capacity() > 4096u)
+        return;
+    std::lock_guard<std::mutex> lock(g_spareLock12427);
+    if (g_spare12427.size() < 16u)
+    {
+        g_spare12427.emplace_back();
+        g_spare12427.back().swap(list);
+    }
+}
+// port 12433: one hand-over's two lists travel together in a job record from a small pool, and the job posted to
+// the graphics thread holds only the record's address (small enough for std::function to keep inside itself), so a
+// hand-over makes no shared list holders or job copy on the PC heap (Ally run 140 call chains #3/#4, still left with
+// 12427). Same transfers, same order, the copied bytes freed when they were before. PS2X_12433_OFF=1: as with 12427.
+struct TransferJob12433
+{
+    Transfers12427 gif, vif1;
+};
+std::mutex g_jobLock12433;
+std::vector<TransferJob12433 *> g_spareJobs12433;
+bool on12433()
+{
+    static const bool on = [] {
+        const char *e = std::getenv("PS2X_12433_OFF");
+        return !(e && e[0] == '1');
+    }();
+    return on;
+}
+TransferJob12433 *takeTransferJob12433()
+{
+    {
+        std::lock_guard<std::mutex> lock(g_jobLock12433);
+        if (!g_spareJobs12433.empty())
+        {
+            TransferJob12433 *job = g_spareJobs12433.back();
+            g_spareJobs12433.pop_back();
+            return job;
+        }
+    }
+    return new TransferJob12433();
+}
+void giveBackTransferJob12433(TransferJob12433 *job)
+{
+    for (PS2Memory::PendingTransfer &p : job->gif) // port 12434: the sent bytes' buffers go back to the shelf
+        giveBackBytes12434(p.chainData);
+    for (PS2Memory::PendingTransfer &p : job->vif1)
+        giveBackBytes12434(p.chainData);
+    job->gif.clear(); // (each transfer's copied bytes go now, as before)
+    job->vif1.clear();
+    if (job->gif.capacity() > 4096u || job->vif1.capacity() > 4096u)
+    {
+        delete job;
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_jobLock12433);
+    if (g_spareJobs12433.size() < 16u)
+        g_spareJobs12433.push_back(job);
+    else
+        delete job;
+}
+} // namespace
 
 void PS2Memory::processPendingTransfers()
 {
@@ -1914,8 +2098,9 @@ void PS2Memory::processPendingTransfers()
                 p.qwc = 0u;
                 return 0u;
             }
-            const uint8_t *base = p.fromScratchpad ? m_scratchpad : m_rdram;
+            const uint8_t *base = p.fromScratchpad ? spr12415(__LINE__) : m_rdram;
             const uint32_t limit = p.fromScratchpad ? PS2_SCRATCHPAD_SIZE : g_ps2xRamBytes9711;
+            takeSpareBytes12434(p.chainData); // port 12434
             p.chainData.reserve(bytesLeft);
             while (bytesLeft >= 16u)
             {
@@ -1933,10 +2118,47 @@ void PS2Memory::processPendingTransfers()
             p.qwc = 0u;
             return p.chainData.size();
         };
+        if (on12433()) // port 12433: the lists go in a pooled job record; the job holds only its address
+        {
+            TransferJob12433 *job = takeTransferJob12433();
+            job->gif.swap(m_pendingGifTransfers); // (the queue gets the record's emptied lists, memory kept)
+            job->vif1.swap(m_pendingVif1Transfers);
+            m_pendingGifTransfers.clear();
+            m_pendingVif1Transfers.clear();
+            size_t bytes = 0u;
+            for (auto &p : job->gif)
+            {
+                bytes += gather(p);
+                m_seenGifCopy = true;
+                m_gifCopyCount.fetch_add(1, std::memory_order_relaxed);
+            }
+            for (auto &p : job->vif1)
+                bytes += gather(p);
+            gfxPostedVif1 = !job->vif1.empty();
+            ps2xGfxPost([this, job]()
+                        {
+                            for (const auto &p : job->gif)
+                                if (p.chainData.size() >= 16u)
+                                    submitGifPacket(GifPathId::Path3, p.chainData.data(), static_cast<uint32_t>(p.chainData.size()), false);
+                            for (const auto &p : job->vif1)
+                                if (!p.chainData.empty())
+                                    processVIF1Data(p.chainData.data(), static_cast<uint32_t>(p.chainData.size()));
+                            if (m_gifArbiter)
+                                m_gifArbiter->drain();
+                            giveBackTransferJob12433(job); },
+                        bytes);
+        }
+        else
+        {
         auto gif = std::make_shared<std::vector<PendingTransfer>>(std::move(m_pendingGifTransfers));
         auto vif1 = std::make_shared<std::vector<PendingTransfer>>(std::move(m_pendingVif1Transfers));
         m_pendingGifTransfers.clear();
         m_pendingVif1Transfers.clear();
+        if (on12427()) // port 12427: the next lists come from the spare ones
+        {
+            takeSpareTransfers12427(m_pendingGifTransfers);
+            takeSpareTransfers12427(m_pendingVif1Transfers);
+        }
         size_t bytes = 0u;
         for (auto &p : *gif)
         {
@@ -1956,8 +2178,14 @@ void PS2Memory::processPendingTransfers()
                             if (!p.chainData.empty())
                                 processVIF1Data(p.chainData.data(), static_cast<uint32_t>(p.chainData.size()));
                         if (m_gifArbiter)
-                            m_gifArbiter->drain(); },
+                            m_gifArbiter->drain();
+                        if (on12427()) // port 12427: the lists go back to the spare ones
+                        {
+                            giveBackTransfers12427(*gif);
+                            giveBackTransfers12427(*vif1);
+                        } },
                     bytes);
+        } // port 12433
     }
 
     for (size_t idx = 0; idx < m_pendingGifTransfers.size(); ++idx)
@@ -1996,7 +2224,7 @@ void PS2Memory::processPendingTransfers()
                         break;
                     m_seenGifCopy = true;
                     m_gifCopyCount.fetch_add(1, std::memory_order_relaxed);
-                    submitGifPacket(GifPathId::Path3, m_scratchpad + srcPhys, chunk, false);
+                    submitGifPacket(GifPathId::Path3, spr12415(__LINE__) + srcPhys, chunk, false);
                     bytesLeft -= chunk;
                     srcPhys += chunk;
                 }
@@ -2056,7 +2284,7 @@ void PS2Memory::processPendingTransfers()
                         chunk = PS2_SCRATCHPAD_SIZE - srcPhys;
                     if (chunk == 0)
                         break;
-                    processVIF0Data(m_scratchpad + srcPhys, chunk);
+                    processVIF0Data(spr12415(__LINE__) + srcPhys, chunk);
                     bytesLeft -= chunk;
                     srcPhys += chunk;
                 }
@@ -2114,7 +2342,7 @@ void PS2Memory::processPendingTransfers()
                         chunk = PS2_SCRATCHPAD_SIZE - srcPhys;
                     if (chunk == 0)
                         break;
-                    processVIF1Data(m_scratchpad + srcPhys, chunk);
+                    processVIF1Data(spr12415(__LINE__) + srcPhys, chunk);
                     bytesLeft -= chunk;
                     srcPhys += chunk;
                 }
@@ -2195,6 +2423,15 @@ void PS2Memory::queueCompletedDmacCause(uint32_t cause)
     }
     std::lock_guard<std::mutex> lock(m_completedDmacMutex);
     m_completedDmacCauses.push_back(cause);
+}
+
+// port 12410: the finished-DMA causes swapped into a list the caller keeps, so neither list is made again each time
+// (consumeCompletedDmacCauses handed out a new list and left an empty one to grow again: steady memory asks)
+void PS2Memory::takeCompletedDmacCauses(std::vector<uint32_t> &into)
+{
+    into.clear();
+    std::lock_guard<std::mutex> lock(m_completedDmacMutex);
+    into.swap(m_completedDmacCauses);
 }
 
 std::vector<uint32_t> PS2Memory::consumeCompletedDmacCauses()
@@ -2387,7 +2624,7 @@ bool PS2Memory::tryProcessNativeGifImageUploadChain(GS &gs, uint32_t tadr, uint3
         {
             const bool scratch = isScratchpad(guestAddr);
             const uint32_t phys = translateAddress(guestAddr);
-            const uint8_t *base = scratch ? m_scratchpad : m_rdram;
+            const uint8_t *base = scratch ? spr12415(__LINE__) : m_rdram;
             const uint32_t limit = scratch ? PS2_SCRATCHPAD_SIZE : g_ps2xRamBytes9711;
             if (!base || phys > limit || bytes > limit - phys)
                 return false;
@@ -2581,7 +2818,7 @@ bool PS2Memory::tryProcessNativeGifPackedChain(GS &gs, uint32_t tadr, uint32_t c
         {
             const bool scratch = isScratchpad(guestAddr);
             const uint32_t phys = translateAddress(guestAddr);
-            const uint8_t *base = scratch ? m_scratchpad : m_rdram;
+            const uint8_t *base = scratch ? spr12415(__LINE__) : m_rdram;
             const uint32_t limit = scratch ? PS2_SCRATCHPAD_SIZE : g_ps2xRamBytes9711;
             if (!base || phys > limit || bytes > limit - phys)
                 return false;

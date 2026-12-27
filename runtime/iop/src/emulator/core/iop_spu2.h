@@ -89,9 +89,20 @@ namespace ps2x::iop::detail
         {
             return m_iopRam9501 && addr < m_iopRamBytes9501 && bytes <= m_iopRamBytes9501 - addr ? m_iopRam9501 + addr : nullptr;
         }
+        // port 12501: MUSIC / EFFECTS / CUTSCENE VOLUME: the voices the music streams play (bit per voice, per core)
+        // and the three gains (0 .. 0x8000, 0x8000 = untouched), set before each render9500 by the native sound
+        void setMix12501(const uint32_t music[2], const int32_t gains[3]) noexcept
+        {
+            m_music12501[0] = music[0];
+            m_music12501[1] = music[1];
+            for (int k = 0; k < 3; ++k)
+                m_gain12501[k] = gains[k] < 0 ? 0 : gains[k] > 0x8000 ? 0x8000 : gains[k];
+        }
 
     private:
         int16_t *m_render9500 = nullptr; // port 9500: where step() writes while render9500 runs
+        uint32_t m_music12501[2] = {0, 0};                 // port 12501
+        int32_t m_gain12501[3] = {0x8000, 0x8000, 0x8000}; // port 12501: music, effects, cutscene
         const uint8_t *m_iopRam9501 = nullptr; // port 9501
         uint32_t m_iopRamBytes9501 = 0;
         struct Envelope

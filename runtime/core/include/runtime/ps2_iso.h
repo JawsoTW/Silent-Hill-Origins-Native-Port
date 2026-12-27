@@ -22,6 +22,14 @@ struct Ps2IsoEntry
 
 // true when PS2X_ISO names a readable ISO 9660 image (checked once)
 bool ps2IsoEnabled();
+// port 13200: the disc is a PS2 disc in the PC's DVD drive (PS2X_ISO = "D:", "/dev/sr0" or "drive"). ps2IsoImage() is
+// then a made-up "<gamedata>/disc drive D.drive" (so files kept next to the disc are found in gamedata): read the disc
+// with ps2IsoRead, never by opening that name.
+bool ps2IsoIsDrive();
+// port 13200: the disc is a PS2 disc in the PC's DVD drive (PS2X_ISO = "D:", "/dev/sr0" or "drive"). ps2IsoImage() is
+// then a made-up "<gamedata>/disc drive D.drive" (so files kept next to the disc are found in gamedata): read the disc
+// with ps2IsoRead, never by opening that name.
+bool ps2IsoIsDrive();
 const std::filesystem::path &ps2IsoImage();
 // a disc path ("\\MODULES\\SIO2MAN.IRX;1", "sh.arc", "cdrom0:\\X"...): case and ";1" don't matter. With
 // leafFallback, a file not found at that path is looked up by its name alone (as the folder mode does)
@@ -33,6 +41,10 @@ uint64_t ps2IsoSize();
 // SOUNDS), 3 PS2X_SOUND_ARC's; and whether the PSP's sound is there (PSP SOUNDS can be switched on). Port 3304: all of
 // it from sound/SH_psp_v2.pak (port 3302).
 int ps2IsoSoundPak();
+// port 12700: the PSP settings in sho_pc.ini put in while the game runs (ram = the game's memory, ramBytes long):
+// 0 nothing changed, 1+ done (from the next file loaded), -1 not now (waits for the next start)
+int ps2IsoPspApplyNow12700(uint8_t *ram, uint32_t ramBytes);
+uint64_t ps2IsoPspAppliedLoads12700(); // room-load count when that was last done (~0 = never)
 bool ps2IsoPspSoundsAvailable();
 // sho patch 0155: whether the PSP's props / rooms / models (in sound/SH_psp_v2.pak since port 3304) for this disc are
 // there (PSP GEOMETRY can be switched on), and whether the SH.ARC read now has the props

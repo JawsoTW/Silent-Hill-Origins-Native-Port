@@ -8,6 +8,7 @@
 #include "ps2x_gfx_ogl.h"
 #include "src/gl/glad/glad.h"
 #include "ps2x_gfx_vk_gl.h" // port 8501
+#include "../native/ps2x_render.h" // port 10516: pxrD3d9On10513
 #include "../platform/ps2x_gl_window.h" // port 9303: hidden helper contexts
 namespace ps2x::glgpu { bool running(); } // port 9303: (ps2x_glgpu.h's)
 #include <cmath>
@@ -858,6 +859,7 @@ struct Warm7608
     uint64_t key = 0;
     uint32_t lastRun = 0;
     uint32_t api = 0; // port 9305: renderers it was asked for on (1 OpenGL, 2 Vulkan, 4 SDL_GPU; 0 = not known yet)
+    uint32_t firstRun = 0; // port 9322: the run it first came on the list (0: not known)
     int state = 0; // 0 waiting to be built, 1 built and kept, 2 asked for / dropped, 3 being built
     unsigned prog = 0;
 };
@@ -876,6 +878,9 @@ struct Pool7608
     std::atomic<bool> building9302{false}; // port 9302: the window is inside one program's build right now
     std::atomic<bool> busy9305{false};     // port 9305: 9303's helpers are building (the screen shows from the start)
     std::atomic<bool> waited9306{false};   // port 9306: the game's wait is over (before it, the screen shows from boot)
+    std::vector<std::pair<uint32_t, uint32_t>> hist9310; // port 9310: the last runs (run number, renderer mark)
+    bool haveHist9310 = false;                           // port 9310: the list came with that history
+    std::atomic<bool> loaded9310{false}; // port 9310: the list is read (the game's wait can't end before it)
     std::chrono::steady_clock::time_point lastSave{};
     double builtMs = 0.0;
     int built = 0, failed = 0;
@@ -944,18 +949,41 @@ constexpr uint32_t kKeepRuns7608 = 30; // (port 9301: was 10; the shared list is
 // "Getting the graphics ready" screen shows as soon as the helpers start, not only once the game waits.
 // PS2X_9305_OFF=1: as 9304
 constexpr uint32_t kMagic9305 = 0x35303339u; // "9305"
-// port 9319 (copy version, without 9310): a program's age only grew in runs where the game didn't ask for it, and
-// most runs (a test that stops at the menu, a run that visits one room) ask for few programs, so most of the list
-// was dropped or left out of the boot build and every room's own programs were built in play again (~100 ms each,
-// window stalls). Now no program of this renderer is dropped or left out of the boot build by its age: every
-// program of this renderer is built at boot and all are kept (older copies of changed shader texts are still
-// dropped, 9305). Programs dropped before come back the next time their room asks for them.
-// PS2X_9319_OFF=1: as before (30 runs kept, 10 built)
-bool off9319()
+// port 9310 (12-19 on the Ally: "Why are so many shaders being built when seeing things for the first time? We
+// solved this once before for the ally"; run 324, OpenGL: freezes up to 10 s in play, 74 of 95 listed programs not
+// built at boot): 9305 counted "the last 10 runs" over every run of every renderer, and the Vulkan test runs in
+// between aged OpenGL's programs out, so they were built in play again. Now the list keeps the last 64 runs with the
+// renderer of each (file "9310"), and a program's age is counted in runs of the renderer that is starting: only this
+// renderer's own runs age its programs. Built at boot: used in this renderer's last 20 runs (PS2X_9305_RUNS=N); kept
+// on the list: used in their renderers' last 30 runs. A list without the history (the first start with 9310) builds
+// every program this renderer ever asked for. PS2X_9310_OFF=1: as 9309 (any renderer's runs count)
+constexpr uint32_t kMagic9310 = 0x30313339u; // "9310"
+// port 9322 (12-24: "keep going through everything on the ally, until you think it's fixed"; Ally autotests
+// 013-016 on OpenGL and PSP Vulkan: the preview's program 17 built in play, ~90 ms, in hospital_boss, butcher_shop,
+// apartments, theater_boss, motel_butcher, dark_streets, puzzle_anatomy, antique_shop): those rooms each use their own
+// copy of program 17's lit program (texts the same but for one big piece), all in use. 9305 took the copy with the
+// older last use for "an older copy of a changed shader" and dropped it at the next boot, so each room's run dropped the
+// copy of the room before (013: "1 older copies dropped" exactly in the runs that built one), and every pass built them
+// all again in play. Now an older copy is dropped only if it wasn't asked for since the newer one came on the list and
+// not in its renderers' last 150 runs either (a real text change: the old one is never asked again; rooms are visited
+// far apart, an autotest pass is ~50 runs; 9310's history now keeps 256 runs); each entry's first run is kept at the end of the file (after 9310's
+// history; older copies of the game read the file as before). An entry from a list without it counts its last use as
+// its first. PS2X_9322_OFF=1: as 9305 (the older copy dropped at once)
+constexpr uint32_t kMagic9322 = 0x32323339u; // "9322"
+bool off9322()
 {
     static const bool v = []
     {
-        const char *e = std::getenv("PS2X_9319_OFF");
+        const char *e = std::getenv("PS2X_9322_OFF");
+        return e && *e == '1';
+    }();
+    return v;
+}
+bool off9310()
+{
+    static const bool v = []
+    {
+        const char *e = std::getenv("PS2X_9310_OFF");
         return e && *e == '1';
     }();
     return v;
@@ -974,7 +1002,7 @@ uint32_t bootRuns9305()
     static const uint32_t v = []
     {
         const char *e = std::getenv("PS2X_9305_RUNS");
-        const int n = e && *e ? std::atoi(e) : 10;
+        const int n = e && *e ? std::atoi(e) : (off9310() ? 10 : 20); // (port 9310: 20 of this renderer's runs)
         return static_cast<uint32_t>(n < 1 ? 1 : n > 30 ? 30 : n);
     }();
     return v;
@@ -984,6 +1012,21 @@ uint32_t api9305()
     if (ps2x::gfxvk::on())
         return 2u;
 #if !defined(PS2X_LAUNCHER_9624)
+    // port 10516 (12-19, laptop: DIRECTX 9 "stalls" since 10513): DIRECTX 9 on its own backend was taken for
+    // OPENGL here, so the boot list built OPENGL's programs on Direct3D 9 (texture arrays, 16-light shaders of ~60 KB:
+    // 30 s compiles given up, shader model 3 refusals) while the window waited. Its own mark now (8): only programs
+    // DIRECTX 9 itself used. PS2X_10516_OFF=1: as before
+    if (pxrD3d9On10513())
+    {
+        static const bool off10516 = [] {
+            const char *e = std::getenv("PS2X_10516_OFF");
+            const bool off = e && e[0] == '1';
+            std::fprintf(stderr, "[gfx] port 10516: the shader list keeps DIRECTX 9's own programs apart%s\n", off ? " -- OFF (PS2X_10516_OFF=1)" : "");
+            return off;
+        }();
+        if (!off10516)
+            return 8u;
+    }
     if (ps2x::glgpu::running())
         return 4u;
 #endif
@@ -1049,17 +1092,18 @@ const std::string &shared9301()
 bool read7608(Pool7608 &p, const char *path, bool fresh, uint32_t freshRun, uint32_t &lastRun)
 {
     bool found = false;
+    std::vector<long> at9322; // port 9322: each entry read: its place on the list (-1: none)
     if (std::FILE *f = std::fopen(path, "rb"))
     {
         uint32_t magic = 0, count = 0;
-        if (get7608(f, magic) && (magic == kMagic7608 || magic == kMagic9305) && get7608(f, lastRun) && get7608(f, count) &&
-            (found = true))
+        if (get7608(f, magic) && (magic == kMagic7608 || magic == kMagic9305 || magic == kMagic9310) && get7608(f, lastRun) &&
+            get7608(f, count) && (found = true))
             for (uint32_t i = 0; i < count; ++i)
             {
                 Warm7608 w;
                 uint32_t kind = 0, nvs = 0, nfs = 0;
                 if (!get7608(f, kind) || kind > 1 || !get7608(f, w.lastRun) ||
-                    (magic == kMagic9305 && !get7608(f, w.api)) || !get7608(f, nvs) || nvs > 64)
+                    ((magic == kMagic9305 || magic == kMagic9310) && !get7608(f, w.api)) || !get7608(f, nvs) || nvs > 64)
                     break;
                 w.vs.resize(nvs);
                 bool ok = true;
@@ -1075,7 +1119,7 @@ bool read7608(Pool7608 &p, const char *path, bool fresh, uint32_t freshRun, uint
                 w.kind = static_cast<int>(kind);
                 if (fresh) // (port 9301)
                     w.lastRun = freshRun;
-                else if (off9319() && lastRun - w.lastRun >= kKeepRuns7608) // (port 9319: never by age)
+                else if (magic != kMagic9310 && lastRun - w.lastRun >= kKeepRuns7608) // (port 9310: by renderer, later)
                 {
                     p.dirty = true; // (not asked for in 30 runs: left out of the next save)
                     continue;
@@ -1087,15 +1131,50 @@ bool read7608(Pool7608 &p, const char *path, bool fresh, uint32_t freshRun, uint
                     fr.push_back(s.c_str());
                 w.key = key7608(w.kind, v.data(), static_cast<int>(v.size()), fr.data(), static_cast<int>(fr.size()));
                 bool dup = false;
-                for (auto &o : p.list)
+                long at = -1; // (port 9322)
+                for (size_t o9322 = 0; o9322 < p.list.size(); ++o9322)
+                {
+                    auto &o = p.list[o9322];
                     if (o.key == w.key)
                     {
                         dup = true;
                         o.api |= w.api; // (port 9305)
+                        at = static_cast<long>(o9322);
                     }
+                }
                 if (!dup)
+                {
+                    at = static_cast<long>(p.list.size());
                     p.list.push_back(std::move(w));
+                }
+                at9322.push_back(at);
             }
+        if (found && magic == kMagic9310 && !fresh) // port 9310: the runs' history at the end
+        {
+            uint32_t n = 0;
+            if (get7608(f, n) && n <= 4096)
+            {
+                p.hist9310.clear();
+                for (uint32_t i = 0; i < n; ++i)
+                {
+                    uint32_t r = 0, a = 0;
+                    if (!get7608(f, r) || !get7608(f, a))
+                        break;
+                    p.hist9310.emplace_back(r, a);
+                }
+                p.haveHist9310 = p.hist9310.size() == n;
+                uint32_t tag = 0, m = 0; // port 9322: the entries' first runs, after the history
+                if (p.haveHist9310 && get7608(f, tag) && tag == kMagic9322 && get7608(f, m) && m == at9322.size())
+                    for (uint32_t i = 0; i < m; ++i)
+                    {
+                        uint32_t fr = 0;
+                        if (!get7608(f, fr))
+                            break;
+                        if (at9322[i] >= 0 && !p.list[static_cast<size_t>(at9322[i])].firstRun)
+                            p.list[static_cast<size_t>(at9322[i])].firstRun = fr;
+                    }
+            }
+        }
         std::fclose(f);
     }
     return found;
@@ -1128,6 +1207,9 @@ void load7608(Pool7608 &p)
         auto pieces = [](const Warm7608 &w, size_t k) -> const std::string &
         { return k < w.vs.size() ? w.vs[k] : w.fs[k - w.vs.size()]; };
         std::vector<char> drop(p.list.size(), 0);
+        for (auto &w : p.list)
+            if (!w.firstRun)
+                w.firstRun = w.lastRun; // (port 9322: not known: its last use)
         for (size_t a = 0; a < p.list.size(); ++a)
         {
             const Warm7608 &A = p.list[a];
@@ -1137,6 +1219,17 @@ void load7608(Pool7608 &p)
                 if (a == b || drop[b] || A.kind != B.kind || A.vs.size() != B.vs.size() || A.fs.size() != B.fs.size() ||
                     !(B.lastRun > A.lastRun) || (A.api && B.api && !(A.api & B.api)))
                     continue;
+                if (!off9322())
+                {
+                    if (A.lastRun >= B.firstRun)
+                        continue; // (port 9322: the older copy was asked for since the newer one came: both in use)
+                    uint32_t ownRuns = 0; // (port 9322: and only after 150 of its renderers' runs without it)
+                    for (auto &h : p.hist9310)
+                        if (h.first > A.lastRun && (!A.api || (h.second & A.api)))
+                            ++ownRuns;
+                    if (!p.haveHist9310 || ownRuns < 150)
+                        continue;
+                }
                 size_t diff = 0, at = 0;
                 for (size_t k = 0; k < A.vs.size() + A.fs.size() && diff < 2; ++k)
                     if (pieces(A, k) != pieces(B, k))
@@ -1148,6 +1241,62 @@ void load7608(Pool7608 &p)
                     drop[a] = 1;
             }
         }
+        // port 9310: this run joins the history; a program's age = runs since it was asked, of the given renderers
+        const bool byApi = !off9310();
+        if (byApi)
+        {
+            p.hist9310.emplace_back(p.run, api);
+            const size_t keep9322 = off9322() ? 64u : 256u; // (port 9322: 256 runs, for its 150)
+            if (p.hist9310.size() > keep9322)
+                p.hist9310.erase(p.hist9310.begin(), p.hist9310.end() - static_cast<std::ptrdiff_t>(keep9322));
+        }
+        auto age9310 = [&p](uint32_t lastRun, uint32_t mask)
+        {
+            uint32_t n = 0;
+            for (auto &h : p.hist9310)
+                if (h.first > lastRun && (mask == 0 || (h.second & mask)))
+                    ++n;
+            return n;
+        };
+        // port 9319 (12-20: "I know it didn't, can you check the log's bugs"; OpenGL autotest run 006 on the Ally:
+        // program 17 and others built in play in 7 rooms, ~100 ms each and a 0.2 s window stall): a program's age only
+        // grows in runs where the game doesn't ask for it, and most runs (each autotest spot, any quick test that stops
+        // at the menu) visit one room or none. At run 110, 86 of the 116 programs were "not asked for in 30 runs" and
+        // dropped (the list went 116 -> 35), so every room's own programs were new again when visited. Now no program of
+        // a renderer is dropped or left out of the boot build by its age: every program of this renderer is built at
+        // boot and all are kept (older copies of changed shader texts are still dropped, 9305). Programs dropped before
+        // come back the next time their room asks for them. PS2X_9319_OFF=1: as 9310 (30 runs kept, 20 built)
+        static const bool off9319 = []
+        {
+            const char *e = std::getenv("PS2X_9319_OFF");
+            return e && *e == '1';
+        }();
+        // port 9324: the lit shader calls its flashlight once now (a new text, so new programs). The copies of its old
+        // text (or the new one, with PS2X_9324_OFF=1) stay on the list but aren't built at boot: the game no longer
+        // asks for them, and they were the slow ones
+        static const bool off9324 = []
+        {
+            const char *e = std::getenv("PS2X_9324_OFF");
+            return e && *e == '1';
+        }();
+        static const bool off9325 = []
+        {
+            const char *e = std::getenv("PS2X_9325_OFF");
+            return e && *e == '1';
+        }();
+        auto other9324 = [](const Warm7608 &w)
+        {
+            for (const std::string &s : w.fs)
+                if (s.find("vec3 torchLight(vec3 n)") != std::string::npos)
+                {
+                    const bool oldWay = s.find("second9324") == std::string::npos || s.find("#define PS2X_9324_OFF") != std::string::npos;
+                    // port 9325: and the light worked out once (tl9325), or not with PS2X_9325_OFF=1
+                    const bool oldWay9325 = s.find("tl9325") == std::string::npos || s.find("#define PS2X_9325_OFF") != std::string::npos;
+                    return oldWay != off9324 || oldWay9325 != off9325;
+                }
+            return false;
+        };
+        size_t aged = 0;
         std::vector<Warm7608> kept;
         kept.reserve(p.list.size());
         for (size_t a = 0; a < p.list.size(); ++a)
@@ -1158,13 +1307,40 @@ void load7608(Pool7608 &p)
                 continue;
             }
             Warm7608 &w = p.list[a];
-            if ((w.api && !(w.api & api)) || (off9319() && p.run - w.lastRun > bootRuns9305())) // (port 9319)
+            if (!off9319 && byApi && p.haveHist9310) // (port 9319: never by age)
+            {
+                if (w.api && !(w.api & api))
+                {
+                    w.state = 2; // (another renderer's: kept, built when asked)
+                    ++skipped;
+                }
+                else if (other9324(w))
+                {
+                    w.state = 2; // (port 9324: the lit shader's text from before 9324, or with it off: built when asked)
+                    ++skipped;
+                }
+                kept.push_back(std::move(w));
+                continue;
+            }
+            if (byApi && p.haveHist9310 && age9310(w.lastRun, w.api) >= kKeepRuns7608)
+            {
+                ++aged; // (not asked for in its renderers' last 30 runs: left out of the next save)
+                p.dirty = true;
+                continue;
+            }
+            const bool old = byApi ? (p.haveHist9310 && age9310(w.lastRun, api) > bootRuns9305())
+                                   : p.run - w.lastRun > bootRuns9305();
+            if ((w.api && !(w.api & api)) || old)
             {
                 w.state = 2; // (kept on the list, built when asked)
                 ++skipped;
             }
             kept.push_back(std::move(w));
         }
+        if (byApi)
+            std::fprintf(stderr, "[gfx] port 9310: ages counted in this renderer's own runs (%s; %zu runs known), %zu "
+                                 "dropped after 30 of their renderers' runs unused\n",
+                         p.haveHist9310 ? "history kept" : "no history yet: all of this renderer's programs built", p.hist9310.size(), aged);
         p.list.swap(kept);
         std::fprintf(stderr,
                      "[gfx] port 9305: %zu older copies of changed shaders dropped, %zu kept but not built now (another "
@@ -1179,6 +1355,7 @@ void load7608(Pool7608 &p)
     p.waiting1 = n1;
     p.total9300 = n0 + n1; // (port 9300)
     std::fprintf(stderr, "[gfx] port 7608: %d game programs and %d lit 3D programs to build before play (run %u)\n", n0, n1, p.run);
+    p.loaded9310 = true; // (port 9310)
 }
 void save7608(Pool7608 &p)
 {
@@ -1197,7 +1374,8 @@ void save7608(Pool7608 &p)
     for (auto &w : p.list)
         count += (w.state != 2 || w.lastRun != 0) ? 1u : 0u;
     const bool v9305 = !off9305();
-    put(v9305 ? kMagic9305 : kMagic7608);
+    const bool v9310 = v9305 && !off9310(); // (port 9310)
+    put(v9310 ? kMagic9310 : v9305 ? kMagic9305 : kMagic7608);
     put(p.run);
     put(count);
     for (auto &w : p.list)
@@ -1214,6 +1392,23 @@ void save7608(Pool7608 &p)
         put(static_cast<uint32_t>(w.fs.size()));
         for (auto &s : w.fs)
             putText(s);
+    }
+    if (v9310) // port 9310: the runs' history
+    {
+        put(static_cast<uint32_t>(p.hist9310.size()));
+        for (auto &h : p.hist9310)
+        {
+            put(h.first);
+            put(h.second);
+        }
+        if (!off9322()) // port 9322: each saved entry's first run, in the same order
+        {
+            put(kMagic9322);
+            put(count);
+            for (auto &w : p.list)
+                if (!(w.state == 2 && w.lastRun == 0))
+                    put(w.firstRun ? w.firstRun : w.lastRun);
+        }
     }
     auto write = [&out](const char *path) // (port 9301: the same list to each file)
     {
@@ -1412,6 +1607,15 @@ unsigned ps2xWarmTake7608(int kind, const char *const *vs, int nvs, const char *
         if (w.key == key)
         {
             const unsigned prog = w.state == 1 ? w.prog : 0u;
+            // port 9311 (12-19, Ally run 324: freezes of 10 s in play with no "built during play" line): a program that
+            // was on the list but not built at boot (another renderer's, or too old: 9305 / 9310) is built by the caller
+            // now, in play; that was silent. Logged now, as a new one is
+            if (p.loaded && w.state == 2 && w.lastRun != p.run && !w.prog)
+                std::fprintf(stderr, "[gfx] port 9311: a listed %s program not built at boot was built during play (last asked for in run %u, renderers %u)\n",
+                             w.kind == 0 ? "game" : "lit 3D", w.lastRun, w.api);
+            else if (p.loaded && (w.state == 0 || w.state == 3))
+                std::fprintf(stderr, "[gfx] port 9311: a %s program was asked for before its boot build: built during play\n",
+                             w.kind == 0 ? "game" : "lit 3D");
             if (w.lastRun != p.run || w.state == 2)
                 p.dirty = true;
             if (!off9305() && !(w.api & api9305())) // port 9305
@@ -1434,6 +1638,7 @@ unsigned ps2xWarmTake7608(int kind, const char *const *vs, int nvs, const char *
     w.key = key;
     w.state = 2;
     w.lastRun = p.run ? p.run : 1u;
+    w.firstRun = w.lastRun; // (port 9322)
     w.api = off9305() ? 0u : api9305(); // (port 9305)
     p.list.push_back(std::move(w));
     p.dirty = true;
@@ -1458,6 +1663,22 @@ void ps2xWarmSetBuilder7608(int kind, unsigned (*build)(const char *const *, int
 // one a frame (each a freeze). Now the game waits as long as programs keep finishing: it gives up only after 60 s
 // with none finished, and the 10 s "window isn't drawing" check doesn't count while the window is inside a build.
 // PS2X_9302_OFF=1: the 60 s limit from the start of the wait, as before
+// port 9309 (12-19, Ally X OpenGL, runs 68 / 70: "the game waited 13148 / 12695 ms for the programs (the window isn't
+// drawing)" with 60 of ~80 programs left, then play at 0-3 fps for minutes while they were built a frame at a time):
+// the window's thread was stuck 10.5-11.7 s in one frame, building librw's lit programs that librw asked for itself
+// during the wait (AMD: seconds each; "built during play" lines), which 9302's "inside a build" mark doesn't cover, so
+// the 10 s "window isn't drawing" limit gave up. the rule: a wait rather than a bad frame. Now a finished program
+// also counts as the window being alive, and the window must be stuck 45 s (not 10) before the game stops waiting;
+// the 60 s "no program finished" limit (9302) stays. PS2X_9309_OFF=1: 10 s, as before
+static bool off9309()
+{
+    static const bool v = []
+    {
+        const char *e = std::getenv("PS2X_9309_OFF");
+        return e && *e == '1';
+    }();
+    return v;
+}
 void ps2xWarmWait7608()
 {
     if (off7608())
@@ -1486,16 +1707,20 @@ void ps2xWarmWait7608()
             lastSteps = s;
             lastStepAt = now;
         }
-        if (s > 0 && p.waiting0.load() == 0 && p.waiting1.load() == 0)
+        // port 9310: and only once the list is read (DIRECTX 9 run 312: "the game waited 703 ms (done)" before the
+        // window had read the list, so its programs were all built in play)
+        if (s > 0 && p.waiting0.load() == 0 && p.waiting1.load() == 0 && (off9310() || p.loaded9310.load()))
             break;
         if (const int left = p.waiting0.load() + p.waiting1.load(); left != lastLeft) // (port 9302)
         {
             lastLeft = left;
             progressAt = now;
+            if (!off9309())
+                lastStepAt = now; // (port 9309: a program finished = the window is alive)
         }
         if (!kOff9302 && (p.building9302.load() || (!off9305() && p.busy9305.load())))
             lastStepAt = now; // (port 9302: inside a long build, not stuck; port 9306: or 9303's helpers building)
-        if (now - lastStepAt >= std::chrono::seconds(10))
+        if (now - lastStepAt >= std::chrono::seconds(off9309() ? 10 : 45))
         {
             why = "the window isn't drawing";
             break;
@@ -1784,7 +2009,7 @@ void gfx::UnloadTexture(Texture2D texture)
 }
 void gfx::UpdateTexture(Texture2D texture, const void *pixels) // (rlUpdateTexture)
 {
-    if (ps2x::gfxvk::on()) // port 8501
+    if (ps2x::gfxvk::layer()) // port 8501
         return ps2x::gfxvk::updateTexture(texture.id, texture.width, texture.height, texture.format, pixels);
     glBindTexture(GL_TEXTURE_2D, texture.id);
     unsigned int internalFormat = 0, glFormat = 0, glType = 0;
@@ -1830,7 +2055,7 @@ void gfx::SetTextureWrap(Texture2D texture, int wrap)
 }
 void gfx::GenTextureMipmaps(Texture2D *texture) // (rlGenTextureMipmaps: OpenGL 3.3 takes any size)
 {
-    if (ps2x::gfxvk::on()) // port 8501
+    if (ps2x::gfxvk::layer()) // port 8501
     {
         ps2x::gfxvk::generateMipmaps(texture->id);
         const int m = texture->width > texture->height ? texture->width : texture->height;
@@ -1845,7 +2070,7 @@ void gfx::GenTextureMipmaps(Texture2D *texture) // (rlGenTextureMipmaps: OpenGL 
 }
 gfx::Image gfx::LoadImageFromTexture(Texture2D texture) // (rlReadTexturePixels)
 {
-    if (ps2x::gfxvk::on()) // port 8501
+    if (ps2x::gfxvk::layer()) // port 8501
     {
         Image image{};
         image.data = ps2x::gfxvk::readTexture(texture.id, texture.width, texture.height, texture.format);
@@ -1889,7 +2114,7 @@ gfx::Image gfx::LoadImageFromScreen() // (rlReadScreenPixels: rows flipped to to
     image.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
     const int w = image.width, h = image.height;
     unsigned char *screenData = static_cast<unsigned char *>(std::calloc(static_cast<size_t>(w) * h * 4, 1));
-    if (ps2x::gfxvk::on()) // port 8501
+    if (ps2x::gfxvk::layer()) // port 8501
     {
         std::free(screenData);
         screenData = ps2x::gfxvk::readScreen(w, h);
@@ -2160,7 +2385,7 @@ void gfx::DrawTextureRec(Texture2D texture, Rectangle source, Vector2 position, 
 
 void gfx::UploadMesh(Mesh *mesh, bool dynamic)
 {
-    if (ps2x::gfxvk::on()) // port 8501: the mesh's arrays kept on the GPU (Vulkan); ids in vboId as on OpenGL
+    if (ps2x::gfxvk::layer()) // port 8501: the mesh's arrays kept on the GPU (Vulkan); ids in vboId as on OpenGL
     {
         (void)dynamic;
         if (mesh->vboId)
@@ -2266,7 +2491,7 @@ void gfx::UploadMesh(Mesh *mesh, bool dynamic)
 }
 void gfx::UpdateMeshBuffer(Mesh mesh, int index, const void *data, int dataSize, int offset) // (rlUpdateVertexBuffer)
 {
-    if (ps2x::gfxvk::on()) // port 8501
+    if (ps2x::gfxvk::layer()) // port 8501
     {
         if (mesh.vboId && index >= 0 && index < kMaxMeshBuffers && dataSize > 0 && offset >= 0)
             ps2x::gfxvk::updateBuffer(mesh.vboId[index], data, static_cast<size_t>(dataSize), static_cast<size_t>(offset));
@@ -2277,7 +2502,7 @@ void gfx::UpdateMeshBuffer(Mesh mesh, int index, const void *data, int dataSize,
 }
 void gfx::UnloadMesh(Mesh mesh)
 {
-    if (ps2x::gfxvk::on()) // port 8501
+    if (ps2x::gfxvk::layer()) // port 8501
     {
         if (mesh.vboId)
             for (int i = 0; i < kMaxMeshBuffers; ++i)
@@ -2319,7 +2544,7 @@ gfx::Material gfx::LoadMaterialDefault()
 void gfx::DrawMesh(Mesh mesh, Material material, Matrix transform)
 {
     const int *locs = material.shader.locs;
-    const bool vk8501 = ps2x::gfxvk::on(); // port 8501: the same uniforms, drawn by Vulkan
+    const bool vk8501 = ps2x::gfxvk::layer(); // port 8501: the same uniforms, drawn by Vulkan
     if (vk8501)
         ps2x::gfxvk::useProgram(material.shader.id);
     else

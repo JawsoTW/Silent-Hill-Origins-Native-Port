@@ -1,0 +1,10 @@
+# port 11001: main menu -> New Game (LEVEL SELECT picks the room)
+log autotest: waiting for the main menu
+waitfocus main_menu_ 150s
+wait 1s
+select main_menu_new_game 10s
+press CROSS
+wait 2s
+press CROSS
+wait 2s
+press CROSS

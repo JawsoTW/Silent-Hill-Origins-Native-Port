@@ -1,4 +1,4 @@
-// 0x22FFD0 InitDmaBuffers22FFD0() (sets up the render DMA buffers): without a buffer yet (gp - 0x7BF8) one of the
+// 0x22FFD0 InitDmaBuffers() (sets up the render DMA buffers): without a buffer yet (gp - 0x7BF8) one of the
 // requested size (gp - 0x7BF4, default 1 MB) + 0x80 is allocated (0x7310D0, hint 0x40411; NULL returns 0) and the
 // size word cleared (the buffer is then ours). The buffer is aligned to 0x80 and the DMA hardware set up
 // (0x22FC60); if that fails our own buffer is freed (0x7310D4) and 0 returned. The first 0x800 bytes (gp - 0x7C04)
@@ -7,9 +7,10 @@
 // pointers and cursors go to 0x6B3EC0..0x6B3F12. Four DMA chain heads at 0x703670..0x7036A0 point at the packet, the
 // data cache over it is written back (0x321B90), and the remaining state (0x6B3EA8..0x6B4164) reset. Returns 1.
 #include "ps2x_decomp.h"
+#include "ps2x_pkt_12408.h" // port 12408
 #include <cstring>
 
-PS2X_DECOMP(0x22FFD0, InitDmaBuffers22FFD0, ps2x_decomp::Calls)
+PS2X_DECOMP(0x22FFD0, InitDmaBuffers, ps2x_decomp::Calls)
 {
     using namespace ps2x_decomp;
     const Guest g{rdram, ctx, runtime};
@@ -92,7 +93,7 @@ PS2X_DECOMP(0x22FFD0, InitDmaBuffers22FFD0, ps2x_decomp::Calls)
     }
     call(rdram, ctx, runtime, 0x321B90u, {start, (halfNow << 1) + start + 0x7FFu});
     g.st8(0x6B3EF8u, 0);
-    g.st32(0x6B3EA8u, 0x70000000u);
+    g.st32(0x6B3EA8u, ps2x_pkt_12408::setUpHalves(rdram, ctx, runtime)); // port 12408 (was the scratchpad 0x70000000)
     g.st32(0x6B3EACu, 0);
     g.st32(0x6B3EB0u, 0);
     g.st32(0x6B3EB4u, 0);

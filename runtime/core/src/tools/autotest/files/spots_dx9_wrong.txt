@@ -1,0 +1,7 @@
+# port 11030 (12-24: "at least for dx9 checking the area that are wrong"): the spots where DIRECTX 9 still looks
+# wrong (missing or see-through models), run first in each DX9 pass. Edit as they get fixed.
+hospital_boss
+puzzle_prop
+theater
+theater_boss
+hospital

@@ -44,6 +44,7 @@ struct Ps2xLibrwDrawScene
     int outdoor11790 = 0;
     float time11790 = 0.0f;
     int weather11791 = 0; // port 11791: this room's weather (0 none, 1 FALLING ASH, 2 BLOOD RAIN)
+    int cutscene11793 = 0; // port 11793: 1 = an in-game cutscene's camera runs
     float camPos[3] = {};            // for the see-through ones' order
     std::vector<uint32_t> worlds;    // the levels to draw (the game's RpWorlds the main camera drew)
     const std::vector<Ps2xLibrwPreviewModel> *models = nullptr; // the frame's models

@@ -1,4 +1,4 @@
-// 0x22EF58 BeginPacket22EF58(mode, quadwords): makes room for a packet of quadwords (+ 4) and opens it. The driver's
+// 0x22EF58 BeginPacket(mode, quadwords): makes room for a packet of quadwords (+ 4) and opens it. The driver's
 // state word (0x6B3EF4): 0x1101 while packets go into a scratchpad half (sent to the RAM buffer 0x6B3EAC by DMA),
 // bit 31 while an open DMA cnt tag in the RAM buffer (0x6B3EF0) collects them; mode bit 31 asks for that tag (one
 // more quadword). Returns 1, or 0 when even an empty buffer could not hold the packet.
@@ -14,9 +14,10 @@
 // Several of the words are read or written through gp as well (gp - 0x717C 0x6B3EF4, gp - 0x7180 0x6B3EF0,
 // gp - 0x71C4 0x6B3EAC, gp - 0x6F44 0x6B412C, gp - 0x7194 0x6B3EDC, gp - 0x718C 0x6B3EE4 in the game).
 #include "ps2x_decomp.h"
+#include "ps2x_pkt_12408.h" // port 12408
 #include <cstring>
 
-PS2X_DECOMP(0x22EF58, BeginPacket22EF58, ps2x_decomp::Calls)
+PS2X_DECOMP(0x22EF58, BeginPacket, ps2x_decomp::Calls)
 {
     using namespace ps2x_decomp;
     const Guest g{rdram, ctx, runtime};
@@ -42,13 +43,18 @@ PS2X_DECOMP(0x22EF58, BeginPacket22EF58, ps2x_decomp::Calls)
         waitScratchDma();
         g.st32(kStat, 0x100);
         const uint32_t from = g.ld32(half), to = g.ld32(ramBuffer);
-        g.st32(kSadr, from);
-        g.st32(kMadr, to);
-        g.st32(kQwc, bytes >> 4);
-        g.st32(kChcr, 0x100);
+        if (ps2x_pkt_12408::halvesInRam()) // port 12408: the halves are in main RAM: copied, no scratchpad DMA
+            ps2x_pkt_12408::copyHalf(g, from, to, bytes);
+        else
+        {
+            g.st32(kSadr, from);
+            g.st32(kMadr, to);
+            g.st32(kQwc, bytes >> 4);
+            g.st32(kChcr, 0x100);
+        }
         const uint32_t p = g.ld32(pending);
         uint32_t ramBufferNow;
-        if (p != 0 && (p & 0xFFFFC000u) != 0x70000000u)
+        if (p != 0 && !ps2x_pkt_12408::insideHalves(p))
             ramBufferNow = g.ld32(gp - 0x71C4u);
         else
         {

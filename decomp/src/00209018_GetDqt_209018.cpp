@@ -5,6 +5,7 @@
 // (0x6A56B8). With trace level 2 or more each row of 8 is traced (JTRC_QUANTVALS). A length that does not come out
 // even is an error (JERR_BAD_LENGTH). Returns 1, or 0 when the source ran dry; the source position is saved back.
 #include "ps2x_decomp.h"
+#include "ps2x_br64_10804.h" // port 10804
 
 PS2X_DECOMP(0x209018, GetDqt, ps2x_decomp::Calls)
 {
@@ -53,8 +54,8 @@ PS2X_DECOMP(0x209018, GetDqt, ps2x_decomp::Calls)
         return ret(ctx, 0u);
     int64_t length = static_cast<int64_t>(static_cast<int32_t>(hi << 8)) + lo - 2;
 
-    // PS2RECOMP-QUIRK: blez / bgtz on the 64-bit length look at its low 32 bits
-    if (static_cast<int32_t>(length) > 0)
+    // (was PS2RECOMP-QUIRK, now port 10804: br64 tests all 64 bits as the EE does) blez / bgtz on the 64-bit length look at its low 32 bits
+    if (br64(length) > 0)
     {
         do
         {

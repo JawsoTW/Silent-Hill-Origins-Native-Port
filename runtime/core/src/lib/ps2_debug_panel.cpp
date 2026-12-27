@@ -23,6 +23,7 @@ namespace app = ps2x::app;
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -2222,7 +2223,11 @@ void PS2DebugPanel::draw(PS2Runtime &runtime)
         return;
     }
 
-    if (app::IsKeyPressed(app::KEY_F1))
+    // port 12800: F1 is the in-game debugger's key now (debug\sho_debug.dll); this old PS2Recomp panel opens with
+    // Shift + F1 (or F1 alone with PS2X_12800_OFF=1)
+    static const bool s_off12800 = [] { const char *e = std::getenv("PS2X_12800_OFF"); return e && e[0] == '1'; }();
+    if (app::IsKeyPressed(app::KEY_F1) &&
+        (s_off12800 || app::IsKeyDown(app::KEY_LEFT_SHIFT) || app::IsKeyDown(app::KEY_RIGHT_SHIFT)))
     {
         toggleVisible();
     }

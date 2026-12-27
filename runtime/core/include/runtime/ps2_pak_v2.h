@@ -24,6 +24,9 @@ namespace ps2_pak_v2
     {
         int sound = 0, geo = 0, sky = 0, items = 0, chars = 0, textures = 0;
         int travis = 0, monsters = 0, anims = 0;
+        // port 11607: MONSTER ANIMATIONS apart from CHARACTER ANIMATIONS (anims): the anims setting for a file whose
+        // PSP versions are not Travis's or a character's (a monster or boss); -1: as anims
+        int animsMonsters = -1;
     };
 
     class Pak;
@@ -54,8 +57,24 @@ namespace ps2_pak_v2
     bool readAppended(Pak &p, uint64_t o, uint8_t *dst, size_t n, size_t *got, ReadDisc readDisc, void *user,
                       uint64_t discArcOffset);
     uint64_t appendedBase(const Pak &p);           // where the appended part starts in the archive
+    // port 11023 (12-23: "a test against all of the assets that we have that are getting used on PSP mode
+    // actually that are getting overwritten by the PS2 ones"): for the layout in use, true when [o, o + n) of the
+    // archive is the disc's own copy of a file that this layout serves from the PSP data instead (a read of the PS2
+    // copy that should not happen): its entry and the PSP settings (bit = dim: 0 sound, 1 geo, 2 sky, 3 items,
+    // 4 chars, 5 textures, 6 travis, 7 monsters, 8 anims) that changed it
+    bool psp11023Replaced(const Pak &p, uint64_t o, uint64_t n, uint32_t &entry, uint32_t &dims, uint32_t &nameOff);
+    const char *psp11023DimName(int dim);
+    // port 11026: that file's own disc range [off, end)
+    bool psp11026Range(const Pak &p, uint32_t entry, uint64_t &off, uint64_t &end);
     const std::vector<uint8_t> &prefix(const Pak &p); // the archive's new header + table
+    // port 12700: the PSP settings switched while playing (ps2_iso.cpp ps2IsoPspApplyNow12700)
+    uint64_t maxTotal12700(const Pak &p);                                // the archive's size for its largest mix
+    void noteRead12700(Pak &p, uint64_t o, uint64_t n, uint64_t roomLoads); // the game read these bytes
+    uint64_t lastRead12700(const Pak &p, uint32_t entry);                // room-load count + 1 of its last read, 0 never
 
     // (for tests) the zlib stream of a file as the game gets it
     bool fileStream(Pak &p, uint32_t entry, std::vector<uint8_t> &out, ReadDisc readDisc, void *user, uint64_t discArcOffset);
 }
+
+// port 11607: MONSTER ANIMATIONS (ps2_iso.cpp): the monsters' animations setting for this mix, 0 / 1
+int ps2IsoPspMonsterAnims11607(const ps2_pak_v2::Combo &c);

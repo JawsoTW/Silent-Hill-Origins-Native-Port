@@ -65,6 +65,9 @@ namespace ps2x::iop
     bool native9501AdmaPush(int core, uint32_t iopAddr, uint32_t bytes) noexcept;
     uint32_t native9501AdmaQueued(int core) noexcept;
     bool native9501AdmaReached(int core, uint32_t &address) noexcept;
+    // port 12501: MUSIC / EFFECTS / CUTSCENE VOLUME: the music streams' voices (bit per voice, per core) and the gains
+    // (0 .. 0x8000) the chip uses from its next sample
+    void native12501SetMix(const uint32_t music[2], const int32_t gains[3]) noexcept;
     // port 9502: IOP RAM read straight, without the IOP's lock (the native sound code runs under the chip's)
     const uint8_t *native9502IopRam(uint32_t addr, uint32_t bytes) noexcept;
     void native9500Lock() noexcept;

@@ -483,7 +483,17 @@ namespace
     // stream (the frame the game just finished in it); what the game draws into it next starts a fresh one
     void takeFlips()
     {
-        std::vector<FlipQueued> q;
+        // port 12429: the taken flips' list is kept and handed back empty to the queue next time, so neither list is
+        // made anew on the PC heap each frame (run 130 call chains #3). Same flips, same order. PS2X_12429_OFF=1: a
+        // new list each time, as before.
+        static const bool s_on12429 = [] {
+            const char *e = std::getenv("PS2X_12429_OFF");
+            return !(e && e[0] == '1');
+        }();
+        static thread_local std::vector<FlipQueued> t_taken12429;
+        std::vector<FlipQueued> fresh;
+        std::vector<FlipQueued> &q = s_on12429 ? t_taken12429 : fresh;
+        q.clear();
         {
             std::lock_guard<std::mutex> lock(s_flipMutex);
             q.swap(s_flipQueue);

@@ -10,6 +10,7 @@
 #include "ps2x_debug_tools.h" // port 6400: the optional debug tools (debug\sho_debug.dll)
 
 #include "runtime/ps2_iso.h"
+#include "lib/native/ps2x_drive_13200.h" // port 13200: a PS2 disc in the DVD drive, 13201 the disc read test
 
 #include <iostream>
 #include <string>
@@ -228,6 +229,11 @@ namespace
     void keepDisc7400(const std::filesystem::path &ini, std::filesystem::path iso)
     {
         std::error_code ec;
+        if (ps2xDrive13200IsDrivePath(iso.string().c_str())) // port 13200: a drive is kept as it was named ("D:", "drive")
+        {
+            ps2xIniSet(ini, "iso", iso.string());
+            return;
+        }
         iso = std::filesystem::absolute(iso, ec);
         const std::u8string chosen = iso.u8string();
         ps2xIniSet(ini, "iso", std::string(chosen.begin(), chosen.end()));
@@ -241,11 +247,50 @@ namespace
     //                     there is none or it is the wrong disc
     // Exit code 0 = a good disc is kept, 1 = none (cancelled or the wrong disc; a message says why).
     // Returns -1 when the command line holds none of these.
+    // port 13201: THE DISC READ TEST. sho.exe --disc-read-test [DISC] [--quick]: every file on DISC (a drive "D:" /
+    // "/dev/sr0" / "drive", or an image; default: iso= in sho_pc.ini when that is a drive, else "drive") read start to
+    // end and timed, then 200 random 64 KB reads in SH.ARC (a room load's pattern). When DISC is a drive and iso= is an
+    // image, every file is also checked byte for byte against that image. Report: logs\disc_read_test.txt; the
+    // summary is printed. Exit code 0 = all read (and the same), 1 = errors or differences, 2 = no disc. The game
+    // isn't started. Run by disc\disc_read_test.bat / disc_read_test.sh (a visible window).
+    int discReadTest13201(int argc, char *argv[], const std::filesystem::path &dir)
+    {
+        const std::filesystem::path ini = dir / "sho_pc.ini", logs = dir / "logs";
+        std::error_code ec;
+        std::filesystem::create_directories(logs, ec);
+        std::string source, compare;
+        int quick = 0;
+        for (int i = 2; i < argc; ++i)
+        {
+            if (!argv[i])
+                continue;
+            const std::string a = argv[i];
+            if (a == "--quick")
+                quick = 1;
+            else if (source.empty())
+                source = a;
+        }
+        const std::string iniIso = ps2xIniGet(ini, "iso");
+        if (source.empty())
+            source = ps2xDrive13200IsDrivePath(iniIso.c_str()) ? iniIso : std::string("drive");
+        if (ps2xDrive13200IsDrivePath(source.c_str()) && !iniIso.empty() && !ps2xDrive13200IsDrivePath(iniIso.c_str()) &&
+            std::filesystem::is_regular_file(std::filesystem::path(std::u8string(iniIso.begin(), iniIso.end())), ec))
+            compare = iniIso;
+        const std::u8string rep = (logs / "disc_read_test.txt").u8string();
+        const std::string report(rep.begin(), rep.end());
+        const int rc = ps2xDiscTest13201(source.c_str(), compare.empty() ? nullptr : compare.c_str(), report.c_str(), quick,
+                                         [](const char *line) { std::cout << line << std::endl; });
+        std::cout << "The whole list is in " << report << std::endl;
+        return rc;
+    }
+
     int discCommand7400(int argc, char *argv[])
     {
         if (argc < 2 || !argv[1])
             return -1;
         const std::string cmd = argv[1];
+        if (cmd == "--disc-read-test") // port 13201
+            return discReadTest13201(argc, argv, gameHome7400(argv[0]));
         if (cmd != "--set-disc" && cmd != "--pick-disc" && cmd != "--find-disc")
             return -1;
         const std::filesystem::path dir = gameHome7400(argv[0]);
@@ -285,12 +330,14 @@ namespace
                 say("--set-disc needs the .iso file");
                 return 1;
             }
-            const std::filesystem::path iso = std::filesystem::absolute(argv[2], ec);
+            // port 13200: or a disc drive ("D:", "/dev/sr0", "drive" = the first one with the game in it), kept as named
+            const bool drive13200 = ps2xDrive13200IsDrivePath(argv[2]);
+            const std::filesystem::path iso = drive13200 ? std::filesystem::path(argv[2]) : std::filesystem::absolute(argv[2], ec);
             std::string why;
             if (!ps2xIsoCheck(iso, why))
             {
-                showStartError(u8(iso.filename()) + " " + why + ".\n\nUse the Silent Hill Origins (US) disc image. "
-                               "The game keeps the disc it had.");
+                showStartError((drive13200 ? "The disc drive " + u8(iso) : u8(iso.filename())) + " " + why + // (13200)
+                               ".\n\nUse the Silent Hill Origins (US) disc image. The game keeps the disc it had.");
                 return 1;
             }
             keepDisc7400(ini, iso);
@@ -302,7 +349,7 @@ namespace
         // --find-disc: the same order as standaloneSetup (PS2X_ISO from the command line is not looked at here)
         std::filesystem::path iso;
         const std::string iniIso = ps2xIniGet(ini, "iso");
-        if (!iniIso.empty() && std::filesystem::is_regular_file(fromU8(iniIso), ec))
+        if (!iniIso.empty() && (std::filesystem::is_regular_file(fromU8(iniIso), ec) || ps2xDrive13200IsDrivePath(iniIso.c_str()))) // (13200: or a drive)
             iso = fromU8(iniIso);
         else if (const char *d = std::getenv("PS2X_ISO_DEFAULT"); d && *d && std::filesystem::is_regular_file(d, ec))
             iso = d;
@@ -483,8 +530,8 @@ namespace
         }
         else if (const char *e = std::getenv("PS2X_ISO"); e && *e)
             iso = e;
-        else if (!iniIso.empty() && std::filesystem::is_regular_file(iniIsoPath, ec))
-            iso = iniIsoPath;
+        else if (!iniIso.empty() && (std::filesystem::is_regular_file(iniIsoPath, ec) || ps2xDrive13200IsDrivePath(iniIso.c_str())))
+            iso = iniIsoPath; // (port 13200: or a disc drive, iso=D: / iso=/dev/sr0 / iso=drive)
         else if (const char *d = std::getenv("PS2X_ISO_DEFAULT"); d && *d && std::filesystem::is_regular_file(d, ec))
             iso = d;
         else if (std::filesystem::exists(gamedata / "Silent Hill Origins.iso", ec))
@@ -525,13 +572,26 @@ namespace
             ps2xIniSet(ini, "iso", std::string(chosen.begin(), chosen.end()));
             std::cerr << "[start] disc chosen: " << iso.string() << " (kept as iso= in " << ini.string() << ")" << std::endl;
         }
+        // port 13200: a disc drive is checked here (an image was checked when it was chosen): the right game in it
+        if (ps2xDrive13200IsDrivePath(iso.string().c_str()))
+        {
+            std::string why;
+            if (!ps2xIsoCheck(iso, why))
+            {
+                showStartError("The disc drive " + iso.string() + " " + why + ".\n\nPut the Silent Hill Origins (US) disc in "
+                               "the drive, or choose a disc image again (play.bat, or the launcher's Disc page).");
+                return {};
+            }
+        }
+        setEnvDefault("PS2X_DISC_SIDE_13200", gamedata); // port 13200: with a drive, the files kept next to the disc are here
         setEnvDefault("PS2X_ISO", iso);
         setEnvDefault("PS2X_MEMCARD", saves / "Mcd001.ps2");
         setEnvDefault("PS2X_MC_ROOT", saves);
         std::filesystem::current_path(logs, ec);
         if (!ps2IsoEnabled())
         {
-            showStartError("Can't read the disc image:\n" + iso.string());
+            showStartError((ps2xDrive13200IsDrivePath(iso.string().c_str()) ? "Can't read the disc in the drive:\n" // port 13200
+                                                                             : "Can't read the disc image:\n") + iso.string());
             return {};
         }
 

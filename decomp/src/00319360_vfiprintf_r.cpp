@@ -3,6 +3,7 @@
 // write helper 0x319258(file, buf, n, 0) and the tables at 0x6B1B00 (blanks, zeroes 0x6B1B10, digits 0x6B1B20 / 0x6B1B40,
 // "(null)" 0x6B1B38). Returns the count
 #include "decomp_d.h"
+#include "ps2x_br64_10804.h" // port 10804
 
 PS2X_DECOMP(0x319360, vfiprintf_r, ps2x_decomp::Calls)
 {
@@ -199,8 +200,8 @@ PS2X_DECOMP(0x319360, vfiprintf_r, ps2x_decomp::Calls)
             else
                 v = sext(g.ld32(ap - 8));
             base = 1;
-            // PS2RECOMP-QUIRK: bgez on v (64-bit) tests only its low 32 bits here; the real EE tests all 64 (%lld)
-            if (static_cast<int32_t>(v) < 0)
+            // (was PS2RECOMP-QUIRK, now port 10804: br64 tests all 64 bits as the EE does) bgez on v (64-bit) tests only its low 32 bits here; the real EE tests all 64 (%lld)
+            if (br64(v) < 0)
             {
                 v = 0 - v;
                 g.st8(signP, '-');

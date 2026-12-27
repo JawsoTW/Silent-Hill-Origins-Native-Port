@@ -979,6 +979,7 @@ int main(int argc, char **argv)
     (void)argc;
     PC = pc_of(exe_dir(argv[0])); // port 7920: build\pc\tools -> build\pc
     bool force = false, check = false, quick = false, find = false, importIcons = false, applyIcons = false;
+    bool audit = false; // port 11600
     std::string steps_log, cmd;
     std::vector<std::string> rest;
     for (size_t i = 0; i < args.size(); i++)
@@ -996,6 +997,8 @@ int main(int argc, char **argv)
             importIcons = true;
         else if (a == "--apply-icons")  // port 7401; port 7404: does nothing now (no exe is edited)
             applyIcons = true;
+        else if (a == "--audit") // port 11600: what PSP mode still gets from the PS2 disc (logs\\psp_audit.txt)
+            audit = true;
         else if (a == "--zlib")
             ZLIB = true;
         else if (a == "--jobs" && i + 1 < args.size())
@@ -1011,6 +1014,7 @@ int main(int argc, char **argv)
                         "  psp_tool --find [<psp .iso|folder>]        find (and save) the PSP copy\n"
                         "  psp_tool --check | --quick                 what play.bat and the launcher's Play run\n"
                         "  psp_tool --import-icons                    window/shortcut icons from the PS2 disc into icons\\ (ports 7401, 7404)\n"
+                        "  psp_tool --audit                           every asset PSP mode still gets from the PS2 disc -> logs\\psp_audit.txt (port 11600)\n"
                         "  psp_tool v2|light|movies|roomlight [<psp>] [--force] [--check]   one part\n"
                         "  --steps LOG  step lines on screen, the rest in LOG;  --zlib;  --jobs N;  --pc <build\\pc>\n");
             return 0;
@@ -1028,6 +1032,16 @@ int main(int argc, char **argv)
             return icons_import(PC, find_ps2());
         if (applyIcons)
             return icons_apply(PC);
+        if (audit) // port 11600
+        {
+            const std::string ps2 = find_ps2(), pspc = psp.empty() ? find_psp() : abspath(psp);
+            if (ps2.empty() || pspc.empty())
+            {
+                say_("[audit] needs the PS2 disc and the imported PSP copy (port 11600)");
+                return 1;
+            }
+            return audit11600(ps2, pspc, J(psp_dir(ps2), "SH_psp_v2.pak"), ini_path(), J(J(PC, "logs"), "psp_audit.txt"), say_);
+        }
         if (cmd == "v2")
             return v2_auto(force, psp, check);
         if (cmd == "light")

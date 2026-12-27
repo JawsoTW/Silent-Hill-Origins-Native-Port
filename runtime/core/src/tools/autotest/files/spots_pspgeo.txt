@@ -1,0 +1,9 @@
+# port 12604 (PSP mode thread 12-24): the spots for the PSP GEOMETRY props check (9800-9803: floating cabinet,
+# phonebook, black staff room / butcher shop, elevator wall panel wires). autotest_pspgeo_vulkan.bat runs them with
+# psp_geometry=1 psp_rooms=0, then the same spots in plain PSP mode for comparison.
+puzzle_elevator spot_elevator.txt panel panel2 ride1 ride2 ride3 ride4 arrived
+room_ho_1_elevator
+room_ho_1_hallway1
+room_ho_1_stafflounge
+room_to_butchershopfront
+room_to_butchershopback

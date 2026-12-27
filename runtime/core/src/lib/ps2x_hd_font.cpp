@@ -952,6 +952,10 @@ bool ps2xHdFontLookup(uint16_t code, bool isEur, float outUv[4])
 }
 
 std::string ps2xUserDir(); // ps2_runtime.cpp (0112): sho.exe's folder (PS2X_HOME on Linux), ends with a separator
+void ps2xModsReady13300();  // port 13300 (ps2x_disc_files.cpp)
+extern "C" int ps2xMods13300Count(void);         // port 13300 (native/ps2x_mods_13300.c)
+extern "C" const char *ps2xMods13300Dir(int i);
+extern "C" const char *ps2xMods13300Id(int i);
 
 // port 2806: gamedata\hd_fonts first, as gamedata\psp (port 3305); the old data\hd_fonts after
 std::string ps2xHdFile(const std::string &rel, const char *tag)
@@ -964,11 +968,26 @@ std::string ps2xHdFile(const std::string &rel, const char *tag)
         const char *what;
     };
     std::vector<Place> places;
+    // port 13303: each on mod's hd_fonts\ first, top mod first (mods\<mod>\hd_fonts\, the layout of gamedata\hd_fonts):
+    // HD letters, word pictures, buttons, the CONTROLS drawing. PS2X_13303_OFF=1: the base game's places only
+    static const bool off13303 = [] { const char *e = std::getenv("PS2X_13303_OFF"); return e && *e == '1'; }();
+    ps2xModsReady13300();
+    static const std::vector<std::string> s_what13303 = [] { // (the places' names, made once: the mods are read once)
+        std::vector<std::string> v;
+        for (int m = 0; m < ps2xMods13300Count(); ++m)
+            v.push_back(std::string("mod ") + ps2xMods13300Id(m) + "'s hd_fonts (port 13303)");
+        return v;
+    }();
+    for (int m = 0; !off13303 && m < static_cast<int>(s_what13303.size()); ++m)
+    {
+        const std::string d = ps2xMods13300Dir(m);
+        places.push_back({fs::path(std::u8string(d.begin(), d.end())) / "hd_fonts", s_what13303[static_cast<size_t>(m)].c_str()});
+    }
     places.push_back({fs::path(ps2xUserDir()) / "gamedata" / "hd_fonts", "gamedata\\hd_fonts"});
     if (!ps2IsoImage().empty())
     {
         const fs::path disc = ps2IsoImage().parent_path() / "hd_fonts";
-        if (!fs::equivalent(disc, places[0].dir, ec))
+        if (!fs::equivalent(disc, places.back().dir, ec)) // (port 13303: gamedata\hd_fonts is the last one so far)
             places.push_back({disc, "hd_fonts next to the disc image"});
     }
     const char *exe = app::GetApplicationDirectory(); // (ends with a separator)

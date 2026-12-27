@@ -1,0 +1,9 @@
+# port 11018: spots ADDED BY HAND to every retest run (autotest_retest.bat). The retest run already takes every spot
+# the last run of the same renderer (and PSP or not) had something to look at; list here what that misses, e.g. a
+# spot whose fix just went in. One spot a line (ids from spots_quick.txt, or rooms_all.txt for every room); put #
+# in front of a line to leave it out. Edit freely, no rebuild needed.
+#
+# 12-20: the Caliban 1 s freeze on OpenGL (port 11015 logs where the time went)
+theater_boss
+# 12-20: the elevator ride (port 11017: the panel found by its screen name)
+puzzle_elevator spot_elevator.txt panel panel2 ride1 ride2 ride3 ride4 arrived

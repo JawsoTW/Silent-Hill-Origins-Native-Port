@@ -15,11 +15,15 @@
 #include "ps2_runtime.h"
 #include "runtime/ps2_memory.h"
 #include "native/ps2x_snd_9500.h"
+#include "runtime/ps2_iso.h" // port 13200
+#include "native/ps2x_volume_12501.h" // port 12501: MUSIC / EFFECTS / CUTSCENE VOLUME (plain C)
+#include "native/ps2x_music_13104.h" // port 13104: MUSIC PLAYER (plain C)
 #include "ps2x/iop/iop_audio.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono> // port 9508
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -107,6 +111,7 @@ namespace
     {
         std::FILE *f = nullptr;
         uint64_t base = 0, size = 0;
+        bool drive = false; // port 13200: the disc is in the DVD drive: read through ps2IsoRead (f stays null)
     };
 
     void *fileOpen9500(const char *gamePath, uint32_t *size)
@@ -119,6 +124,13 @@ namespace
         if (!ps2_stubs::ps2xDiscFileHost5700("cdrom0:" + path, host, base, bytes) &&
             !ps2_stubs::ps2xDiscFileHost5700("cdrom0:" + path + ";1", host, base, bytes))
             return nullptr;
+        if (ps2IsoIsDrive() && host == ps2IsoImage()) // port 13200: no file to open, the drive is read
+        {
+            auto *file = new File9500{nullptr, base, bytes, true};
+            if (size)
+                *size = static_cast<uint32_t>(std::min<uint64_t>(bytes, 0xFFFFFFFFu));
+            return file;
+        }
 #if defined(_WIN32)
         std::FILE *f = _wfopen(host.c_str(), L"rb");
 #else
@@ -135,9 +147,14 @@ namespace
     uint32_t fileRead9500(void *handle, uint32_t offset, void *dst, uint32_t bytes)
     {
         auto *file = static_cast<File9500 *>(handle);
-        if (!file || !file->f || offset >= file->size)
+        if (!file || (!file->f && !file->drive) || offset >= file->size)
             return 0;
         bytes = static_cast<uint32_t>(std::min<uint64_t>(bytes, file->size - offset));
+        if (file->drive) // port 13200
+        {
+            size_t got = 0;
+            return ps2IsoRead(file->base + offset, dst, bytes, &got) ? static_cast<uint32_t>(got) : 0u;
+        }
 #if defined(_WIN32)
         if (_fseeki64(file->f, static_cast<long long>(file->base + offset), SEEK_SET) != 0)
             return 0;
@@ -277,9 +294,158 @@ namespace
     }
 }
 
+// port 9508: THE GAME'S SOUND CLOCK RUNS. The game's sound code keeps a millisecond clock (gp-0x73DC) that
+// AdvanceSoundClock 0x2E0390 moves on every frame from the EE's cycle counter, read by ReadCycleCount 0x2E3568 (mfc0
+// Count), at the game's own rate 294,912,000 a second (0x2E3578). On a PS2 Count runs with the CPU. Here nothing ever
+// moved ctx->cop0_count (only the Level Select call helper keeps it), so the clock stayed at 0 for the whole game:
+//  - SetActiveNow 0x2E1E70 gives back that time and puts it in the voice (+0x6C), so OpenSound 0x10F670 (door and lift
+//    transition sounds, CAudioTransitions) returned 0 even when it worked; port 4852 logged that as "refused"
+//    (run 015, 'ui_liftopen' in ho_1_elevator)
+//  - UpdateVoices 0x2DF7B8 moves a voice that has no sound channel on by the time since +0x2C: it never moved, so a
+//    one-shot sound that lost its channel never ended there and a looping one never went round
+//  - 0x2E34F8 / 0x2E3520 (time since a start, reached through pointers) always gave 0.
+// The fix: 0x2E3568 answers from the PC's steady clock at the same rate (32 bits, wraps as the real one does; the game
+// handles the wrap) and keeps ctx->cop0_count in step. "[audio] port 9508". PS2X_9508_OFF=1: Count stays as before.
+namespace
+{
+    void readCount9508(uint8_t *, R5900Context *ctx, PS2Runtime *)
+    {
+        static const std::chrono::steady_clock::time_point s_start = std::chrono::steady_clock::now();
+        const uint64_t us = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - s_start).count());
+        const uint32_t count = static_cast<uint32_t>(us * 294912u / 1000u); // 294.912 cycles a microsecond
+        ctx->cop0_count = count;
+        ret9500(ctx, count); // sign-extended, as mfc0 does
+    }
+
+    void soundClockInstall9508(PS2Runtime &runtime)
+    {
+        const char *e = std::getenv("PS2X_9508_OFF");
+        if (e && *e == '1')
+        {
+            std::fprintf(stderr, "[audio] port 9508 off (PS2X_9508_OFF=1): the game's sound clock stays at 0 as before\n");
+            return;
+        }
+        const bool ok = runtime.replaceFunction(0x2E3568u, &readCount9508);
+        std::fprintf(stderr, ok ? "[audio] port 9508: the game's sound clock runs (cycle counter from the PC clock, PS2X_9508_OFF=1: stays at 0)\n"
+                                : "[audio] port 9508: the cycle counter 0x2E3568 could not be replaced: the sound clock stays at 0\n");
+    }
+}
+
+// port 9509: WHY A DOOR OR LIFT SOUND IS REFUSED, IN THE LOG. Run 027 (Ally OpenGL, 9508 in, the sound clock running)
+// still has "OpenSound_10F670 refused ... 'ui_liftopen'" (port 4852) while run 026 opened it fine. OpenSound gives 0
+// in three places: no free voice (TakeFreeSlot6F8A68 0x1D9760 gave 0), the sound not in a loaded bank
+// (FindInList6F89E0 0x1D9638 gave 0, the voice goes back), or SetActiveNow 0x2E1E70 gave back a time of 0. Port 4852
+// can't tell them apart (its "channel takes" count stays 0 even when PlaySound takes a voice). This only logs, it
+// changes nothing: while OpenSound runs, what those three gave back (or that they weren't seen), and before it the
+// 64 voice pairs at 0x6F8A68 (in use, empty values, the first free one) and the sound clock word gp-0x73DC.
+// One line per refusal only (OpenSound runs for door and lift transitions, so this is quiet otherwise).
+// "[sound] port 9509". PS2X_9509_OFF=1: not installed.
+namespace
+{
+    PS2Runtime::GameFunction s_open9509 = nullptr, s_take9509 = nullptr, s_find9509 = nullptr, s_active9509 = nullptr;
+    bool s_in9509 = false;
+    int s_takeSeen9509 = 0, s_findSeen9509 = 0, s_activeSeen9509 = 0;
+    uint32_t s_takeV9509 = 0, s_findV9509 = 0, s_activeV9509 = 0, s_logged9509 = 0;
+
+    uint32_t raw9509(uint8_t *rdram, uint32_t a)
+    {
+        uint32_t v = 0;
+        std::memcpy(&v, rdram + (ps2xGuestOff12100(a) & ~3u), 4); // port 12100 (was & 0x1FFFFFC)
+        return v;
+    }
+    void take9509(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+    {
+        s_take9509(rdram, ctx, rt);
+        if (s_in9509)
+            ++s_takeSeen9509, s_takeV9509 = reg9500(ctx, 2);
+    }
+    void find9509(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+    {
+        s_find9509(rdram, ctx, rt);
+        if (s_in9509)
+            ++s_findSeen9509, s_findV9509 = reg9500(ctx, 2);
+    }
+    void active9509(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+    {
+        s_active9509(rdram, ctx, rt);
+        if (s_in9509)
+            ++s_activeSeen9509, s_activeV9509 = reg9500(ctx, 2);
+    }
+    void open9509(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+    {
+        const uint32_t src = reg9500(ctx, 4), name = reg9500(ctx, 5), ra = reg9500(ctx, 31);
+        const uint32_t clockAt = reg9500(ctx, 28) - 0x73DCu;
+        uint32_t used = 0, empty = 0, firstFree = 64;
+        for (uint32_t i = 0; i < 64; ++i)
+        {
+            const uint32_t value = raw9509(rdram, 0x6F8A68u + i * 8u), inUse = raw9509(rdram, 0x6F8A68u + i * 8u + 4u);
+            used += inUse != 0u;
+            empty += value == 0u;
+            if (inUse == 0u && firstFree == 64u)
+                firstFree = i;
+        }
+        const uint32_t firstFreeValue = firstFree < 64u ? raw9509(rdram, 0x6F8A68u + firstFree * 8u) : 0u;
+        const uint32_t soundOn = raw9509(rdram, 0x3382F4u), clockBefore = raw9509(rdram, clockAt);
+        const bool outer = !s_in9509;
+        if (outer)
+        {
+            s_in9509 = true;
+            s_takeSeen9509 = s_findSeen9509 = s_activeSeen9509 = 0;
+            s_takeV9509 = s_findV9509 = s_activeV9509 = 0;
+        }
+        s_open9509(rdram, ctx, rt);
+        if (!outer)
+            return;
+        s_in9509 = false;
+        const uint32_t v0 = reg9500(ctx, 2);
+        if (v0 != 0u || s_logged9509 >= 40u)
+            return;
+        ++s_logged9509;
+        char nm[33] = {};
+        for (uint32_t i = 0; name != 0u && i < 32u; ++i)
+            if (const uint8_t *p = getMemPtr(rdram, name + i))
+                nm[i] = static_cast<char>(*p);
+        for (char &c : nm)
+            if (c && (c < 32 || c > 126))
+                c = '?';
+        const char *why = soundOn == 0u ? "sound off" :
+                          s_takeSeen9509 && s_takeV9509 == 0u ? "no free voice" :
+                          s_findSeen9509 && s_findV9509 == 0u ? "sound not in a loaded bank" :
+                          s_activeSeen9509 && s_activeV9509 == 0u ? "start time 0" : "not proven (see the numbers)";
+        std::fprintf(stderr, "[sound] port 9509: OpenSound '%s' (src 0x%X, from 0x%X) refused: %s | voice take %s 0x%X, find %s 0x%X, "
+                             "start %s 0x%X; src +0x54 now 0x%X | before: sound on %u, voices in use %u of 64, empty values %u, first free %u "
+                             "(value 0x%X), clock gp-0x73DC 0x%X -> 0x%X\n",
+                     nm, src, ra, why, s_takeSeen9509 ? "seen" : "not seen", s_takeV9509, s_findSeen9509 ? "seen" : "not seen", s_findV9509,
+                     s_activeSeen9509 ? "seen" : "not seen", s_activeV9509, raw9509(rdram, src + 0x54u), soundOn, used, empty, firstFree,
+                     firstFreeValue, clockBefore, raw9509(rdram, clockAt));
+    }
+
+    void openLogInstall9509(PS2Runtime &runtime)
+    {
+        const char *e = std::getenv("PS2X_9509_OFF");
+        if (e && *e == '1')
+            return;
+        s_open9509 = runtime.lookupFunction(0x10F670u);
+        s_take9509 = runtime.lookupFunction(0x1D9760u);
+        s_find9509 = runtime.lookupFunction(0x1D9638u);
+        s_active9509 = runtime.lookupFunction(0x2E1E70u);
+        if (!s_open9509 || !s_take9509 || !s_find9509 || !s_active9509)
+        {
+            std::fprintf(stderr, "[sound] port 9509: a sound function wasn't found: door and lift sound refusals not explained\n");
+            return;
+        }
+        const int n = (runtime.replaceFunction(0x1D9760u, &take9509) ? 1 : 0) + (runtime.replaceFunction(0x1D9638u, &find9509) ? 1 : 0) +
+                      (runtime.replaceFunction(0x2E1E70u, &active9509) ? 1 : 0) + (runtime.replaceFunction(0x10F670u, &open9509) ? 1 : 0);
+        std::fprintf(stderr, "[sound] port 9509: door and lift sound refusals explained in the log (%d of 4 functions; PS2X_9509_OFF=1: not)\n", n);
+    }
+}
+
 // called once at start (ps2_runtime.cpp, next to the save files' install)
 void ps2xSndInstall9500(PS2Runtime &runtime)
 {
+    soundClockInstall9508(runtime); // port 9508: with sound=iop too (the clock is the game's own EE code)
+    openLogInstall9509(runtime); // port 9509: log only, with sound=iop too
     if (soundOff9500())
     {
         std::fprintf(stderr, "[audio] port 9500 off (PS2X_9500_OFF=1 or sound=iop): the game's sound runs on the emulated IOP as before\n");
@@ -298,6 +464,10 @@ void ps2xSndInstall9500(PS2Runtime &runtime)
     host.fileOpen = &fileOpen9500;
     host.fileRead = &fileRead9500;
     host.fileClose = &fileClose9500;
+    { // port 13104: the MUSIC PLAYER reads the disc's music the same way
+        const Ps2xMusicHost13104 music{&fileOpen9500, &fileRead9500, &fileClose9500};
+        ps2xMusic13104SetHost(&music);
+    }
     host.iopRead = &iopRead9500;
     host.played = &played9500;
     host.log = &log9500;
@@ -344,6 +514,12 @@ void ps2xSndRender9500(int16_t *out, unsigned int frames)
 {
     take9500();
     snd9500BeforeRender(frames);
+    { // port 12501: MUSIC / EFFECTS / CUTSCENE VOLUME, MUTE IN BACKGROUND for this piece
+        uint32_t music[2];
+        snd9500MusicVoices12501(music);
+        const int32_t gains[3] = {ps2xMusic13104Playing() ? 0 : ps2xVol12501Gain(kVol12501Music), ps2xVol12501Gain(kVol12501Effects), ps2xVol12501Gain(kVol12501Cutscene)};
+        ps2x::iop::native12501SetMix(music, gains);
+    }
     ps2x::iop::native9500Render(out, frames);
     g_played9500.fetch_add(frames, std::memory_order_relaxed);
 }

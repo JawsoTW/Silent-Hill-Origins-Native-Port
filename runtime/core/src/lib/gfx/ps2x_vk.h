@@ -77,11 +77,16 @@ VkPhysicalDevice physicalDevice();
 VkQueue queue();
 uint32_t queueFamily();
 VkPipelineCache pipelineCache();
+// port 10529: VK_EXT_graphics_pipeline_library is on (a program's shaders built once, joined per draw setting quickly)
+bool gpl10529();
+// port 10529: a pipeline took long to make: the driver's pipeline cache is saved to disk at the next frame (not only at exit)
+void cacheDirty10529();
 const VkPhysicalDeviceProperties &properties();
 const char *gpuName();
 
 // ---- frames ----
-constexpr int kFramesInFlight = 2;
+constexpr int kFramesInFlight = 3; // (array size; port 10508: 3 frames in flight, 2 with PS2X_10508_OFF=1)
+int framesInFlight();               // frames in flight this run (2 or 3)
 // waits for this slot's previous frame, gets the next window picture. false: nothing to draw this time (window
 // minimised / swapchain being remade); call again next frame
 bool beginFrame();
@@ -91,7 +96,7 @@ VkImageView windowView();
 VkFormat windowFormat();
 VkExtent2D windowExtent();
 uint64_t frameNumber();      // counts up from 1 at each beginFrame
-int frameSlot();             // 0 .. kFramesInFlight-1
+int frameSlot();             // 0 .. framesInFlight()-1
 void endFrame();             // submit + present (the window picture goes to PRESENT_SRC)
 // the frame's work so far run on the GPU and waited for (a read-back needs it); the frame goes on, same window picture
 void flushFrame();
@@ -121,7 +126,12 @@ struct Image
     uint32_t layers = 1; // port 8502: a texture array's layers
     bool arrayed = false;
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED; // as last left by our command buffers
+    VkDeviceSize vram10509 = 0; // port 10509: bytes this picture added to the renderer base's VRAM count (0: not counted)
 };
+// port 10509: every picture made here is counted in the renderer base's VRAM total (pxrVramAdd), so the count is whole
+// on native VULKAN (the drawing layer's own 2D pictures, targets, the window's depth, copies) - except those the base's
+// OpenGL front end counts itself (its texCreate brackets makeImage with vramSkip10509(true)). PS2X_10509_OFF=1: as before
+void vramSkip10509(bool skip);
 bool makeImage(Image &out, VkFormat fmt, uint32_t w, uint32_t h, uint32_t levels, VkImageUsageFlags usage, uint32_t arrayLayers = 0); // (0: plain 2D)
 void freeImage(Image &img); // (deferred until the frames using it are done)
 struct Buffer

@@ -42,6 +42,38 @@ enum
     PS2X_DEBUG_KEY_F12 = 301
 };
 
+/* port 12800 (the in-game debugger): a 2D vertex for the debugger's own drawing, in window pixels */
+typedef struct Ps2xUiVertex
+{
+    float x, y, u, v;
+    uint8_t r, g, b, a;
+} Ps2xUiVertex;
+
+/* port 12800: what the frame recorder (port 12600) kept, read live by the debugger */
+typedef struct Ps2xDbgFrame
+{
+    uint64_t index;
+    double t, ms; /* when it started (ms since the recorder started), how long it took */
+    char room[40];
+    uint32_t draws, clears, blits, texNew, texUploads, progs, reads, tris;
+    uint64_t texBytes, readBytes;
+    double progMs;
+} Ps2xDbgFrame;
+typedef struct Ps2xDbgDraw
+{
+    uint32_t target, prog, mode, count, tex0, tex1; /* prog / tex0 / tex1: a hash of the program's / texture's contents */
+    uint16_t w0, h0;
+    uint8_t blend, depthTest, depthWrite, cull, colorMask, skipped;
+    int32_t src, dst, depthFunc, vpW, vpH;
+} Ps2xDbgDraw;
+typedef struct Ps2xDbgEvent
+{
+    uint64_t frame;
+    int kind; /* 1 file opened, 2 sound cue asked for, 3 big disc read, 4 note */
+    char text[72];
+    uint64_t a, b;
+} Ps2xDbgEvent;
+
 /* what sho.exe gives the DLL. Pointers to memory may be NULL until the game has started (onStart). */
 typedef struct Ps2xDebugHost
 {
@@ -74,6 +106,47 @@ typedef struct Ps2xDebugHost
     /* 1 while a key is held / went down since the last frame (raylib key numbers) */
     int (*keyDown)(int key);
     int (*keyPressed)(int key);
+
+    /* ---- port 12800: the in-game debugger (any entry may be NULL: that part isn't there) ---- */
+    /* its drawing, only inside onOverlay (the window's thread): a texture from RGBA8 pixels (0: failed), and
+     * triangles (count a multiple of 3) in window pixels with that texture (0: plain colour), blended over the picture */
+    uint32_t (*uiTexture)(const void *rgba, int w, int h);
+    void (*uiTriangles)(const Ps2xUiVertex *v, int count, uint32_t texture);
+    void (*screenSize)(int *w, int *h);
+    /* input: the mouse (buttons: bit 0 left, 1 right, 2 middle held), the next key pressed this frame (0: none; raylib
+     * numbers, letters as upper case), the first controller's buttons and sticks (raylib numbers) */
+    void (*mouse)(float *x, float *y, int *buttons, float *wheel);
+    int (*nextKey)(void);
+    int (*padDown)(int button);
+    float (*padAxis)(int axis);
+    /* the game frozen at its next vsync / let through n vsyncs / paced at speed x (0.1 .. 4) */
+    void (*setHold)(int hold);
+    int (*held)(void);
+    void (*addSteps)(int vsyncs);
+    void (*setSpeed)(double speed);
+    /* the game's sound silenced and stopped where it is; the controller kept from the game */
+    void (*soundHold)(int hold);
+    void (*eatInput)(int eat);
+    /* game calls handed to onGuestCall: a game function's address on / off, all off; the last 64 calls (newest first) */
+    void (*wantCall)(uint32_t pc, int on);
+    void (*wantNone)(void);
+    void (*setTrail)(int on);
+    int (*getTrail)(uint32_t *targets, uint32_t *sources, int max);
+    /* the window as it is now saved as a .png (onOverlay only, before the debugger draws); 1 = saved */
+    int (*saveScreenshot)(const char *path);
+    /* the frame recorder (port 12600), turned on in memory if it is off; frames ago (0: this one), the draws of the
+     * last 3 frames one by one, the newest events, a draw number left out of every frame (or back in, or all in) */
+    void (*recKeep)(void);
+    int (*recFrame)(int back, Ps2xDbgFrame *out);
+    int (*recDraws)(int back, Ps2xDbgDraw *out, int max, uint32_t *total);
+    int (*recEvents)(Ps2xDbgEvent *out, int max);
+    void (*recSkipDraw)(uint32_t index, int on);
+    void (*recSkipNone)(void);
+    void (*recRequest)(const char *why);
+    /* port 12603's bug spots: Travis put back at the spot in a file (once the camera is in its room) / the spot now
+     * saved to a file */
+    void (*spotLoad)(const char *path);
+    void (*spotSave)(const char *path);
 } Ps2xDebugHost;
 
 /* what the DLL gives back. Any entry may be NULL (that tool is not there). */
@@ -101,6 +174,11 @@ typedef struct Ps2xDebugTools
     /* port 6401 F9 capture: write the finished capture (sho_capture_NN.bin, recorded up to vsync) into logs, with its
      * [capture] line; 1 = written */
     int (*captureWrite)(const char *name, const void *data, size_t size, uint64_t vsync);
+    /* port 12800 the in-game debugger: each window frame after the game's picture, before it is shown (the window's
+     * thread: the debugger reads its keys and draws here); a game call asked for with wantCall (the game thread, at the
+     * call: a0..a3, t0..t3 and f12; the game waits while it runs) */
+    void (*onOverlay)(void);
+    void (*onGuestCall)(uint32_t target, uint32_t source, const uint32_t args[8], float f12);
 } Ps2xDebugTools;
 
 /* the DLL's one export */

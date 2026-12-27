@@ -6,6 +6,10 @@
 // port 2805 (ps2_runtime.cpp): librw draws the picture and PS2X_MOVIE_16X9 isn't 0: movies are opened as their 16:9 (W) files
 bool ps2xMovie16x9Active();
 bool ps2xLook43Now7304();                          // port 7304 (ps2_runtime.cpp)
+void ps2xModsReady13300();                         // port 13300 (ps2x_disc_files.cpp)
+extern "C" int ps2xMods13300Count(void);           // port 13300 (native/ps2x_mods_13300.c)
+extern "C" int ps2xMods13300Find(const char *sub, const char *rel, char *out, size_t outSize);
+extern "C" const char *ps2xMods13300Id(int i);
 extern std::atomic<bool> g_ps2xMenuMovieN7304;      // port 7304: the main menu's movie opened is its 4:3 one (MENUN)
 
 namespace
@@ -426,6 +430,51 @@ namespace
         {
             g_lastCdError = -1;
             return false;
+        }
+
+        // port 13301: a mod's copy of the file (mods\<mod>\disc_files\<disc path>, top on mod first) is handed out in place
+        // of the disc's, at sectors of its own as 0163's PSP movies are (readCdSectors reads them from the file): the
+        // movies, the music and the cutscene sound (the native sound's streams find their files here, 5700), anything
+        // the EE's CD calls find. It wins over the PSP movies too. PS2X_13301_OFF=1: the disc's files only
+        {
+            static const bool off13301 = [] { const char *e = std::getenv("PS2X_13301_OFF"); return e && *e == '1'; }();
+            static std::unordered_map<std::string, bool> s_none13301; // (paths no mod has: looked at once)
+            ps2xModsReady13300();
+            if (!off13301 && ps2xMods13300Count() > 0 && s_none13301.find(key) == s_none13301.end())
+            {
+                const std::string modKey = "mod13301:" + key;
+                auto it = g_cdFilesByKey.find(modKey);
+                if (it == g_cdFilesByKey.end())
+                {
+                    char found[1024];
+                    const std::string rel = normalizeCdPathNoPrefix(ps2Path);
+                    const int m = rel.empty() ? -1 : ps2xMods13300Find("disc_files", rel.c_str(), found, sizeof found);
+                    std::error_code ec;
+                    const std::string u = m >= 0 ? std::string(found) : std::string();
+                    const std::filesystem::path host(std::u8string(u.begin(), u.end()));
+                    const uint64_t sizeBytes = m >= 0 ? std::filesystem::file_size(host, ec) : 0u;
+                    if (m >= 0 && !ec && sizeBytes > 0u)
+                    {
+                        CdFileEntry entry;
+                        entry.hostPath = host;
+                        entry.sizeBytes = static_cast<uint32_t>(std::min<uint64_t>(sizeBytes, 0xFFFFFFFFu));
+                        entry.baseLbn = g_nextPspMovieLbn;
+                        entry.sectors = sectorsForBytes(sizeBytes);
+                        g_nextPspMovieLbn += entry.sectors + 16u;
+                        it = g_cdFilesByKey.emplace(modKey, entry).first;
+                        std::fprintf(stderr, "[mods] port 13301: %s from mod %s: %s (%llu KB)\n", ps2Path.c_str(), ps2xMods13300Id(m), u.c_str(),
+                                     static_cast<unsigned long long>(sizeBytes / 1024u));
+                    }
+                    else
+                        s_none13301.emplace(key, true);
+                }
+                if (it != g_cdFilesByKey.end())
+                {
+                    entryOut = it->second;
+                    g_lastCdError = 0;
+                    return true;
+                }
+            }
         }
 
         // sho patch 0163: PSP CUTSCENES on: the PSP's ending picture made into a PS2 movie (movies\ next to the disc)
@@ -2116,11 +2165,35 @@ namespace
         env.test2 = {makeTest(ztest), GS_REG_TEST_2};
     }
 
+    // port 12430: the GS library's parameter block (interlace, video mode, frame mode, version) lives in a small
+    // block of game memory made once, not in the PS2 scratchpad (run 135: this was the last thing that still made the
+    // scratchpad, at boot). The game gets that block's address and reads the same four bytes there. PS2X_12430_OFF=1:
+    // written into the scratchpad as before.
+    static bool gsGParamInGameMemory12430()
+    {
+        static const bool on = [] {
+            const char *e = std::getenv("PS2X_12430_OFF");
+            return !(e && e[0] == '1');
+        }();
+        return on;
+    }
     static uint32_t writeGsGParamToScratch(PS2Runtime *runtime)
     {
         if (!runtime)
             return 0;
-        uint8_t *scratch = runtime->memory().getScratchpad();
+        if (gsGParamInGameMemory12430())
+        {
+            static uint32_t s_block12430 = 0u;
+            if (s_block12430 == 0u)
+                s_block12430 = runtime->guestMalloc(16u, 16u);
+            uint8_t *block = s_block12430 ? getMemPtr(runtime->memory().getRDRAM(), s_block12430) : nullptr;
+            if (!block)
+                return 0;
+            std::memset(block, 0, 16u);
+            std::memcpy(block, &g_gparam, sizeof(g_gparam));
+            return s_block12430;
+        }
+        uint8_t *scratch = runtime->memory().getScratchpad("GS stub writing GParam (sceGsGetGParam / sceGsResetGraph)"); // port 12428: named
         if (!scratch)
             return 0;
         std::memcpy(scratch + kGsParamScratchOffset, &g_gparam, sizeof(g_gparam));

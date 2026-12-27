@@ -28,6 +28,7 @@ extern "C"
 #include <filesystem>
 #include <thread>
 #include "ps2x_mem_5700.h" // port 5700: movie memory counted
+#include "runtime/ps2_iso.h" // port 13200
 
 #include "Syscalls/Helpers/State.h"
 
@@ -3203,8 +3204,17 @@ namespace ps2_stubs
             std::vector<uint8_t> buf;
             uint64_t at = 0;
             size_t valid = 0, cap = 0;
+            bool drive = false; // port 13200: the disc is in the DVD drive: read through ps2IsoRead (f stays null)
             bool open(const std::filesystem::path &host, uint64_t b, uint64_t s, size_t c)
             {
+                if (ps2IsoIsDrive() && host == ps2IsoImage()) // port 13200
+                {
+                    drive = true;
+                    base = b;
+                    size = s;
+                    cap = c;
+                    return true;
+                }
 #if defined(_WIN32)
                 f = ::_wfopen(host.c_str(), L"rb");
 #else
@@ -3222,6 +3232,7 @@ namespace ps2_stubs
                 if (f)
                     std::fclose(f);
                 f = nullptr;
+                drive = false; // port 13200
                 std::vector<uint8_t>().swap(buf);
                 valid = 0;
             }
@@ -3229,13 +3240,20 @@ namespace ps2_stubs
             // the movie's bytes [o, o + n), or null when they can't be read
             const uint8_t *get(uint64_t o, size_t n)
             {
-                if (!f || o + n > size)
+                if ((!f && !drive) || o + n > size)
                     return nullptr;
                 if (o >= at && o + n <= at + valid)
                     return buf.data() + (o - at);
                 const size_t want = static_cast<size_t>(std::min<uint64_t>(std::max(cap, n), size - o));
                 if (buf.size() < want)
                     buf.resize(want);
+                if (drive) // port 13200
+                {
+                    size_t got = 0;
+                    valid = ps2IsoRead(base + o, buf.data(), want, &got) ? got : 0u;
+                    at = o;
+                    return valid >= n ? buf.data() : nullptr;
+                }
 #if defined(_WIN32)
                 if (_fseeki64(f, static_cast<int64_t>(base + o), SEEK_SET) != 0)
 #else
@@ -3917,6 +3935,22 @@ namespace ps2_stubs
             if (fresh)
                 g_nativeSerial4825.fetch_add(1u);
             ::g_ps2xLastMovieNs.store(ps2xNowNs4801(), std::memory_order_relaxed); // (a movie shows: librw, 16:9)
+            // port 12607 (12-25: test runs "straight up go to them", keeping only the shader building): in an
+            // automatic test run (autotest.bat / .sh set PS2X_12607_FAST=1) a movie that doesn't loop (the Konami logos
+            // LOGOW.PSS before the main menu, the story movies such as the 162 s opening SCN01W.PSS) ends after 2 s on
+            // its clock, the same way as when it runs out. The 2 s are kept because the game does work while a movie
+            // runs (sho patch 0045: the memory card check during the logos). Looping movies (the loading screen, the
+            // menu's background) are left alone. PS2X_12607_OFF=1: movies play out in test runs too
+            static const bool s_fast12607 = [] {
+                const char *on = std::getenv("PS2X_12607_FAST"), *off = std::getenv("PS2X_12607_OFF");
+                return on && *on == '1' && !(off && *off == '1');
+            }();
+            if (s_fast12607 && !m->loop && m->t >= 2.0 && !paused)
+            {
+                st32_4825(rdram, 0x6C3B84u, 1u);
+                nativeShutdown4825("cut short (test run, port 12607)");
+                return returnTo4825(ctx, 1u);
+            }
             const bool picturesOver = m->flushed && m->frames.empty() && m->nextVideo >= m->video.size();
             const bool soundOver = m->pcmBytes == 0u || m->audioPos.load() * 4u >= m->pcmBytes || now - m->lastMove > std::chrono::seconds(2);
             if (picturesOver && soundOver && !paused)

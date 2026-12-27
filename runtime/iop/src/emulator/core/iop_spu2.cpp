@@ -1234,7 +1234,11 @@ namespace
                 voice.out = 0;
                 continue;
             }
-            const int32_t s = voiceSample(core, c, v);
+            int32_t s = voiceSample(core, c, v);
+            // port 12501: MUSIC / EFFECTS VOLUME: what this voice plays scaled for the speakers only (voice.out, read
+            // back by the game through sound RAM, stays as the chip made it)
+            if (const int32_t g12501 = m_gain12501[(m_music12501[c] >> v) & 1u ? 0 : 1]; g12501 != 0x8000)
+                s = (s * g12501) >> 15;
             const int32_t l = (s * voice.volL.value) >> 15;
             const int32_t r = (s * voice.volR.value) >> 15;
             const uint32_t bit = 1u << v;
@@ -1318,6 +1322,11 @@ namespace
         }
         inL = (inL * core.bvolL) >> 15;
         inR = (inR * core.bvolR) >> 15;
+        if (m_gain12501[2] != 0x8000) // port 12501: CUTSCENE VOLUME (the streamed input: in-game cutscenes, movies)
+        {
+            inL = (inL * m_gain12501[2]) >> 15;
+            inR = (inR * m_gain12501[2]) >> 15;
+        }
         extL = (extL * core.avolL) >> 15;
         extR = (extR * core.avolR) >> 15;
 
@@ -1363,8 +1372,9 @@ namespace
         if (c == 1 && !(core.admas & (1u << c)) && movie4823)
             if (int16_t l = 0, r = 0; movie4823(c, nullptr, 0xFFFFFFFFu, l, r))
             {
-                core.outL = clamp16(core.outL + ((static_cast<int32_t>(l) * 0x3FFF) >> 15));
-                core.outR = clamp16(core.outR + ((static_cast<int32_t>(r) * 0x3FFF) >> 15));
+                const int32_t g12501 = (0x3FFF * m_gain12501[2]) >> 15; // port 12501: CUTSCENE VOLUME on the movie's sound too
+                core.outL = clamp16(core.outL + ((static_cast<int32_t>(l) * g12501) >> 15));
+                core.outR = clamp16(core.outR + ((static_cast<int32_t>(r) * g12501) >> 15));
             }
     }
 
@@ -1755,6 +1765,11 @@ namespace ps2x::iop
     {
         detail::Spu2 *spu = detail::s_chip9500.load(std::memory_order_acquire);
         return spu && spu->voiceSounding9500(core, voice);
+    }
+    void native12501SetMix(const uint32_t music[2], const int32_t gains[3]) noexcept // port 12501
+    {
+        if (detail::Spu2 *spu = detail::s_chip9500.load(std::memory_order_acquire))
+            spu->setMix12501(music, gains);
     }
     bool native9501AdmaPush(int core, uint32_t iopAddr, uint32_t bytes) noexcept // port 9501
     {

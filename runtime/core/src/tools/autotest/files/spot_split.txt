@@ -1,0 +1,12 @@
+# port 12602 (12-24: the renderer split check, "like librw and PS2Recomp" split renders before): one spot of a
+# split run. As spot.txt, then "drawcheck": the next frame's draws are checked one by one (the pixels each changed)
+# into <id>_draws.txt, so autotest_split.bat can line up the same frame's draws on two renderers.
+include spot_newgame.txt
+waitroom 300s
+# port 11011: wait out the room's cutscenes and movies (until none has played for 2 s)
+waitplay 240s
+wait 10s            # the room fades in and settles
+shot
+drawcheck
+wait 3s
+exit

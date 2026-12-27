@@ -61,6 +61,8 @@ const char *ps2xRainColour13409IniName(int level);
 const char *ps2xRainColour13409MenuName(int level);
 /* the game's melee + gun + fist kill counts (stats 0..2 at 0x6BF9A0), as the game runs */
 void ps2xRainColour13409SetKills(float kills);
+/* port 13410: the game beaten before (13105's system save, or the games-completed stat 9): BUTCHER's blood needs it */
+void ps2xRainColour13410SetBeaten(int beaten);
 int ps2xWeather12315TravisWanted(void);
 void ps2xWeather12315SetTravis(const float pos[3], const float axes[9], const float lo[3], const float hi[3], int on);
 

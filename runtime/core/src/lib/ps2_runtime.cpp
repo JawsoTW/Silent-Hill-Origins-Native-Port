@@ -1,6 +1,14 @@
+#include "native/ps2x_spot_12603.h" // port 12603: bug spots
+#include "native/ps2x_dbg_12800.h" // port 12800: the in-game debugger's switches
+#include "native/ps2x_mirror_10108.h" // port 10108: a mirror's reflected half only where it shows through the glass
+#include "native/ps2x_shader_bake_10111.h" // port 10111: start-up switches written into the lit shader as constants
+#include "native/ps2x_iopwait_10112.h" // port 10112: the IOP's thread sleeps between steps instead of spinning
 #include "ps2x_profile.h" // port 6629
 #include "ps2_runtime.h"
 #include "native/ps2x_draw_9600.h" // port 9600
+#include "native/ps2x_limits_12100.h" // port 12100: no PS2 size limits left in the native pieces
+#include "native/ps2x_vu0rec_12421.h" // port 12421: VU0 program run recorder (test tool, PS2X_12421_REC=N)
+#include "native/ps2x_vu0_12423.h" // port 12423: the VU0 programs the game runs, in plain C
 #include "native/ps2x_calls_9900.h" // port 9900: the game functions the PC watches (9901's fast lane)
 #include "native/ps2x_readback_10100.h" // port 10100
 #include "native/ps2x_rcalls_10500.h" // port 10500: the universal drawing calls (no renderer's own functions up here)
@@ -41,10 +49,37 @@ void ps2xWindowsOnUpdate8606(uint8_t *rdram); // port 8606 (ps2x_mouse_menu.cpp)
 #include "native/ps2x_lightpic_9990.h" // port 9990: the torch light picture's depth first (plain C)
 #include "native/ps2x_ao_11700.h" // port 11700: AMBIENT OCCLUSION (plain C)
 #include "native/ps2x_scenefx_11710.h" // port 11710: the scene effects base (plain C)
-#include "native/ps2x_volfog_11790.h" // port 11790: VOLUMETRIC FOG, FOG STYLE, DISTANCE FOG QUALITY (plain C)
-#include "native/ps2x_weather_11791.h" // port 11791: FALLING ASH, BLOOD RAIN (plain C)
+#include "native/ps2x_ssr_11720.h" // port 11720: REFLECTIONS (plain C)
 #include "native/ps2x_grade_11730.h" // port 11730: COLOR GRADING (plain C)
+#include "native/ps2x_aniso_11740.h" // port 11740: TEXTURE FILTERING (plain C)
+#include "native/ps2x_sharpen_11750.h" // port 11750: SHARPENING (plain C)
+#include "native/ps2x_texq_11760.h" // port 11760: TEXTURE QUALITY (plain C)
+#include "native/ps2x_detail_11770.h" // port 11770: SURFACE DETAIL (plain C)
+#include "native/ps2x_round_11780.h" // port 11780: MODEL ROUNDING (plain C)
+#include "native/ps2x_volfog_11790.h" // port 11790: VOLUMETRIC FOG (plain C)
+#include "native/ps2x_volfog_11790.h" // port 11790: FOG STYLE (plain C)
+#include "native/ps2x_volfog_11790.h" // port 11790: DISTANCE FOG QUALITY (plain C)
+#include "native/ps2x_weather_11791.h" // port 11791: FALLING ASH (plain C)
+#include "native/ps2x_weather_11791.h" // port 11791: BLOOD RAIN (plain C)
 #include "native/ps2x_hdr_11792.h" // port 11792: HDR OUTPUT (plain C)
+#include "native/ps2x_dof_11793.h" // port 11793: CUTSCENE DEPTH OF FIELD (plain C)
+#include "native/ps2x_fov_11794.h" // port 11794: FIELD OF VIEW (plain C)
+#include "native/ps2x_fog_12304.h" // port 12304: GROUND FOG (plain C)
+#include "native/ps2x_fog_12304.h" // port 12305: LIGHTS IN FOG (plain C)
+#include "native/ps2x_ngplus_13100.h" // port 13100: the Extras page; 13105: its UNLOCKABLES line (plain C)
+#include "native/ps2x_nightmare_13101.h" // port 13101: DIFFICULTY (plain C)
+#include "native/ps2x_modes_13102.h" // port 13102: GAME MODE / BOSS RUSH (plain C)
+#include "native/ps2x_model_13116.h" // port 13116: MODEL VIEWER (plain C)
+#include "native/ps2x_survival_13103.h" // port 13103: GAME MODE SURVIVAL (plain C)
+#include "native/ps2x_music_13104.h" // port 13104: MUSIC PLAYER (plain C)
+#include "native/ps2x_preset_12503.h" // port 12503: PRESET / PERFORMANCE OVERLAY (plain C)
+#include "native/ps2x_text_12502.h" // port 12502: SUBTITLE SIZE / SUBTITLE BACKGROUND / COLOUR HELP (plain C)
+#include "native/ps2x_volume_12501.h" // port 12501: MUSIC / EFFECTS / CUTSCENE VOLUME (plain C)
+#include "native/ps2x_options_14502.h" // port 14502: the game's OPTIONS screen rearranged (plain C)
+#include "native/ps2x_options_14506.h" // port 14506: the game's own volume sliders on OPTIONS (plain C)
+#include "native/ps2x_savebak_12500.h" // port 12500: SAVE BACKUPS (plain C)
+#include "native/ps2x_live_12700.h" // port 12700: PSP settings switched while playing (plain C)
+void ps2xLibrwPrescanAgain12700(); // ps2x_librw_bridge.cpp (port 12700)
 #include "native/ps2x_lang_10000.h" // port 10000: LANGUAGE to and from Japanese while the game runs (plain C)
 bool ps2xLibrwDrawWarmUp4438(unsigned host, const char *fs); // port 4438 (ps2x_librw_draw.cpp)
 struct Ps2xVram5302 // port 5302 (ps2x_vram.cpp): the FPS counter's video memory line
@@ -181,12 +216,17 @@ static inline void ps2xSetShaderValueMatrix(gfx::Shader s, int loc, gfx::Matrix 
 // port 2134 (runtime/ps2x_ui2d_calls.h): the game's Im2D calls recorded
 bool ps2xUi2DCallsWants(uint32_t pc);
 void ps2xUi2DCallsOnIm2D(const uint8_t *rdram, uint32_t pc, uint32_t returnPc, const uint32_t *gpr);
+bool ps2xText12502OnCall(PS2Runtime *rt, uint8_t *rdram, R5900Context *ctx, uint32_t targetPc); // port 12502 (ps2x_text_glue_12502.cpp)
+void ps2xExtrasInstall13100(PS2Runtime &runtime); // port 13100 (ps2x_extras_glue_13100.cpp): the Extras page's game hooks
+void ps2xRandoInstall13700(PS2Runtime &runtime); // port 13700 (ps2x_rando_glue_13700.cpp): RANDOMIZER's game hooks
+std::string ps2xExtrasSavePath13100(const char *file); // port 13102 (ps2x_extras_glue_13100.cpp): a file in the saves folder
 void ps2xUi2DCallsDump(std::FILE *f);
 #include "runtime/ps2x_ui2d_calls.h" // port 2137: the calls themselves (Ps2xIm2DFrame), to draw the 2D from
 #include "runtime/ps2x_movie_frames.h" // port 5409: the movie decoder's pictures, for the background
 #include <zlib.h>                                 // port 8002: SMAA's area picture is kept zlib-packed
 #include "gfx/third_party/smaa/smaa_8002.inc" // port 8002: SMAA (MIT)
 std::string ps2xLibrwRasterName(uint32_t raster); // port 2140: ps2x_librw_bridge.cpp: a raster's texture name ("": none)
+bool ps2xLibrwRasterNameInto(uint32_t raster, std::string &out); // port 12419: the same into a kept string
 void ps2xLibrwRasterDestroyed5608(uint32_t raster); // port 5608: ps2x_librw_bridge.cpp
 void ps2xLibrwObjectDestroyed5612(const uint8_t *rdram, int kind, uint32_t object); // port 5612: ps2x_librw_bridge.cpp
 // port 5609: PS2X_5600S_OFF=1 turns every memory patch of the 5600s off at once (5600-5608), for a run to compare
@@ -300,10 +340,13 @@ static inline void ps2xSetShaderValueTexture(gfx::Shader s, int loc, gfx::Textur
 #include <atomic>
 #include <iomanip>
 #include <thread>
+#include "native/ps2x_spawnreach_12000.h" // port 12000: enemy spawn ring follows RENDER DISTANCE
 #include <condition_variable> // port 8121
 #include "native/ps2x_clock.h" // port 8121
 #include "native/ps2x_introfog_10300.h" // port 10300: the intro road's fog sheets
+#include "native/ps2x_fogamount_12309.h" // port 12309: FOG AMOUNT (plain C)
 #include "native/ps2x_help_12311.h" // port 12311: one short help line per choice (plain C, header only)
+#include "native/ps2x_layout_12312.h" // port 12312: PS2 SOFTENING to Effects, one WEATHER line, DISPLAY tab (plain C, header only)
 #include "ps2x_version_8800.h"    // port 8802: the game's version and the launcher's update note
 #include <unordered_map>
 #include <unordered_set> // sho patch 0184
@@ -327,6 +370,35 @@ static bool g_ps2xGsOnCpu = true; // sho patch 0092: what startGpuGs ended up wi
 // draws, as with the GPU GS (LIBRW ALONE allowed; the CPU GS hands the 2D to librw, gs_cpu_backend.cpp)
 static bool g_ps2xLibrwOnGpuApi6625 = false;
 extern std::atomic<bool> g_ps2xGsCpuForLibrw6625; // (gs_cpu_backend.cpp)
+// port 11902 (12-24: "Make an HD fonts toggle as well for the maps and all of the rest of the game in one
+// toggle"; 3072 had taken HD FONTS off the screen when its letters were the old upscaled ones): HD FONTS is a line
+// of PC SETTINGS > Video > Display again, and sho_pc.ini's hd_fonts=original is read as original again. HD (the
+// default, as since 3072): the new letters (7950-7957) in every menu, subtitle and text box, PC SETTINGS' own
+// letters (2700 follows HD FONTS) and the main menu words (2802 / 2809), and the map screen's words (11901).
+// PS2: the game's own letters everywhere. At once, no restart. PS2X_11902_OFF=1: always HD, no line (as 3072)
+static bool ps2xHdFontsOption11902()
+{
+    static const bool on = [] { const char *e = std::getenv("PS2X_11902_OFF"); return !(e && *e == '1'); }();
+    return on;
+}
+// port 13108 (12-25: "Move HD Fonts and HD Buttons into Extras"): HD FONTS (11902) and HD BUTTONS (2803, back
+// as a line: 3072 had made it always HD) are on PC SETTINGS > Extras under HD Art, in game and in the launcher, never
+// locked; the same sho_pc.ini keys (hd_fonts, hd_buttons; hd_buttons=original is read as original again), and
+// GRAPHICS MODE leaves both alone. PS2X_13108_OFF=1: as before (HD FONTS under Video > Display, buttons always HD)
+static bool ps2xHdExtras13108()
+{
+    static const bool on = [] { const char *e = std::getenv("PS2X_13108_OFF"); return !(e && *e == '1'); }();
+    return on;
+}
+// port 13109 (12-25: "HD buttons in extras should be the button icons in the games tab just moved over. No need
+// to rename it."): BUTTON ICONS (PS2 = the PS2's own button pictures, PLAYSTATION / XBOX 360 = the HD ones, AUTO) moves
+// as it is from Game > Controls to Extras > HD Art, under HD FONTS; 13108's separate HD BUTTONS line goes and the
+// button pictures are HD again whatever hd_buttons says (as before 13108). PS2X_13109_OFF=1: as 13108
+static bool ps2xButtonsExtras13109()
+{
+    static const bool on = [] { const char *e = std::getenv("PS2X_13109_OFF"); return !(e && *e == '1'); }();
+    return on;
+}
 // sho patch 0112: the folder sho_pc.ini goes in: PS2X_HOME when set (the Linux AppImage sets it to a folder in
 // the user's home: the AppImage itself is read-only), otherwise the exe's folder. Ends with a separator.
 std::string ps2xUserDir()
@@ -1311,10 +1383,15 @@ namespace
     {
         // port 9500: NATIVE SOUND: the chip plays straight into the sound card's buffer at the card's own pace (no IOP
         // time, no backlog to keep or stretch); the game's commands drive it as they come (ps2x_snd_9500.c)
-        if (ps2xSndNative9500())
+        // port 12800: the in-game debugger's pause (F1): the game's sound silent, and the sound chip stays where it is
+        // until it lets go (a PC movie's sound goes on: the movie player keeps its own time)
+        if (ps2xDebugTools() && ps2xDbgSoundHeld12800())
+            std::memset(buffer, 0, static_cast<size_t>(frames) * 2u * sizeof(int16_t));
+        else if (ps2xSndNative9500())
             ps2xSndRender9500(static_cast<int16_t *>(buffer), frames);
         else
             spu2AudioCallback(buffer, frames);
+        ps2xMusic13104Mix(static_cast<int16_t *>(buffer), frames, ps2xVol12501Gain(kVol12501Music)); // port 13104: MUSIC PLAYER
         ps2xNativeMovieMix4828(static_cast<int16_t *>(buffer), frames);
     }
 
@@ -1574,6 +1651,8 @@ namespace iop8121
         {
         }
     }
+    Ps2xIopWait10112 *g_wait10112 = nullptr; // port 10112 (made by the thread before its first wait)
+    std::atomic<bool> g_wait10112Ready{false};
     void wake()
     {
         {
@@ -1581,6 +1660,8 @@ namespace iop8121
             g_wake = true;
         }
         g_wakeCv.notify_one();
+        if (g_wait10112Ready.load(std::memory_order_acquire)) // port 10112
+            ps2xIopWait10112Wake(g_wait10112);
     }
     template <typename Iop>
     void start(Iop &iop)
@@ -1595,6 +1676,8 @@ namespace iop8121
             t_iopThread = true;
             ThreadNaming::SetCurrentThreadName("SHO IOP");
             auto logAt = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+            g_wait10112 = ps2xIopWait10112Make(); // port 10112 (nullptr: the old wait)
+            g_wait10112Ready.store(g_wait10112 != nullptr, std::memory_order_release);
             while (!g_stop.load(std::memory_order_acquire))
             {
                 {
@@ -1603,6 +1686,19 @@ namespace iop8121
                         break;
                     catchUp(iop);
                 }
+                if (g_wait10112) // port 10112: a real sleep of up to 1 ms (or until woken), not a spin
+                {
+                    bool woken;
+                    {
+                        std::lock_guard<std::mutex> lk(g_wakeMutex);
+                        woken = g_wake || g_stop.load(std::memory_order_acquire);
+                    }
+                    if (!woken)
+                        ps2xIopWait10112Wait(g_wait10112, 1000u);
+                    std::lock_guard<std::mutex> lk(g_wakeMutex);
+                    g_wake = false;
+                }
+                else
                 {
                     std::unique_lock<std::mutex> lk(g_wakeMutex);
                     g_wakeCv.wait_for(lk, std::chrono::milliseconds(1), [] { return g_wake || g_stop.load(std::memory_order_acquire); });
@@ -1710,9 +1806,12 @@ extern std::string (*g_ps2xGuestNameTextFn)(uint32_t addr); // the [profile] nam
 // sho patch 0130: sweep runs (ps2x_sweep.cpp)
 bool ps2xSweepInit(const uint8_t *rdram, const std::string &logsDir);
 int ps2xSweepTick();
+bool ps2xSweepGsShot11001(std::string &name); // port 11001 (ps2x_sweep.cpp)
 void ps2xSweepFinish(const char *reason);
 extern std::atomic<int> g_ps2xSweepHangs;
 static bool g_pcGsTricksIni = false;
+static bool g_pcMirrorBlink10119 = false; // port 10119: sho_pc.ini mirrorblinktest=1 (9203's probe on)
+static bool g_pcRecorder12600 = false;   // port 12600: sho_pc.ini recorder=1 (the frame recorder on; needs the debug tools)
 std::string ps2xIniGet(const std::filesystem::path &ini, const std::string &key); // sho patch 0134 (ps2x_isopick.cpp)
 extern std::atomic<bool> g_ps2xVu1KickCycles; // sho patch 0132 (vu/ps2_vu1_core.cpp)
 static bool g_pcVu1KickCyclesIni = false;     // vu1_kick_cycles=1 in sho_pc.ini (kept when the settings are saved) // gs_tricks=1 in sho_pc.ini (kept when the settings are saved)
@@ -2377,6 +2476,21 @@ namespace
     // port 8002: ANTI-ALIASING SMAA = 4 (ini anti_aliasing=smaa; shown between FXAA and SSAA); FSR SHARPNESS: 0 OFF (no
     // RCAS), 1 LOW, 2 MEDIUM, 3 HIGH (8000's fixed 0.2 stops, the default), 4 MAX; ini fsr_sharpness=off|low|medium|high|max
     std::atomic<int> g_pcFsrSharp8002{3};
+    // port 12307 (12-24: "Texture quality just leave alone and remove that option. We should only have one
+    // sharpening and that will be clarity."; "Fsr sharpness stays"): TEXTURE QUALITY is no longer a PC Settings line
+    // (nor the launcher's): textures are read as the game reads them (11760 ORIGINAL); its ini line is read and not
+    // used. CLARITY (12306) is the sharpening; FSR SHARPNESS stays with FSR. PS2X_12307_OFF=1: the line back
+    bool ps2xNoTexQ12307()
+    {
+        static const bool on = [] {
+            const char *e = std::getenv("PS2X_12307_OFF");
+            const bool v = !(e && e[0] == '1');
+            std::fprintf(stderr, "[pc] port 12307: %s\n", v ? "TEXTURE QUALITY no longer a line (textures as the game reads them; PS2X_12307_OFF=1: back)"
+                                                             : "TEXTURE QUALITY line as before (PS2X_12307_OFF=1)");
+            return v;
+        }();
+        return on;
+    }
     // port 8007 (12-12: "a toggle switch for grain moved from Extra Options to PC Settings ... It shouldn't be
     // locked behind beating the game"): FILM GRAIN on the Graphics column, always there. 1 ON (the default), 0 OFF;
     // ini film_grain=on|off. It sets the game's own switch (the word at 0x338998 Extra Options writes through
@@ -2643,6 +2757,10 @@ namespace
     std::atomic<bool> g_pcPspTravis{false};
     std::atomic<bool> g_pcPspMonsters{false};
     std::atomic<bool> g_pcPspCharAnims{false};
+    // port 11607 (12-24: "Psp character animations may be an option ... Monster animations actually have a
+    // noticeable difference"): MONSTER ANIMATIONS (psp_monster_animations=, + 2048) apart from ANIMATIONS, now named
+    // CHARACTER ANIMATIONS (Travis and the people). Same file, next start; an older sho_pc.ini: as ANIMATIONS
+    std::atomic<bool> g_pcPspMonAnims{false};
     // sho patch 0169: PSP SKY DOMES -- the night sky domes only the PSP has (5 of the motel's otherworld areas: the
     // dome model, its texture and its texture animation, added to the PS2 rooms). Same pak (geo_port.py --sky,
     // content + 16); at the next start.
@@ -2764,6 +2882,15 @@ namespace
     // game's data ("DataTriggers" section: func_001F48D0 / func_001F4F58 / func_001F4BB8, as a DataTrigger does) and
     // the items found by then are put in the inventory (func_0018DBA8, as the cleared-game new game gives its
     // unlockables at 0x1CF7B0). The areas, entrances and switches were read from the disc's zones (217 of them).
+} // namespace (port 11000: the room list's C header outside it)
+#include "native/ps2x_heaproom_11405.h" // port 11405
+#include "native/ps2x_rooms_11000.h"
+#include "native/ps2x_nullclump_11402.h"
+#include "native/ps2x_clonefail_11403.h"
+#include "native/ps2x_mapjoin_11900.h" // port 11900
+#include "native/ps2x_maplabels_11901.h" // port 11901
+namespace
+{
     struct LsFlag
     {
         const char *key;
@@ -2827,7 +2954,7 @@ namespace
         const char *filter; // the entrance (the name the door to it passes), or 0
         int pack;           // the story so far (kLsPacks up to this one)
     };
-    const LsArea kLsAreas[] = {
+    const LsArea kLsAreasFixed11000[] = { // (port 11000: the named areas; every room is added after them below)
         {"off", "OFF (NORMAL START)", nullptr, nullptr, 0},
         {"start", "START OF GAME", "IntroRoad", nullptr, 0},
         {"burning_house", "BURNING HOUSE", "DH_1_Exterior", "IntroRoad", 0},
@@ -2881,7 +3008,37 @@ namespace
         // (room 205), entered from the 2nd floor hallway, with the hospital's start-up switches as 4863's jumps.
         {"test_mirror_room", "TEST: MIRROR ROOM 205", "HO_2_Room205", "HO_2_Hallway2", 1},
     };
-    constexpr int kLsNumAreas = static_cast<int>(sizeof(kLsAreas) / sizeof(kLsAreas[0]));
+    // port 11000 (12-19: "Level select needs every room then"): after the named areas, every room in the game
+    // (native/ps2x_rooms_11000.c: the 213 zones on the disc with a player spawner, story order), each entered by a real
+    // door with its story pack, so the automatic test runs (11001) can start anywhere. PS2X_11000_OFF=1: the named
+    // areas only, as before.
+    const std::vector<LsArea> kLsAreas = []
+    {
+        std::vector<LsArea> v(std::begin(kLsAreasFixed11000), std::end(kLsAreasFixed11000));
+        for (int i = 0; i < ps2xRooms11000Count(); ++i)
+            if (const Ps2xRoom11000 *r = ps2xRooms11000At(i))
+                v.push_back({r->id, r->name, r->zone, r->filter, r->pack});
+        for (LsArea &a : v) // port 13107: the butcher's kitchen through the single bays' door (its spawner's door)
+            a.filter = ps2xRush13107Entrance(a.id, a.filter);
+        return v;
+    }();
+    const int kLsNumAreas = static_cast<int>(kLsAreas.size());
+
+    // port 13102: BOSS RUSH: the areas by id, and what a run starts with (every gun, ammo, health; no keys: each
+    // boss room is entered straight through its door). Made-up item names, as Level Select's extras
+    const LsArea *lsArea13102(const char *id)
+    {
+        if (id != nullptr)
+            for (const LsArea &a : kLsAreas)
+                if (std::strcmp(a.id, id) == 0)
+                    return &a;
+        return nullptr;
+    }
+    const std::vector<LsItem> kRushKit13102 = {
+        {"TargetPistol", "", 1}, {"TargetPistolAmmo", "", 4}, {"Shotgun", "", 1}, {"ShotgunAmmo", "", 4},
+        {"M1911Pistol", "", 1}, {"M1911PistolAmmo", "", 4}, {"Rifle", "", 1}, {"RifleAmmo", "", 3},
+        {"AK47", "", 1}, {"AK47Ammo", "", 4}, {"Magnum", "", 1}, {"MagnumAmmo", "", 3},
+        {"HealthDrink", "", 4}, {"HealthKit", "", 2}};
     // port 4863: 4862's puzzle jumps went straight into the puzzle's room, so the building's first room never ran
     // its start-up switches (its "setInitialData" relay, or the sanitarium's "setLevelData": each DataTrigger it
     // reaches, read from the disc's zones), and most puzzles came up as already done (11-27 8:20 PM CT). A
@@ -2891,11 +3048,28 @@ namespace
     const std::vector<LsFlag> kLsInit4863Sanitarium = {{"dataGotToolBox", 0}, {"gotShotgun", 0}, {"dataGotPistol", 0}, {"dataSpawnMommaEnemies", 0}, {"doorStorage4Locked", 1}, {"dataIronLungCompleted", 0}, {"audioLogOneDone", 0}, {"audioLogTwoDone", 0}, {"dataWaveOne", 1}, {"dataWaveOneA", 0}, {"dataWaveTwo", 0}, {"dataWaveThree", 0}, {"dataWaveFour", 0}, {"AmberIncidentReportPickedUp", 0}, {"DoctorsNotesPickedUp", 0}, {"RedIncidentReportPickedUp", 0}, {"ChildsDrawingPickedUp", 0}, {"dataGotClipboard", 0}, {"HasGotShotgun", 0}, {"dataIGC14Done", 0}, {"dataIGC13Done", 0}, {"oneWayDoorEastCorridor1stFloorLocked", 1}, {"oneWayDoorCentralCorridorBasementLocked", 1}, {"oneWayDoorFirstFloorFemaleLocked", 1}, {"dataOneWayDoorMezzanine", 1}, {"doorMommasRoomLocked", 1}, {"invMommasRoomKey", 0}, {"haveSanDarkMap", 0}, {"invBirthdayCard", 0}, {"invStatusReports2", 0}, {"invDoctorsNotes", 0}, {"dataIronLungNotes", 0}, {"invOrderliesNotes", 0}, {"invInterviewLogs", 0}, {"invSecurityNote", 0}, {"invStatusReports", 0}, {"invObservationLogs", 0}, {"invInterviewArchivesKey", 0}, {"doorInterviewArchivesLocked", 1}, {"doorDoctorsOfficeLocked", 1}, {"FirstFloorMap", 1}, {"puzzlePillBoxComplete", 0}, {"invClueFive", 0}, {"invClueFour", 0}, {"invClueThree", 0}, {"invClueTwo", 0}, {"invClueOne", 0}, {"doorPatientsBelongingsRoomLocked", 1}, {"haveSanMap", 0}, {"dataDoorBasementLocked", 1}, {"invSecondFloorKey", 0}, {"dataKeyInBasement", 0}, {"dataKeyOnSecondFloor", 1}, {"dataKeyOnFirstFloor", 0}}; // SA_1_Mezzanine setLevelData
     const std::vector<LsFlag> kLsInit4863Theatre = {{"theatreTotemSound", 0}, {"dataHaveMapTheatreD", 0}, {"dataGotMoonTotem", 0}, {"dataGotSunTotem", 0}, {"dataTHWave5", 0}, {"dataTHWave4", 0}, {"dataTHWave3", 0}, {"dataTHWave2", 0}, {"dataTHWave1a", 0}, {"dataTHWave1", 1}, {"startedTheatre", 1}, {"dataHaveMapTheatreR", 0}, {"doneIGC21B", 0}, {"doneIGC21A", 0}, {"flashbackTheatreCaliban", 0}, {"flashbackTheatreStage", 0}, {"doneIGC20", 0}, {"doneIGC19", 0}, {"doneIGC18", 0}, {"puzzleTotemsCorrect", 0}, {"puzzleRightHole", 0}, {"puzzleLeftHole", 0}, {"theatreRightHoleFull", 0}, {"theatreLeftHoleFull", 0}, {"theatreRightHoleMoon", 0}, {"theatreRightHoleSun", 0}, {"theatreLeftHoleMoon", 0}, {"theatreLeftHoleSun", 0}, {"doorTotemDoorLocked", 1}, {"puzzleCircuitBreakerComplete", 0}, {"theatreSceneryLeverUsed", 0}, {"theatreSceneryNull", 1}, {"theatreSceneryCActive", 0}, {"theatreSceneryLActive", 0}, {"theatreSceneryFActive", 0}, {"theatreSceneryCaliban", 0}, {"theatreSceneryLCentre", 0}, {"theatreSceneryFCentre", 0}, {"theatreSceneryCBack", 0}, {"theatreSceneryLBack", 0}, {"theatreSceneryFBack", 0}, {"theatreLightD750", 0}, {"theatreLightD500", 0}, {"theatreLightD250", 0}, {"theatreLightD125", 0}, {"theatreLightDFull", 0}, {"theatreLightC750", 0}, {"theatreLightC500", 0}, {"theatreLightC250", 0}, {"theatreLightC125", 0}, {"theatreLightCFull", 0}, {"theatreLightB750", 0}, {"theatreLightB500", 0}, {"theatreLightB250", 0}, {"theatreLightB125", 0}, {"theatreLightBFull", 0}, {"theatreLightA750", 0}, {"theatreLightA500", 0}, {"theatreLightA250", 0}, {"theatreLightA125", 0}, {"theatreLightAFull", 0}, {"puzzleLightsCorrect", 0}, {"puzzleSceneryComplete", 0}, {"puzzleLightsComplete", 0}, {"keyBalconyDoorGot", 0}, {"doorUECLocked", 1}, {"arielSeenTheatre", 0}, {"doorStageOfficeLocked", 1}, {"doorECStairwellLocked", 1}, {"doorBalconyLocked", 1}, {"floorFirst", 1}, {"floorSecond", 0}}; // TH_1_Lobby setInitialData
     const std::vector<LsFlag> kLsInit4863Motel = {{"startedMotel", 1}, {"dataIGC26Done", 0}, {"dataIGC25Done", 0}, {"dataIGC24Done", 0}, {"dataIGC23Done", 0}, {"dataIGC22Done", 0}, {"dataCalenderMusic", 0}, {"dataGotMagnum", 0}, {"dataSeenButcher", 0}, {"dataGotPresent", 0}, {"dataGotRegister", 0}, {"dataReceptionLocked", 1}, {"dataMotelMap", 0}, {"dataWasherOpen", 0}, {"dataMaintenanceRoomLocked", 1}, {"dataManagersOfficeLocked", 1}, {"dataGotRing", 0}, {"dataCalenderLocked", 1}, {"dataAudioPeepHole500Done", 0}, {"dataViceLocked", 1}, {"dataAudioPinballDone", 0}, {"dataWasherActive", 0}, {"dataGotWasherKey", 0}, {"dataThemeRoom912Locked", 1}, {"dataLaundryMatLocked", 1}, {"dataRoom500Locked", 1}, {"dataKitchenLocked", 1}, {"dataThemeRoom913Locked", 1}, {"dataAlley2Locked", 1}, {"dataRoom306Locked", 1}, {"dataSingleBaysLocked", 1}, {"dataCourtyardLocked", 1}, {"dataEmployeeBaysLocked", 1}}; // MO_1_EmployeeBays setInitialData
+    // port 13107: the butcher's kitchen as the story has it when he comes: its intro cutscene (IGC_23) not seen yet,
+    // he not seen yet, its two doors locked until he is dead (MO_1_EmployeeBays' start-up values for these). The
+    // kitchen's own relays play the cutscene, which lets his spawner send him
+    const std::vector<LsFlag> kLsButcher13107 = {{"startedMotel", 1}, {"dataIGC23Done", 0}, {"dataSeenButcher", 0}, {"dataKitchenLocked", 1}};
     const std::vector<LsFlag> *lsInit4863(const char *id)
     {
         static const bool off = [] { const char *e = std::getenv("PS2X_4863_OFF"); return e && *e == '1'; }();
+        if (id != nullptr && std::strcmp(id, "motel_butcher") == 0 && ps2xRush13107On()) // port 13107
+            return &kLsButcher13107;
         if (!off && id != nullptr && std::strcmp(id, "test_mirror_room") == 0) // (port 6005)
             return &kLsInit4863Hospital;
+        if (!off && id != nullptr && std::strncmp(id, "room_", 5) == 0) // port 11000: a room jump gets its building's too
+        {
+            switch (ps2xRooms11000Building(id))
+            {
+            case 1: return &kLsInit4863Hospital;
+            case 2: return &kLsInit4863Sanitarium;
+            case 3: return &kLsInit4863Theatre;
+            case 4: return &kLsInit4863Motel;
+            default: return nullptr;
+            }
+        }
         if (off || id == nullptr || std::strncmp(id, "puzzle_", 7) != 0)
             return nullptr;
         const std::string a = id + 7;
@@ -2910,6 +3084,26 @@ namespace
         return nullptr;
     }
     std::atomic<int> g_pcLevel{0};          // the area chosen (kLsAreas; 0 = off)
+    // port 11000: the area this run starts in: PS2X_LEVEL_SELECT=<id> (an automatic test run, 11001; not saved to
+    // sho_pc.ini) wins over LEVEL SELECT. An id that isn't in the list is logged and ignored
+    int lsChosen11000()
+    {
+        static const int env = []
+        {
+            const char *want = ps2xLevelEnv11000();
+            if (want == nullptr)
+                return -1;
+            for (int i = 0; i < kLsNumAreas; ++i)
+                if (std::strcmp(want, kLsAreas[i].id) == 0)
+                {
+                    std::fprintf(stderr, "[level] port 11000: PS2X_LEVEL_SELECT=%s: this run starts in %s\n", want, kLsAreas[i].name);
+                    return i;
+                }
+            std::fprintf(stderr, "[level] port 11000: PS2X_LEVEL_SELECT=%s isn't an area or room: ignored\n", want);
+            return -1;
+        }();
+        return env >= 0 ? env : g_pcLevel.load();
+    }
     std::atomic<bool> g_pcLevelItems{true}; // STARTING ITEMS: the items found by then given too
     int g_ps2xLsNoYield = 0; // sho patch 0171: > 0 while ps2xLsCall runs a game function (safe points don't stop it)
     // sho patch 0086: RENDER SCALE -- the most the game is drawn at: 1 = the PS2's own 512x448 (ORIGINAL), 2..5 =
@@ -3131,6 +3325,7 @@ namespace
         int w = 0, h = 0, aspect = -1;
         std::string shadowResOld; // port 3600: a shadow_resolution from before 2172 (low / medium / high / original / a number)
         bool travisSeen = false, monstersSeen = false; // port 3307: an older file without them: they follow CHARACTER MODELS
+        bool monAnimsSeen11607 = false; // port 11607: an older file without it: MONSTER ANIMATIONS follow ANIMATIONS
         {
             std::lock_guard<std::mutex> lock(g_pcListMutex);
             for (auto &e : g_pcExtra)
@@ -3160,14 +3355,59 @@ namespace
                 ps2xAo11700SetLevel(ps2xAo11700Parse(val.c_str()));
                 continue;
             }
+            if (k == "reflections") // port 11720
+            {
+                ps2xSsr11720SetLevel(ps2xSsr11720Parse(val.c_str()));
+                continue;
+            }
+            if (k == "color_grading") // port 11730
+            {
+                ps2xGrade11730SetLevel(ps2xGrade11730Parse(val.c_str()));
+                continue;
+            }
+            if (k == "texture_filtering") // port 11740
+            {
+                ps2xAniso11740SetLevel(ps2xAniso11740Parse(val.c_str()));
+                continue;
+            }
+            if (k == "sharpening" || k == "clarity") // port 11750 (port 12306: CLARITY, the same line)
+            {
+                ps2xSharpen11750SetLevel(ps2xSharpen11750Parse(val.c_str()));
+                continue;
+            }
+            if (k == "texture_quality") // port 11760 (port 12307: read, ORIGINAL kept)
+            {
+                ps2xTexQ11760SetLevel(ps2xNoTexQ12307() ? 0 : ps2xTexQ11760Parse(val.c_str())); // (port 12307: ORIGINAL)
+                continue;
+            }
+            if (k == "surface_detail") // port 11770
+            {
+                ps2xDetail11770SetLevel(ps2xDetail11770Parse(val.c_str()));
+                continue;
+            }
+            if (k == "model_rounding") // port 11780
+            {
+                ps2xRound11780SetLevel(ps2xRound11780Parse(val.c_str()));
+                continue;
+            }
             if (k == "volumetric_fog") // port 11790
             {
                 ps2xVol11790SetLevel(ps2xVol11790Parse(val.c_str()));
                 continue;
             }
+            if (k == "fog_edge") // port 15001
+            {
+                ps2xFogEdge15001SetLevel(ps2xFogEdge15001Parse(val.c_str()));
+                continue;
+            }
             if (k == "fog_style") // port 11790
             {
                 ps2xFogStyle11790SetLevel(ps2xFogStyle11790Parse(val.c_str()));
+                continue;
+            }
+            if (k == "fog_amount") // port 12309
+            {
+                ps2xFogAmount12309SetLevel(ps2xFogAmount12309Parse(val.c_str()));
                 continue;
             }
             if (k == "distance_fog") // port 11790
@@ -3185,11 +3425,6 @@ namespace
                 ps2xRain11791SetLevel(ps2xRain11791Parse(val.c_str()));
                 continue;
             }
-            if (k == "hdr_output") // port 11792
-            {
-                ps2xHdr11792SetLevel(ps2xHdr11792Parse(val.c_str()));
-                continue;
-            }
             if (k == "rain_colour") // port 13409
             {
                 ps2xRainColour13409SetLevel(ps2xRainColour13409Parse(val.c_str()));
@@ -3200,9 +3435,89 @@ namespace
                 ps2xRainStyle13402SetLevel(ps2xRainStyle13402Parse(val.c_str()));
                 continue;
             }
-            if (k == "color_grading") // port 11730
+            if (k == "hdr_output") // port 11792
             {
-                ps2xGrade11730SetLevel(ps2xGrade11730Parse(val.c_str()));
+                ps2xHdr11792SetLevel(ps2xHdr11792Parse(val.c_str()));
+                continue;
+            }
+            if (k == "cutscene_dof") // port 11793
+            {
+                ps2xDof11793SetLevel(ps2xDof11793Parse(val.c_str()));
+                continue;
+            }
+            if (k == "field_of_view") // port 11794
+            {
+                ps2xFov11794SetLevel(ps2xFov11794Parse(val.c_str()));
+                continue;
+            }
+            if (k == "ground_fog") // port 12304
+            {
+                ps2xGroundFog12304SetLevel(ps2xGroundFog12304Parse(val.c_str()));
+                continue;
+            }
+            if (k == "fog_lights") // port 12305
+            {
+                ps2xFogLights12305SetLevel(ps2xFogLights12305Parse(val.c_str()));
+                continue;
+            }
+            if (k == "game_mode") // port 13102
+            {
+                ps2xMode13102Set(ps2xMode13102Parse(val.c_str()));
+                continue;
+            }
+            if (k == "difficulty") // port 13101
+            {
+                ps2xDiff13101SetLevel(ps2xDiff13101Parse(val.c_str()));
+                continue;
+            }
+            if (k == "unlockables") // port 13105 (13100's line, renamed)
+            {
+                ps2xNgp13100SetEnabled(val == "1" || val == "on" || val == "ON");
+                continue;
+            }
+            if (k == "performance_overlay") // port 12503
+            {
+                ps2xPerf12503SetLevel(ps2xPerf12503Parse(val.c_str()));
+                continue;
+            }
+            if (k == "subtitle_size") // port 12502
+            {
+                ps2xText12502SetLevel(kText12502Size, ps2xText12502Parse(kText12502Size, val.c_str()));
+                continue;
+            }
+            if (k == "subtitle_background") // port 12502
+            {
+                ps2xText12502SetLevel(kText12502Back, ps2xText12502Parse(kText12502Back, val.c_str()));
+                continue;
+            }
+            if (k == "colour_help") // port 12502
+            {
+                ps2xText12502SetLevel(kText12502Colour, ps2xText12502Parse(kText12502Colour, val.c_str()));
+                continue;
+            }
+            if (k == "mute_in_background") // port 12501
+            {
+                ps2xVol12501SetMuteBg(val == "1" || val == "on" || val == "ON");
+                continue;
+            }
+            if (k == "cutscene_volume") // port 12501
+            {
+                ps2xVol12501SetPct(kVol12501Cutscene, ps2xVol14402Fine() ? ps2xVol12501ParsePct(val.c_str()) : ps2xVol12501Parse(val.c_str()) * 10); // (port 14402: any whole percent)
+                continue;
+            }
+            if (k == "effects_volume") // port 12501
+            {
+                ps2xVol12501SetPct(kVol12501Effects, ps2xVol14402Fine() ? ps2xVol12501ParsePct(val.c_str()) : ps2xVol12501Parse(val.c_str()) * 10); // (port 14402: any whole percent)
+                continue;
+            }
+            if (k == "music_volume") // port 12501
+            {
+                ps2xVol12501SetPct(kVol12501Music, ps2xVol14402Fine() ? ps2xVol12501ParsePct(val.c_str()) : ps2xVol12501Parse(val.c_str()) * 10); // (port 14402: any whole percent)
+                continue;
+            }
+            if (k == "save_backups") // port 12500
+            {
+                ps2xSaveBak12500SetLevel(ps2xSaveBak12500Parse(val.c_str()));
                 continue;
             }
             if (k == "fsr_sharpness") // port 8002: off / low / medium / high / max
@@ -3232,7 +3547,7 @@ namespace
                 for (char c : val)
                     if (!std::isspace(static_cast<unsigned char>(c)))
                         t.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-                g_pcRenderDist = t == "x2" ? 1 : t == "x3" ? 2 : t == "zone" ? 3 : 0;
+                g_pcRenderDist = ps2xRenderDist15000Gone() ? 0 : t == "x2" ? 1 : t == "x3" ? 2 : t == "zone" ? 3 : 0; // (port 15000: always NORMAL)
                 continue;
             }
             if (k == "shadow_edges") // port 2173: ps2 / soft
@@ -3348,7 +3663,7 @@ namespace
                 std::string t;
                 for (char c : val)
                     t += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                ps2xHdFontSetMode(1); // port 3072: always HD (an old original is read as hd)
+                ps2xHdFontSetMode(ps2xHdFontsOption11902() && t == "original" ? 0 : 1); // port 3072: always HD; port 11902: original | hd again
                 (void)t;
             }
             else if (k == "hd_buttons") // port 2803: original | hd
@@ -3356,7 +3671,7 @@ namespace
                 std::string t;
                 for (char c : val)
                     t += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                ps2xHdButtonsSetMode(1); // port 3072: always HD (an old original is read as hd)
+                ps2xHdButtonsSetMode(ps2xHdExtras13108() && !ps2xButtonsExtras13109() && t == "original" ? 0 : 1); // port 3072: always HD (an old original is read as hd); port 13108: original | hd again
                 (void)t;
             }
             else if (k == "hd_backgrounds") // port 2804: original | hd
@@ -3398,7 +3713,16 @@ namespace
                 monstersSeen = true;
             }
             else if (k == "psp_character_animations") // port 3307
+            {
                 g_pcPspCharAnims = v != 0;
+                if (!monAnimsSeen11607) // port 11607: until its own line says otherwise
+                    g_pcPspMonAnims = v != 0;
+            }
+            else if (k == "psp_monster_animations") // port 11607
+            {
+                g_pcPspMonAnims = v != 0;
+                monAnimsSeen11607 = true;
+            }
             else if (k == "psp_skydomes") // sho patch 0169
                 g_pcPspSky = v != 0;
             else if (k == "psp_textures") // sho patch 0183
@@ -3451,6 +3775,10 @@ namespace
                 if (v != 0)
                     g_ps2xVu1KickCycles = true;
             }
+            else if (k == "mirrorblinktest") // port 10119
+                g_pcMirrorBlink10119 = v != 0;
+            else if (k == "recorder") // port 12600
+                g_pcRecorder12600 = v != 0;
             else if (k == "gs_tricks") // sho patch 0129
             {
                 g_pcGsTricksIni = v != 0;
@@ -3776,6 +4104,17 @@ namespace
                 std::free(old);
             }
         } keepOtherLines13800(ps2xPcIniPath()); // (before 'out', so it reads the old file first and finishes last)
+        // port 13000: the save list's button places (set by hand), kept
+        static const char *const kHint13000[4] = {"save_hint_confirm", "save_hint_edit", "save_hint_confirm_keys", "save_hint_edit_keys"};
+        std::string hint13000;
+        for (const char *k : kHint13000)
+        {
+            const std::string v = ps2xIniGet(ps2xPcIniPath(), k);
+            if (!v.empty())
+                hint13000 += std::string("\n") + k + "=" + v;
+        }
+        if (!hint13000.empty())
+            hint13000 += "  # port 13000: where the save list's Confirm / Edit buttons sit, x,y in the game's 512 x 512 screen units (_keys: with the keyboard)";
         std::ofstream out(ps2xPcIniPath());
         out << "# Silent Hill: Origins (recompiled) -- PC settings, changed from Options > PC SETTINGS\n"
             << "aspect_ratio=" << kPcAspects[g_pcAspect.load()].name
@@ -3794,13 +4133,14 @@ namespace
             << "\ngraphics_api=" << ps2x::gpu::apiKey(static_cast<ps2x::gpu::Api>(g_pcApi.load()))
             << "  # port 6600: RENDERER, the graphics system that draws the game: opengl, d3d9, vulkan, d3d12 (Windows), opengl, vulkan (Linux); at the next start"
             << (vkNative8501.empty() ? std::string() : "\nvulkan_native=" + vkNative8501 + "  # port 8503: RENDERER VULKAN is drawn by the game's own Vulkan code; 0 = the older way (OpenGL answered on SDL_GPU); at the next start")
+            << hint13000 // port 13000
             << (vkPic10518.empty() ? std::string() : "\nvulkanpicturetest=" + vkPic10518 + "  # port 10518: 1 = native VULKAN saves the window and its busiest picture as PNGs in logs\\ at 10, 40 and 90 s (vk_10501_*.png), 0 = off (the default); at the next start")
             << "\ngpu=" << [] { std::lock_guard<std::mutex> lock(g_pcGpuMutex); return g_pcGpu; }()
             << "  # port 6600: GPU, the graphics chip that draws the game: auto (the fastest), or vendor:device:n as the launcher / PC SETTINGS list them; at the next start"
             << "\npickup_3d=" << (g_pcPickup3d.load() ? 1 : 0)
             << "  # port 4900: 0 = as the PS2, only key items show the 3D pickup screen, 1 = every item picked up shows it"
             << "\nhd_fonts=" << (ps2xHdFontMode() == 1 ? "hd" : "original")
-            << "  # port 2800: hd = the game's own letters, upscaled (data/hd_fonts next to sho.exe; librw's picture), original = as the PS2 draws them"
+            << "  # port 11902: HD FONTS: hd = the new sharp letters (Spectral / M PLUS 1p look-alikes, port 7950) in menus, text and PC SETTINGS, and the map screen's words (port 11901); original = the game's own letters"
             << "\nhd_buttons=" << (ps2xHdButtonsMode() == 1 ? "hd" : "original")
             << "  # port 2803: hd = the PLAYSTATION / XBOX button pictures (button_icons) drawn from HD art (data/hd_fonts/buttons; librw's picture), original = as the PS2 draws them"
             << "\nhd_backgrounds=" << (ps2xHdBgMode() == 1 ? "hd" : "original")
@@ -3831,15 +4171,39 @@ namespace
             << "  # port 8002: how much FSR sharpens after upscaling: off, low, medium, high (the default), max\n"
             << "film_grain=" << (g_pcGrain8007.load() ? "on" : "off") << "  # port 8007: the game's film grain (Extra Options' switch): on, off\n"
             << "ambient_occlusion=" << ps2xAo11700IniName(ps2xAo11700Level()) << "  # port 11700: soft shading where surfaces meet: off, low, high\n"
+            << "reflections=" << ps2xSsr11720IniName(ps2xSsr11720Level()) << "  # port 11720: wet-look reflections on floors and the ground: off, low, high\n"
+            << "color_grading=" << ps2xGrade11730IniName(ps2xGrade11730Level()) << "  # port 11730: a colour look over the 3D: off, ps2tv, film, cold, warm (port 14404: off, enhanced)\n"
+            << "texture_filtering=" << ps2xAniso11740IniName(ps2xAniso11740Level()) << "  # port 11740: sharper textures at shallow angles (anisotropic): off, 2x, 4x, 8x, 16x\n"
+            << "sharpening=" << ps2xSharpen11750IniName(ps2xSharpen11750Level()) << "  # port 11750: a contrast-adaptive sharpen after anti-aliasing: 0 (off) to 100, in steps of 10\n"
+            << "texture_quality=" << ps2xTexQ11760IniName(ps2xTexQ11760Level()) << "  # port 11760: the game's textures read sharper close up, with cleaner small copies: original, sharp\n"
+            << "surface_detail=" << ps2xDetail11770IniName(ps2xDetail11770Level()) << "  # port 11770: small bumps from the level's own textures, for the flashlight only: off, low, high\n"
+            << "model_rounding=" << ps2xRound11780IniName(ps2xRound11780Level()) << "  # port 11780: characters' models rounded as they load (from the next room): off, low, high\n"
             << "volumetric_fog=" << ps2xVol11790IniName(ps2xVol11790Level()) << "  # port 11790: the flashlight's beam lights the fog it passes through: off, low, high\n"
-            << "fog_style=" << ps2xFogStyle11790IniName(ps2xFogStyle11790Level()) << "  # port 11790: outdoors the fog drifts and billows around the game's own: original, drifting\n"
+            << "fog_edge=" << ps2xFogEdge15001IniName(ps2xFogEdge15001Level()) << "  # port 15001: ps2 (the game's fog line), soft (the far fog levels off, no edge where the view ends)\n"
+            << "fog_style=" << ps2xFogStyle11790IniName(ps2xFogStyle11790Level()) << "  # port 11790: outdoors the fog drifts and billows around the game's own: original, drifting (port 14405: modern, real fog with height, everywhere)\n"
+            << "fog_amount=" << ps2xFogAmount12309IniName(ps2xFogAmount12309Level()) << "  # port 12309: how many of the game's drifting fog sheets are drawn: original, medium (2/3), low (1/3)\n"
             << "distance_fog=" << ps2xFogQ11790IniName(ps2xFogQ11790Level()) << "  # port 11790: the game's fog worked out per pixel, no bands, thicker low down: original, high\n"
             << "falling_ash=" << ps2xAsh11791IniName(ps2xAsh11791Level()) << "  # port 11791: grey ash falls in the fog town's streets: off, low, high\n"
             << "blood_rain=" << ps2xRain11791IniName(ps2xRain11791Level()) << "  # port 11791: dark red rain falls in the Otherworld town: off, low, high\n"
-            << "hdr_output=" << ps2xHdr11792IniName(ps2xHdr11792Level()) << "  # port 11792: the picture sent to an HDR screen as HDR10 (VULKAN, Windows HDR on): off, on, vivid\n"
-            << "rain_colour=" << ps2xRainColour13409IniName(ps2xRainColour13409Level()) << "  # port 13409: blood (the default), normal (grey), kills (grey turning to blood by 100 kills)\n"
+            << "rain_colour=" << ps2xRainColour13409IniName(ps2xRainColour13409Level()) << "  # port 13409: blood (the default), normal (grey), butcher (port 13410: blood once beaten before and 100+ kills, else normal)\n"
             << "rain_style=" << ps2xRainStyle13402IniName(ps2xRainStyle13402Level()) << "  # port 13402: psp (the game's own unused rain, grey streaks), enhanced (ours)\n"
-            << "color_grading=" << ps2xGrade11730IniName(ps2xGrade11730Level()) << "  # port 11730: a colour look over the 3D: off, ps2tv, film, cold, warm (port 14404: off, enhanced)\n"
+            << "hdr_output=" << ps2xHdr11792IniName(ps2xHdr11792Level()) << "  # port 11792: the picture sent to an HDR screen as HDR10 (VULKAN, Windows HDR on): off, on, vivid\n"
+            << "cutscene_dof=" << ps2xDof11793IniName(ps2xDof11793Level()) << "  # port 11793: cutscenes go softly out of focus away from what the camera looks at: off, low, high\n"
+            << "field_of_view=" << ps2xFov11794IniName(ps2xFov11794Level()) << "  # port 11794: how much wider the view is in play (cutscenes and menus keep the game's): 100 (the game's), 105, 110, 115, 120, 125, 130\n"
+            << "ground_fog=" << ps2xGroundFog12304IniName(ps2xGroundFog12304Level()) << "  # port 12304: outdoors, thicker fog lying on the ground, thinning with height: off, low, high\n"
+            << "fog_lights=" << ps2xFogLights12305IniName(ps2xFogLights12305Level()) << "  # port 12305: bright things glow softly into the fog around them: off, on\n"
+            << "game_mode=" << ps2xMode13102IniName(ps2xMode13102()) << "  # port 13102: normal (the game's own story, the default), boss_rush (New Game = the six boss fights in a row), survival (port 13103: monsters keep coming)\n"
+            << "difficulty=" << ps2xDiff13101IniName(ps2xDiff13101Level()) << "  # port 13101: normal (the game's own, the default), nightmare (Travis takes 2x damage, monsters take 0.5x)\n"
+            << "unlockables=" << (ps2xNgp13100Enabled() ? 1 : 0) << "  # port 13105: 1 = New Game gets every extra earned in any save (saves\\system.sav; the default), 0 = start without them\n"
+            << "performance_overlay=" << ps2xPerf12503IniName(ps2xPerf12503Level()) << "  # port 12503: top-left frame rate corner: off (the default; Insert still shows the full counter), fps, graph (fps + frame time bars), full\n"
+            << "subtitle_size=" << ps2xText12502IniName(kText12502Size, ps2xText12502Level(kText12502Size)) << "  # port 12502: SUBTITLE SIZE: the cutscene subtitles' letters: game (the default), 125, 150, 175, 200 (percent)\n"
+            << "subtitle_background=" << ps2xText12502IniName(kText12502Back, ps2xText12502Level(kText12502Back)) << "  # port 12502: SUBTITLE BACKGROUND: a see-through black box behind each cutscene subtitle line: off (the default), light, dark\n"
+            << "colour_help=" << ps2xText12502IniName(kText12502Colour, ps2xText12502Level(kText12502Colour)) << "  # port 12502: COLOUR HELP: coloured words and highlights in the game's text in colours kept apart for colour blindness: off (the default), red_green, blue_yellow\n"
+            << "mute_in_background=" << (ps2xVol12501MuteBg() ? 1 : 0) << "  # port 12501: 1 = silent while the window isn't the one in use (Alt+Tab, minimized), 0 = the sound keeps playing (the default)\n"
+            << "cutscene_volume=" << ps2xVol12501IniPct(kVol12501Cutscene) << "  # port 12501: CUTSCENE VOLUME: 0 .. 100 (percent; port 14402: any whole number, PS2X_14402_OFF=1: steps; 100 = the game's own level, the default)\n"
+            << "effects_volume=" << ps2xVol12501IniPct(kVol12501Effects) << "  # port 12501: EFFECTS VOLUME: 0 .. 100 (percent; port 14402: any whole number, PS2X_14402_OFF=1: steps; 100 = the game's own level, the default)\n"
+            << "music_volume=" << ps2xVol12501IniPct(kVol12501Music) << "  # port 12501: MUSIC VOLUME: 0 .. 100 (percent; port 14402: any whole number, PS2X_14402_OFF=1: steps; 100 = the game's own level, the default)\n"
+            << "save_backups=" << ps2xSaveBak12500IniName(ps2xSaveBak12500Level()) << "  # port 12500: copies of each save kept before it is saved over, in saves\\backups (N_1.sav the newest): 0 (none, the default), 3, 5, 10\n"
             << "upscaling=" << [] { const int r = std::clamp(g_pcUpscale8000.load(), 0, 4); return r == 1 ? "fsr_quality" : r == 2 ? "fsr_balanced" : r == 3 ? "fsr_performance" : r == 4 ? "fsr_ultra_quality" : "off"; }() // (port 8005: ultra)
             << "  # port 8000: off, fsr_quality / fsr_balanced / fsr_performance (the 3D drawn at 1/1.5, 1/1.7, 1/2 of the screen's height and brought up with AMD FSR 1)\n"
             << "render_distance=" << [] { const int r = std::clamp(g_pcRenderDist.load(), 0, 3); return r == 1 ? "x2" : r == 2 ? "x3" : r == 3 ? "zone" : "normal"; }()
@@ -3867,7 +4231,9 @@ namespace
             << "psp_monster_models=" << (g_pcPspMonsters.load() ? 1 : 0)
             << "  # MONSTER MODELS (port 3307): 1 = the PSP version's monsters and bosses, on the PS2's skeletons (same file), 0 = the PS2's; at the next start\n"
             << "psp_character_animations=" << (g_pcPspCharAnims.load() ? 1 : 0)
-            << "  # ANIMATIONS (port 3307): 1 = the PSP version's skeletal animations (some reworked: attacks, runs) on the PS2's skeletons, with either models (same file), 0 = the PS2's; at the next start\n"
+            << "  # CHARACTER ANIMATIONS (port 3307 / 11607): 1 = the PSP version's skeletal animations of Travis and the people (some reworked: attacks, runs) on the PS2's skeletons, with either models (same file), 0 = the PS2's; at the next start\n"
+            << "psp_monster_animations=" << (g_pcPspMonAnims.load() ? 1 : 0)
+            << "  # MONSTER ANIMATIONS (port 11607): 1 = the PSP version's animations of the monsters and bosses (the nurses' twitching walk), on the PS2's skeletons (same file), 0 = the PS2's; at the next start\n"
             << "psp_item_models=" << (g_pcPspModels.load() ? 1 : 0)
             << "  # ITEM MODELS (port 3030): 1 = the PSP version's models of the items you pick up and the objects in the rooms (same pak), 0 = the PS2's; at the next start\n"
             << "psp_skydomes=" << (g_pcPspSky.load() ? 1 : 0)
@@ -3891,6 +4257,8 @@ namespace
             << (iso.empty() ? std::string() : "iso=" + iso + "\n")
             << (pspIso.empty() ? std::string() : "psp_iso=" + pspIso + "  # the PSP copy the PSP files were made from (the launcher's Import PSP Files)\n")
             << (g_pcVu1KickCyclesIni ? "vu1_kick_cycles=1  # VU1 program cycle counts include the last XGKICK transfer, as on the interpreter; 0 = off\n" : "")
+            << (g_pcRecorder12600 ? "recorder=1  # port 12600: 1 = the frame recorder keeps the last 300 frames (draws, files, sounds) and writes logs\\rec12600_*.txt on a slow frame and at the end (needs debug\\sho_debug.dll), 0 = off (the default)\n" : "")
+            << (g_pcMirrorBlink10119 ? "mirrorblinktest=1  # port 10119: 1 = the OpenGL black-blink check near mirrors (9203) writes its lines to the log (slow there: it reads pixels back every picture), 0 = off (the default)\n" : "")
             << (g_pcGsTricksIni ? "gs_tricks=1  # log the GS tricks the game uses to logs\\gs_tricks.txt (F10 writes it now); 0 = off\n" : "")
             << "\n# The resolutions offered for each aspect ratio: the ones your screen reports (found at every start)\n"
             << "# and any you add to a line (WIDTHxHEIGHT, comma-separated).\n";
@@ -4079,13 +4447,47 @@ namespace
         kOptHdBg, // port 2804
         kOptPspTravis, // port 3307: TRAVIS MODEL
         kOptPspMonsters, // port 3307: MONSTER MODELS
-        kOptPspCharAnims, // port 3307: ANIMATIONS
+        kOptPspCharAnims, // port 3307: ANIMATIONS (port 11607: CHARACTER ANIMATIONS)
+        kOptPspMonAnims, // port 11607: MONSTER ANIMATIONS
         kOptPickup3d, // port 4900: PICKUPS IN 3D
         kOptFsrSharp8002, // port 8002: FSR SHARPNESS (here, away from the lines 8100 and 7931 add to)
         kOptGrain8007, // port 8007: FILM GRAIN
+        kOptAo11700, // port 11700: AMBIENT OCCLUSION
+        kOptSsr11720, // port 11720: REFLECTIONS
         kOptGrade11730, // port 11730: COLOR GRADING
-        kOptAsh11791, // port 11791: FALLING ASH (port 12312: shown as WEATHER, ash and rain together; copy: the one weather line)
+        kOptAniso11740, // port 11740: TEXTURE FILTERING
+        kOptSharpen11750, // port 11750: SHARPENING
+        kOptTexQ11760, // port 11760: TEXTURE QUALITY
+        kOptDetail11770, // port 11770: SURFACE DETAIL
+        kOptRound11780, // port 11780: MODEL ROUNDING
+        kOptVol11790, // port 11790: VOLUMETRIC FOG
+        kOptFogStyle11790, // port 11790: FOG STYLE
+        kOptFogAmount12309, // port 12309: FOG AMOUNT
+        kOptFogQ11790, // port 11790: DISTANCE FOG QUALITY
+        kOptAsh11791, // port 11791: FALLING ASH
+        kOptRain11791, // port 11791: BLOOD RAIN
+        kOptRainStyle13402, // port 13402: RAIN STYLE
+        kOptRainColour13409, // port 13409: RAIN COLOUR
         kOptHdr11792, // port 11792: HDR OUTPUT
+        kOptDof11793, // port 11793: CUTSCENE DEPTH OF FIELD
+        kOptFov11794, // port 11794: FIELD OF VIEW
+        kOptGroundFog12304, // port 12304: GROUND FOG
+        kOptFogLights12305, // port 12305: LIGHTS IN FOG
+        kOptNgp13100, // port 13100: the Extras page's first line (13105: UNLOCKABLES)
+        kOptModel13116, // port 13116: MODEL VIEWER
+        kOptDiff13101, // port 13101: DIFFICULTY
+        kOptMode13102, // port 13102: GAME MODE
+        kOptMusic13104, // port 13104: MUSIC PLAYER
+        kOptPerf12503, // port 12503: PERFORMANCE OVERLAY
+        kOptPreset12503, // port 12503: PRESET
+        kOptSubSize12502, // port 12502: SUBTITLE SIZE
+        kOptSubBack12502, // port 12502: SUBTITLE BACKGROUND
+        kOptColHelp12502, // port 12502: COLOUR HELP
+        kOptMuteBg12501, // port 12501: MUTE IN BACKGROUND
+        kOptCutVol12501, // port 12501: CUTSCENE VOLUME
+        kOptFxVol12501, // port 12501: EFFECTS VOLUME
+        kOptMusicVol12501, // port 12501: MUSIC VOLUME
+        kOptSaveBak12500, // port 12500: SAVE BACKUPS
         kOptApi, // port 6600: RENDERER (graphics_api)
         kOptGpu, // port 6600: GPU
         kOptJpConfirm, // port 7931: JAPANESE CONFIRM/CANCEL BUTTON
@@ -4130,10 +4532,11 @@ namespace
         PcOption opt;
     };
     constexpr int kPcBookItems = 13; // lines in a column at most (headings included; port 8905: 13, Display + FOG RESOLUTION + 8002's FSR SHARPNESS)
+    constexpr int kPcBookCap14509 = 20; // port 14509: room in a column (the Game page with Extras' lines is drawn closer together)
     struct PcColumn
     {
         int count;
-        PcItem items[kPcBookItems];
+        PcItem items[kPcBookCap14509];
     };
     struct PcBookPage
     {
@@ -4160,8 +4563,8 @@ namespace
         {"PSP",
          {{7, {{"How It Looks", kOptAspect}, {nullptr, kOptPspLight}, {nullptr, kOptPspFx}, {nullptr, kOptPspTex}, // port 3077: LIGHT COLORS its own line again
                {nullptr, kOptPspShadow}, {nullptr, kOptPspSky}, {nullptr, kOptPspMovies}}},
-          {10, {{"Rooms And Models", kOptAspect}, {nullptr, kOptPspGeo}, {nullptr, kOptPspRooms}, {nullptr, kOptPspTravis},
-               {nullptr, kOptPspMonsters}, {nullptr, kOptPspAnims}, {nullptr, kOptPspCharAnims}, // port 3307
+          {11, {{"Rooms And Models", kOptAspect}, {nullptr, kOptPspGeo}, {nullptr, kOptPspRooms}, {nullptr, kOptPspTravis},
+               {nullptr, kOptPspMonsters}, {nullptr, kOptPspAnims}, {nullptr, kOptPspCharAnims}, {nullptr, kOptPspMonAnims}, // port 3307; port 11607
                {nullptr, kOptPspModels}, {"Sound", kOptAspect}, {nullptr, kOptPspSound}}}}}, // port 2703: PSP SOUNDS here
         // port 3060 (11-23: "just make a new tab for PS2 only stuff"): what only the PS2 version does, as the PSP
         // page holds what only the PSP version does; settings with a PS2 / PSP choice in them stay where they were
@@ -4221,6 +4624,186 @@ namespace
                         ++col.count;
                         break;
                     }
+            for (PcColumn &col : b.pages[p].cols) // port 11700: AMBIENT OCCLUSION under FILM GRAIN
+                for (int i = 0; i < col.count; ++i)
+                    if (!col.items[i].heading && col.items[i].opt == kOptGrain8007 && col.count < kPcBookItems)
+                    {
+                        for (int j = col.count; j > i + 1; --j)
+                            col.items[j] = col.items[j - 1];
+                        col.items[i + 1] = PcItem{nullptr, kOptAo11700};
+                        ++col.count;
+                        break;
+                    }
+            for (PcColumn &col : b.pages[p].cols) // port 11720: REFLECTIONS under AMBIENT OCCLUSION
+                for (int i = 0; i < col.count; ++i)
+                    if (!col.items[i].heading && col.items[i].opt == kOptAo11700 && col.count < kPcBookItems)
+                    {
+                        for (int j = col.count; j > i + 1; --j)
+                            col.items[j] = col.items[j - 1];
+                        col.items[i + 1] = PcItem{nullptr, kOptSsr11720};
+                        ++col.count;
+                        break;
+                    }
+            for (PcColumn &col : b.pages[p].cols) // port 11730: COLOR GRADING under REFLECTIONS
+                for (int i = 0; i < col.count; ++i)
+                    if (!col.items[i].heading && col.items[i].opt == kOptSsr11720 && col.count < kPcBookItems)
+                    {
+                        for (int j = col.count; j > i + 1; --j)
+                            col.items[j] = col.items[j - 1];
+                        col.items[i + 1] = PcItem{nullptr, kOptGrade11730};
+                        ++col.count;
+                        break;
+                    }
+            for (PcColumn &col : b.pages[p].cols) // port 11740: TEXTURE FILTERING under COLOR GRADING
+                for (int i = 0; i < col.count; ++i)
+                    if (!col.items[i].heading && col.items[i].opt == kOptGrade11730 && col.count < kPcBookItems)
+                    {
+                        for (int j = col.count; j > i + 1; --j)
+                            col.items[j] = col.items[j - 1];
+                        col.items[i + 1] = PcItem{nullptr, kOptAniso11740};
+                        ++col.count;
+                        break;
+                    }
+            for (PcColumn &col : b.pages[p].cols) // port 11750: SHARPENING under TEXTURE FILTERING
+                for (int i = 0; i < col.count; ++i)
+                    if (!col.items[i].heading && col.items[i].opt == kOptAniso11740 && col.count < kPcBookItems)
+                    {
+                        for (int j = col.count; j > i + 1; --j)
+                            col.items[j] = col.items[j - 1];
+                        col.items[i + 1] = PcItem{nullptr, kOptSharpen11750};
+                        ++col.count;
+                        break;
+                    }
+            for (PcColumn &col : b.pages[p].cols) // port 11760: TEXTURE QUALITY under SHARPENING
+                for (int i = 0; i < col.count; ++i)
+                    if (!col.items[i].heading && col.items[i].opt == kOptSharpen11750 && col.count < kPcBookItems)
+                    {
+                        for (int j = col.count; j > i + 1; --j)
+                            col.items[j] = col.items[j - 1];
+                        col.items[i + 1] = PcItem{nullptr, kOptTexQ11760};
+                        ++col.count;
+                        break;
+                    }
+            for (PcColumn &col : b.pages[p].cols) // port 11770: SURFACE DETAIL under TEXTURE QUALITY
+                for (int i = 0; i < col.count; ++i)
+                    if (!col.items[i].heading && col.items[i].opt == kOptTexQ11760 && col.count < kPcBookItems)
+                    {
+                        for (int j = col.count; j > i + 1; --j)
+                            col.items[j] = col.items[j - 1];
+                        col.items[i + 1] = PcItem{nullptr, kOptDetail11770};
+                        ++col.count;
+                        break;
+                    }
+            for (PcColumn &col : b.pages[p].cols) // port 11780: MODEL ROUNDING under SURFACE DETAIL
+                for (int i = 0; i < col.count; ++i)
+                    if (!col.items[i].heading && col.items[i].opt == kOptDetail11770 && col.count < kPcBookItems)
+                    {
+                        for (int j = col.count; j > i + 1; --j)
+                            col.items[j] = col.items[j - 1];
+                        col.items[i + 1] = PcItem{nullptr, kOptRound11780};
+                        ++col.count;
+                        break;
+                    }
+            for (PcColumn &col : b.pages[p].cols) // port 11790: VOLUMETRIC FOG under MODEL ROUNDING
+                for (int i = 0; i < col.count; ++i)
+                    if (!col.items[i].heading && col.items[i].opt == kOptRound11780 && col.count < kPcBookItems)
+                    {
+                        for (int j = col.count; j > i + 1; --j)
+                            col.items[j] = col.items[j - 1];
+                        col.items[i + 1] = PcItem{nullptr, kOptVol11790};
+                        ++col.count;
+                        break;
+                    }
+            for (PcColumn &col : b.pages[p].cols) // port 11790: FOG STYLE under VOLUMETRIC FOG
+                for (int i = 0; i < col.count; ++i)
+                    if (!col.items[i].heading && col.items[i].opt == kOptVol11790 && col.count < kPcBookItems)
+                    {
+                        for (int j = col.count; j > i + 1; --j)
+                            col.items[j] = col.items[j - 1];
+                        col.items[i + 1] = PcItem{nullptr, kOptFogStyle11790};
+                        ++col.count;
+                        break;
+                    }
+            for (PcColumn &col : b.pages[p].cols) // port 11790: DISTANCE FOG QUALITY under FOG STYLE
+                for (int i = 0; i < col.count; ++i)
+                    if (!col.items[i].heading && col.items[i].opt == kOptFogStyle11790 && col.count < kPcBookItems)
+                    {
+                        for (int j = col.count; j > i + 1; --j)
+                            col.items[j] = col.items[j - 1];
+                        col.items[i + 1] = PcItem{nullptr, kOptFogQ11790};
+                        ++col.count;
+                        break;
+                    }
+            for (PcColumn &col : b.pages[p].cols) // port 11791: FALLING ASH under DISTANCE FOG QUALITY
+                for (int i = 0; i < col.count; ++i)
+                    if (!col.items[i].heading && col.items[i].opt == kOptFogQ11790 && col.count < kPcBookItems)
+                    {
+                        for (int j = col.count; j > i + 1; --j)
+                            col.items[j] = col.items[j - 1];
+                        col.items[i + 1] = PcItem{nullptr, kOptAsh11791};
+                        ++col.count;
+                        break;
+                    }
+            for (PcColumn &col : b.pages[p].cols) // port 11791: BLOOD RAIN under FALLING ASH
+                for (int i = 0; i < col.count; ++i)
+                    if (!col.items[i].heading && col.items[i].opt == kOptAsh11791 && col.count < kPcBookItems)
+                    {
+                        for (int j = col.count; j > i + 1; --j)
+                            col.items[j] = col.items[j - 1];
+                        col.items[i + 1] = PcItem{nullptr, kOptRain11791};
+                        ++col.count;
+                        break;
+                    }
+            for (PcColumn &col : b.pages[p].cols) // port 11792: HDR OUTPUT under BLOOD RAIN
+                for (int i = 0; i < col.count; ++i)
+                    if (!col.items[i].heading && col.items[i].opt == kOptRain11791 && col.count < kPcBookItems)
+                    {
+                        for (int j = col.count; j > i + 1; --j)
+                            col.items[j] = col.items[j - 1];
+                        col.items[i + 1] = PcItem{nullptr, kOptHdr11792};
+                        ++col.count;
+                        break;
+                    }
+            for (PcColumn &col : b.pages[p].cols) // port 11793: CUTSCENE DEPTH OF FIELD under HDR OUTPUT
+                for (int i = 0; i < col.count; ++i)
+                    if (!col.items[i].heading && col.items[i].opt == kOptHdr11792 && col.count < kPcBookItems)
+                    {
+                        for (int j = col.count; j > i + 1; --j)
+                            col.items[j] = col.items[j - 1];
+                        col.items[i + 1] = PcItem{nullptr, kOptDof11793};
+                        ++col.count;
+                        break;
+                    }
+            for (PcColumn &col : b.pages[p].cols) // port 11794: FIELD OF VIEW under CUTSCENE DEPTH OF FIELD
+                for (int i = 0; i < col.count; ++i)
+                    if (!col.items[i].heading && col.items[i].opt == kOptDof11793 && col.count < kPcBookItems)
+                    {
+                        for (int j = col.count; j > i + 1; --j)
+                            col.items[j] = col.items[j - 1];
+                        col.items[i + 1] = PcItem{nullptr, kOptFov11794};
+                        ++col.count;
+                        break;
+                    }
+            for (PcColumn &col : b.pages[p].cols) // port 12304: GROUND FOG under FIELD OF VIEW
+                for (int i = 0; i < col.count; ++i)
+                    if (!col.items[i].heading && col.items[i].opt == kOptFov11794 && col.count < kPcBookItems)
+                    {
+                        for (int j = col.count; j > i + 1; --j)
+                            col.items[j] = col.items[j - 1];
+                        col.items[i + 1] = PcItem{nullptr, kOptGroundFog12304};
+                        ++col.count;
+                        break;
+                    }
+            for (PcColumn &col : b.pages[p].cols) // port 12305: LIGHTS IN FOG under GROUND FOG
+                for (int i = 0; i < col.count; ++i)
+                    if (!col.items[i].heading && col.items[i].opt == kOptGroundFog12304 && col.count < kPcBookItems)
+                    {
+                        for (int j = col.count; j > i + 1; --j)
+                            col.items[j] = col.items[j - 1];
+                        col.items[i + 1] = PcItem{nullptr, kOptFogLights12305};
+                        ++col.count;
+                        break;
+                    }
         }
         return b;
     }();
@@ -4240,10 +4823,19 @@ namespace
     }
     struct PcBook9100
     {
-        PcBookPage pages[kPcBookPages + 1];
+        PcBookPage pages[kPcBookPages + 2]; // port 11795: + the Effects page
         int count;
         const PcBookPage &operator[](int i) const { return pages[i]; }
     };
+    // port 11795 (12-24: "Where are the rest of the settings in PC Settings?"): a column holds 13 lines at most
+    // (kPcBookItems), and the 11700-11794 options were all put under How It Looks, so the ones past the 13th line
+    // were never shown. They now have a page of their own, Effects, after Graphics, in small groups.
+    // PS2X_11795_OFF=1: the old layout (one long How It Looks column, cut at 13 lines).
+    bool ps2xPcEffectsPageOff11795()
+    {
+        static const bool off = [] { const char *e = std::getenv("PS2X_11795_OFF"); return e && *e && std::atoi(e) != 0; }();
+        return off;
+    }
     const PcBook9100 kPcBook9100 = []
     {
         PcBook9100 b{};
@@ -4251,6 +4843,28 @@ namespace
         for (int p = 0; p < kPcBookPages; ++p)
         {
             const PcBookPage &old = kPcBook8002[p];
+            if (!ps2xPcEffectsPageOff11795() && std::string(old.name) == "PSP") // port 11795 (12-24: "in PSP Settings, can you move sounds over to the left side?")
+            {
+                PcBookPage psp = old; // the Sound group (its heading and the lines under it) from the right column to the end of the left
+                PcColumn &l = psp.cols[0], &r = psp.cols[1];
+                int from = -1;
+                for (int i = 0; i < r.count && from < 0; ++i)
+                    if (r.items[i].heading && std::string(r.items[i].heading) == "Sound")
+                        from = i;
+                int to = from;
+                while (from >= 0 && to < r.count && (to == from || !r.items[to].heading))
+                    ++to;
+                if (from >= 0 && l.count + (to - from) <= kPcBookItems)
+                {
+                    for (int i = from; i < to; ++i)
+                        l.items[l.count++] = r.items[i];
+                    for (int i = to; i < r.count; ++i)
+                        r.items[i - (to - from)] = r.items[i];
+                    r.count -= to - from;
+                }
+                b.pages[b.count++] = psp;
+                continue;
+            }
             if (ps2xPcSplitOff9100() || std::string(old.name) != "Display & Graphics")
             {
                 b.pages[b.count++] = old;
@@ -4286,13 +4900,10 @@ namespace
             gfx.name = "Graphics";
             fill(video.cols[0], "Display", {kOptAspect, kOptSize, kOptFull, kOptVsync, kOptFps, kOptFramePacing, kOptBright});
             fill(video.cols[1], "Rendering", {kOptApi, kOptGpu, kOptScale, kOptAa8000, kOptUpscale8000, kOptFsrSharp8002}); // port 9101: no kOptFogRes8905 (a tree without 8905 has no such line)
-            fill(gfx.cols[0], "How It Looks", {kOptGfxMode, kOptFlash, kOptRoomLight, kOptGrain8007, kOptRenderDist});
-            // copy (Beta 0.91): COLOR GRADING (11730 / 14404), WEATHER (11791 / 12312) and HDR OUTPUT (11792) at the end of
-            // How It Looks, with the other picture lines (this tree has no page of them for 11730's own placing)
-            for (PcOption o : {kOptGrade11730, kOptAsh11791, kOptHdr11792})
-                if (gfx.cols[0].count < kPcBookItems)
-                    gfx.cols[0].items[gfx.cols[0].count++] = PcItem{nullptr, o};
+            fill(gfx.cols[0], "How It Looks", {kOptGfxMode, kOptFlash, kOptRoomLight, kOptGrain8007, kOptAo11700, kOptSsr11720, kOptGrade11730, kOptAniso11740, kOptSharpen11750, kOptTexQ11760, kOptDetail11770, kOptRound11780, kOptVol11790, kOptFogStyle11790, kOptFogQ11790, kOptAsh11791, kOptRain11791, kOptHdr11792, kOptDof11793, kOptFov11794, kOptRenderDist}); // (port 11700: + AMBIENT OCCLUSION; 11720: + REFLECTIONS; 11730: + COLOR GRADING; 11740: + TEXTURE FILTERING; 11750: + SHARPENING; 11760: + TEXTURE QUALITY; 11770: + SURFACE DETAIL; 11780: + MODEL ROUNDING; 11790: + VOLUMETRIC FOG, FOG STYLE, DISTANCE FOG QUALITY; 11791: + FALLING ASH, BLOOD RAIN; 11792: + HDR OUTPUT; 11793: + CUTSCENE DEPTH OF FIELD; 11794: + FIELD OF VIEW)
             fill(gfx.cols[1], "Shadows", {kOptShadowRes, kOptShadowEdges, kOptShadowDist});
+            if (ps2xHdFontsOption11902() && !ps2xHdExtras13108() && video.cols[0].count < kPcBookItems) // port 11902: HD FONTS back, last under Display (port 13108: on Extras)
+                video.cols[0].items[video.cols[0].count++] = PcItem{nullptr, kOptHdFonts};
             for (int k = 0; k < n; ++k) // a line in neither list: kept, at the end of the column it was in
                 if (!used[k])
                 {
@@ -4300,8 +4911,115 @@ namespace
                     if (col.count < kPcBookItems)
                         col.items[col.count++] = PcItem{nullptr, have[k]};
                 }
+            // port 11795: the 117xx lines from How It Looks to the Effects page, in small groups (How It Looks keeps
+            // the rest of its lines, in their order)
+            const bool fx11795 = !ps2xPcEffectsPageOff11795();
+            PcBookPage fx{};
+            if (fx11795)
+            {
+                const PcOption fxOpts[] = {kOptAo11700, kOptSsr11720, kOptGrade11730, kOptAniso11740, kOptSharpen11750, kOptTexQ11760,
+                                           kOptDetail11770, kOptRound11780, kOptVol11790, kOptFogStyle11790, kOptFogQ11790, kOptGroundFog12304, kOptFogLights12305,
+                                           kOptAsh11791, kOptRain11791, kOptHdr11792, kOptDof11793, kOptFov11794};
+                PcColumn &look = gfx.cols[0];
+                int keep = 0;
+                for (int i = 0; i < look.count; ++i)
+                {
+                    bool isFx = false;
+                    if (!look.items[i].heading)
+                        for (PcOption o : fxOpts)
+                            isFx = isFx || look.items[i].opt == o;
+                    if (!isFx)
+                        look.items[keep++] = look.items[i];
+                }
+                look.count = keep;
+                // every 117xx line, whether or not the 8002 copy had room for it
+                const auto put = [&](PcColumn &col, const char *heading, std::initializer_list<PcOption> want)
+                {
+                    if (col.count < kPcBookItems)
+                        col.items[col.count++] = PcItem{heading, kOptAspect};
+                    for (PcOption o : want)
+                        if (col.count < kPcBookItems)
+                            col.items[col.count++] = PcItem{nullptr, o};
+                };
+                fx.name = "Effects";
+                put(fx.cols[0], "Picture", {kOptGrade11730, kOptSharpen11750, kOptHdr11792, kOptAo11700, kOptSsr11720});
+                put(fx.cols[0], "Textures And Models", {kOptAniso11740, kOptTexQ11760, kOptDetail11770, kOptRound11780});
+                put(fx.cols[1], "Fog", {kOptVol11790, kOptFogStyle11790, kOptFogQ11790, kOptGroundFog12304, kOptFogLights12305}); // (ports 12304 / 12305)
+                put(fx.cols[1], "Weather", {kOptAsh11791, kOptRain11791});
+                put(fx.cols[1], "Camera", {kOptDof11793, kOptFov11794});
+            }
+            if (fx11795 && !ps2xFogAmount12309Off()) // port 12309: FOG AMOUNT on the Effects page, under LIGHTS IN FOG
+                for (PcColumn &col : fx.cols)
+                    for (int i = 0; i < col.count; ++i)
+                        if (!col.items[i].heading && col.items[i].opt == kOptFogLights12305 && col.count < kPcBookItems)
+                        {
+                            for (int j = col.count; j > i + 1; --j)
+                                col.items[j] = col.items[j - 1];
+                            col.items[i + 1] = PcItem{nullptr, kOptFogAmount12309};
+                            ++col.count;
+                            break;
+                        }
+            if (ps2xNoTexQ12307()) // port 12307: no TEXTURE QUALITY line on any of the three pages
+                for (PcBookPage *pg : {&video, &gfx, &fx})
+                    for (PcColumn &col : pg->cols)
+                    {
+                        int keep = 0;
+                        for (int i = 0; i < col.count; ++i)
+                            if (col.items[i].heading || (col.items[i].opt != kOptTexQ11760))
+                                col.items[keep++] = col.items[i];
+                        col.count = keep;
+                    }
             b.pages[b.count++] = video;
             b.pages[b.count++] = gfx;
+            if (fx11795)
+                b.pages[b.count++] = fx;
+        }
+        // port 12312 (12-25: "PS2 Softening into effects underneath picture", "Make one weather toggle switch"):
+        // PS2 SOFTENING last under Picture on the Effects page (the PS2 page, then empty, goes), and BLOOD RAIN's line
+        // goes: FALLING ASH's line is WEATHER, both on or off. Only when there is an Effects page with room.
+        if (ps2xLayout12312On())
+        {
+            PcBook9100 l = b;
+            bool placed = false;
+            for (int p = 0; p < l.count; ++p)
+                for (PcColumn &col : l.pages[p].cols)
+                {
+                    int keep = 0;
+                    for (int i = 0; i < col.count; ++i)
+                        if (col.items[i].heading || (col.items[i].opt != kOptPs2Soften && col.items[i].opt != kOptRain11791))
+                            col.items[keep++] = col.items[i];
+                    col.count = keep;
+                }
+            for (int p = 0; p < l.count && !placed; ++p)
+                if (std::string(l.pages[p].name) == "Effects")
+                    for (PcColumn &col : l.pages[p].cols)
+                        for (int i = 0; i < col.count && !placed; ++i)
+                            if (col.items[i].heading && std::string(col.items[i].heading) == "Picture" && col.count < kPcBookItems)
+                            {
+                                int at = i + 1;
+                                while (at < col.count && !col.items[at].heading)
+                                    ++at;
+                                for (int j = col.count; j > at; --j)
+                                    col.items[j] = col.items[j - 1];
+                                col.items[at] = PcItem{nullptr, kOptPs2Soften};
+                                ++col.count;
+                                placed = true;
+                            }
+            if (placed)
+            {
+                int keepP = 0;
+                for (int p = 0; p < l.count; ++p)
+                {
+                    bool any = false;
+                    for (const PcColumn &col : l.pages[p].cols)
+                        for (int i = 0; i < col.count; ++i)
+                            any = any || !col.items[i].heading;
+                    if (any)
+                        l.pages[keepP++] = l.pages[p];
+                }
+                l.count = keepP;
+                b = l;
+            }
         }
         return b;
     }();
@@ -4309,69 +5027,401 @@ namespace
 #define kPcBook kPcBook9100
     const int kPcBookPages9100 = kPcBook9100.count; // port 9100: 5 pages (4 with PS2X_9100_OFF=1)
 #define kPcBookPages kPcBookPages9100
-    // port 14503 (12-25: "move subtitles list under game in PC settings including the subtitles on/off that got moved
-    // over", "Move map zoom to PC settings as well", "In pc settings make sure to line everything up on the left side
-    // first instead of the right side"), GitHub copy version 14503g: the Game page gets SUBTITLES (ON / OFF) under its
-    // own Subtitles heading and MAP ZOOM (IN / OUT) under Gameplay, the game's own options moved from Options (14502).
-    // The Game page's groups then fill its left column first, the rest the right column (this copy has no Sound page
-    // and no subtitle look lines). PS2X_14503_OFF=1: the pages as before
+    // port 12500: the book shown is this copy of 9100's, with room for two more pages (12501: Sound & Text), and the
+    // lines the 125xx ports add: SAVE BACKUPS (12500) under its own Saves heading at the end of the Game page's
+    // right column. A line that doesn't fit (13 lines a column) is left off rather than cut another one.
+    constexpr int kPcBookMax12500 = 10; // pages at most (9100's 6 + room)
+    struct PcBook12500
+    {
+        PcBookPage pages[kPcBookMax12500];
+        int count;
+        const PcBookPage &operator[](int i) const { return pages[i]; }
+    };
+    static void ps2xPcBookPut12500(PcBookPage *pages, int count, const char *page, int col, const char *heading, std::initializer_list<PcOption> opts)
+    {
+        for (int p = 0; p < count; ++p)
+            if (std::string(pages[p].name) == page)
+            {
+                PcColumn &c = pages[p].cols[col];
+                if (c.count + (heading ? 1 : 0) + static_cast<int>(opts.size()) > kPcBookItems)
+                    return;
+                if (heading)
+                    c.items[c.count++] = PcItem{heading, kOptAspect};
+                for (PcOption o : opts)
+                    c.items[c.count++] = PcItem{nullptr, o};
+                return;
+            }
+    }
+    const PcBook12500 kPcBook12500 = []
+    {
+        PcBook12500 b{};
+        b.count = 0;
+        for (int p = 0; p < kPcBookPages9100 && b.count < kPcBookMax12500; ++p)
+            b.pages[b.count++] = kPcBook9100[p];
+        ps2xPcBookPut12500(b.pages, b.count, "Game", 1, "Saves", {kOptSaveBak12500}); // port 12500
+        if (b.count < kPcBookMax12500) // port 12501: a Sound page, last: Volume on the left (12502: Subtitles on the right)
+        {
+            PcBookPage snd{};
+            snd.name = "Sound";
+            b.pages[b.count++] = snd;
+            ps2xPcBookPut12500(b.pages, b.count, "Sound", 0, "Volume", {kOptMusicVol12501, kOptFxVol12501, kOptCutVol12501, kOptMuteBg12501});
+            ps2xPcBookPut12500(b.pages, b.count, "Sound", 1, "Subtitles", {kOptSubSize12502, kOptSubBack12502, kOptColHelp12502}); // port 12502
+        }
+        { // port 12503: Quick Setup (PRESET, PERFORMANCE OVERLAY) at the end of the first column with room: Video, Graphics, Game
+            const char *const where[3] = {"Video", "Graphics", "Game"};
+            bool put = false;
+            for (int w = 0; w < 3 && !put; ++w)
+                for (int p = 0; p < b.count && !put; ++p)
+                    if (std::string(b.pages[p].name) == where[w])
+                        for (int c = 0; c < 2 && !put; ++c)
+                            if (b.pages[p].cols[c].count + 3 <= kPcBookItems)
+                            {
+                                ps2xPcBookPut12500(b.pages, b.count, where[w], c, "Quick Setup", {kOptPreset12503, kOptPerf12503});
+                                put = true;
+                            }
+        }
+        if (b.count < kPcBookMax12500) // port 13100: an Extras page, last: Modes on the left (13104: Gallery on the right)
+        {
+            PcBookPage ex{};
+            ex.name = "Extras";
+            b.pages[b.count++] = ex;
+            ps2xPcBookPut12500(b.pages, b.count, "Extras", 0, "Modes", {kOptNgp13100});
+            if (!ps2xDiff13113On()) // port 13113: DIFFICULTY is chosen at New Game now (NORMAL / HARD)
+                ps2xPcBookPut12500(b.pages, b.count, "Extras", 0, nullptr, {kOptDiff13101}); // port 13101
+            ps2xPcBookPut12500(b.pages, b.count, "Extras", 0, nullptr, {kOptMode13102}); // port 13102
+            ps2xPcBookPut12500(b.pages, b.count, "Extras", 1, "Gallery", {kOptMusic13104}); // port 13104
+            if (ps2xHdExtras13108()) // port 13108: HD FONTS and HD BUTTONS under HD Art, off every other page
+            {
+                for (int p = 0; p < b.count; ++p)
+                    for (PcColumn &c : b.pages[p].cols)
+                    {
+                        int w = 0;
+                        for (int i = 0; i < c.count; ++i)
+                            if (c.items[i].heading || (c.items[i].opt != kOptHdFonts && c.items[i].opt != kOptHdButtons &&
+                                                       !(ps2xButtonsExtras13109() && c.items[i].opt == kOptButtons))) // (port 13109: BUTTON ICONS too)
+                                c.items[w++] = c.items[i];
+                        c.count = w;
+                    }
+                const PcOption buttons = ps2xButtonsExtras13109() ? kOptButtons : kOptHdButtons; // port 13109: BUTTON ICONS in place of HD BUTTONS
+                if (ps2xHdFontsOption11902())
+                    ps2xPcBookPut12500(b.pages, b.count, "Extras", 1, "HD Art", {kOptHdFonts, buttons});
+                else
+                    ps2xPcBookPut12500(b.pages, b.count, "Extras", 1, "HD Art", {buttons});
+            }
+            if (ps2xModel13116On()) // port 13116: MODEL VIEWER under Gallery, after MUSIC PLAYER
+                for (int p = 0; p < b.count; ++p)
+                    if (std::string(b.pages[p].name) == "Extras")
+                    {
+                        PcColumn &c = b.pages[p].cols[1];
+                        for (int i = 0; i < c.count && c.count < kPcBookItems; ++i)
+                            if (!c.items[i].heading && c.items[i].opt == kOptMusic13104)
+                            {
+                                for (int j = c.count; j > i + 1; --j)
+                                    c.items[j] = c.items[j - 1];
+                                c.items[i + 1] = PcItem{nullptr, kOptModel13116};
+                                ++c.count;
+                                break;
+                            }
+                    }
+        }
+        return b;
+    }();
+#undef kPcBook
+#define kPcBook kPcBook12500
+    const int kPcBookPages12500 = kPcBook12500.count;
+#undef kPcBookPages
+#define kPcBookPages kPcBookPages12500
+    // port 13400 (12-24: "We need the pc settings more organized as well", then "Build it as shown" for the layout
+    // in https://claude.ai/artifact/BZ1k3nekPzFDzv7fM6CMXu): every page built again from one list, LAST, so the lines every earlier port
+    // added are placed too: VIDEO (shown as DISPLAY, 12312) Screen / Performance; GRAPHICS Quick Setup, Lighting /
+    // World; EFFECTS Picture / Atmosphere; PSP and SOUND as they were; GAME Gameplay, Controls, Language / Saves,
+    // Level Select; EXTRAS as it was. A group shows only the lines this build has; a line the list doesn't name stays,
+    // at the end of a column with room on the page it was on (else GRAPHICS); a page left with no line goes.
+    // PS2X_13400_OFF=1: the pages as before.
+    const PcBook12500 kPcBook13400 = []
+    {
+        const PcBook12500 &src = kPcBook12500;
+        const char *off = std::getenv("PS2X_13400_OFF");
+        if (off && *off == '1')
+            return src;
+        std::vector<std::pair<PcOption, int>> have; // every option line, with the page it was on
+        for (int p = 0; p < src.count; ++p)
+            for (const PcColumn &col : src.pages[p].cols)
+                for (int i = 0; i < col.count; ++i)
+                    if (!col.items[i].heading)
+                        have.push_back({col.items[i].opt, p});
+        std::vector<bool> used(have.size(), false);
+        const auto find = [&](PcOption o) -> int
+        {
+            for (size_t i = 0; i < have.size(); ++i)
+                if (!used[i] && have[i].first == o)
+                    return static_cast<int>(i);
+            return -1;
+        };
+        if (ps2xMerge14403On()) // port 14403: PRESET is GRAPHICS MODE's line now: its own line goes
+            for (size_t i = 0; i < have.size(); ++i)
+                if (have[i].first == kOptPreset12503)
+                    used[i] = true;
+        PcBook12500 b{};
+        b.count = 0;
+        const auto page = [&](const char *name) -> PcBookPage *
+        {
+            if (b.count >= kPcBookMax12500)
+                return nullptr;
+            b.pages[b.count] = PcBookPage{};
+            b.pages[b.count].name = name;
+            return &b.pages[b.count++];
+        };
+        const auto group = [&](PcBookPage *pg, int c, const char *heading, std::initializer_list<PcOption> opts)
+        {
+            if (!pg)
+                return;
+            PcColumn &col = pg->cols[c];
+            std::vector<int> got;
+            for (PcOption o : opts)
+            {
+                const int i = find(o);
+                if (i >= 0 && std::string(src.pages[have[static_cast<size_t>(i)].second].name) == "Extras") // port 13401: a line on Extras stays there (13109: BUTTON ICONS under HD Art)
+                    continue;
+                if (i >= 0 && std::find(got.begin(), got.end(), i) == got.end())
+                    got.push_back(i);
+            }
+            if (got.empty() || col.count + 2 > kPcBookItems)
+                return;
+            col.items[col.count++] = PcItem{heading, kOptAspect};
+            for (int i : got)
+                if (col.count < kPcBookItems)
+                {
+                    used[static_cast<size_t>(i)] = true;
+                    col.items[col.count++] = PcItem{nullptr, have[static_cast<size_t>(i)].first};
+                }
+        };
+        const auto copy = [&](const char *name) // a page as it was (its lines not placed above)
+        {
+            for (int p = 0; p < src.count; ++p)
+                if (std::string(src.pages[p].name) == name)
+                {
+                    PcBookPage *pg = page(name);
+                    if (!pg)
+                        return;
+                    for (int c = 0; c < 2; ++c)
+                    {
+                        const PcColumn &from = src.pages[p].cols[c];
+                        PcColumn &to = pg->cols[c];
+                        for (int i = 0; i < from.count; ++i)
+                        {
+                            if (from.items[i].heading)
+                            {
+                                to.items[to.count++] = from.items[i];
+                                continue;
+                            }
+                            const int k = find(from.items[i].opt);
+                            if (k < 0)
+                                continue;
+                            used[static_cast<size_t>(k)] = true;
+                            to.items[to.count++] = from.items[i];
+                        }
+                        while (to.count > 0 && to.items[to.count - 1].heading) // (a heading left with no line under it)
+                            --to.count;
+                    }
+                    return;
+                }
+        };
+        PcBookPage *video = page("Video");
+        group(video, 0, "Screen", {kOptSize, kOptAspect, kOptFull, kOptVsync, kOptFps, kOptFramePacing, kOptBright});
+        group(video, 1, "Performance", {kOptApi, kOptGpu, kOptScale, kOptUpscale8000, kOptFsrSharp8002, kOptAa8000, kOptPerf12503});
+        PcBookPage *gfx = page("Graphics");
+        group(gfx, 0, "Quick Setup", {kOptPreset12503, kOptGfxMode});
+        group(gfx, 0, "Lighting", {kOptFlash, kOptRoomLight, kOptShadowRes, kOptShadowEdges, kOptShadowDist});
+        group(gfx, 1, "World", {kOptRenderDist, kOptFov11794, kOptAniso11740, kOptTexQ11760, kOptDetail11770, kOptRound11780});
+        PcBookPage *fx = page("Effects");
+        group(fx, 0, "Picture", {kOptGrade11730, kOptSharpen11750, kOptHdr11792, kOptGrain8007, kOptPs2Soften, kOptAo11700, kOptSsr11720, kOptDof11793});
+        group(fx, 1, "Atmosphere", {kOptVol11790, kOptFogStyle11790, kOptFogQ11790, kOptFogAmount12309, kOptGroundFog12304, kOptFogLights12305, kOptAsh11791, kOptRain11791});
+        if (fx && ps2xWeather11791Available() && ps2xRainStyle13402Available()) // port 13402: RAIN STYLE under WEATHER (or BLOOD RAIN)
+        {
+            PcColumn &col = fx->cols[1];
+            int at = -1;
+            for (int i = 0; i < col.count; ++i)
+                if (!col.items[i].heading && (col.items[i].opt == kOptRain11791 || (at < 0 && col.items[i].opt == kOptAsh11791)))
+                    at = i;
+            if (at >= 0 && col.count < kPcBookItems)
+            {
+                for (int j = col.count; j > at + 1; --j)
+                    col.items[j] = col.items[j - 1];
+                col.items[at + 1] = PcItem{nullptr, kOptRainStyle13402};
+                ++col.count;
+            }
+        }
+        if (fx && ps2xWeather11791Available() && ps2xRainColour13409Available()) // port 13409: RAIN COLOUR under RAIN STYLE (or WEATHER / BLOOD RAIN)
+        {
+            PcColumn &col = fx->cols[1];
+            int at = -1;
+            for (int i = 0; i < col.count; ++i)
+                if (!col.items[i].heading && (col.items[i].opt == kOptRainStyle13402 || col.items[i].opt == kOptRain11791 || (at < 0 && col.items[i].opt == kOptAsh11791)))
+                    at = i;
+            if (at >= 0 && col.count < kPcBookItems)
+            {
+                for (int j = col.count; j > at + 1; --j)
+                    col.items[j] = col.items[j - 1];
+                col.items[at + 1] = PcItem{nullptr, kOptRainColour13409};
+                ++col.count;
+            }
+        }
+        copy("PSP");
+        copy("Sound");
+        PcBookPage *game = page("Game");
+        group(game, 0, "Gameplay", {kOptPs2Fixes, kOptPickup3d});
+        group(game, 0, "Controls", {kOptButtons, kOptSkipIntro, kOptJpConfirm});
+        group(game, 0, "Language", {kOptLanguage});
+        group(game, 1, "Saves", {kOptSaveBak12500}); // (port 14301: PHOTO MODE removed)
+        group(game, 1, "Level Select", {kOptLevelArea, kOptLevelItems, kOptLevelHint});
+        copy("Extras");
+        for (int p = 0; p < src.count; ++p) // any other page, as it was
+        {
+            bool known = false;
+            for (int q = 0; q < b.count; ++q)
+                known = known || std::string(b.pages[q].name) == src.pages[p].name;
+            if (!known)
+                copy(src.pages[p].name);
+        }
+        for (size_t i = 0; i < have.size(); ++i) // a line the list doesn't name: kept
+        {
+            if (used[i])
+                continue;
+            const char *was = src.pages[have[i].second].name;
+            PcColumn *to = nullptr;
+            for (int pass = 0; pass < 3 && !to; ++pass)
+                for (int q = 0; q < b.count && !to; ++q)
+                    if (pass == 2 || std::string(b.pages[q].name) == (pass == 0 ? was : "Graphics"))
+                        for (PcColumn &col : b.pages[q].cols)
+                            if (!to && col.count < kPcBookItems)
+                                to = &col;
+            if (to)
+            {
+                used[i] = true;
+                to->items[to->count++] = PcItem{nullptr, have[i].first};
+            }
+        }
+        int keep = 0;
+        for (int p = 0; p < b.count; ++p)
+        {
+            bool any = false;
+            for (const PcColumn &col : b.pages[p].cols)
+                for (int i = 0; i < col.count; ++i)
+                    any = any || !col.items[i].heading;
+            if (any)
+                b.pages[keep++] = b.pages[p];
+        }
+        b.count = keep;
+        for (size_t i = 0; i < have.size(); ++i)
+            if (!used[i])
+            {
+                std::fprintf(stderr, "[pc] port 13400: PC SETTINGS has no room for every line: the pages as before\n");
+                return src;
+            }
+        return b;
+    }();
+#undef kPcBook
+#define kPcBook kPcBook13400
+    const int kPcBookPages13400 = kPcBook13400.count;
+#undef kPcBookPages
+#define kPcBookPages kPcBookPages13400
+    // port 14503 (12-25: "remove music, effect, cutscene volume from PC settings", "move subtitles list under game in
+    // PC settings including the subtitles on/off that got moved over", "Move map zoom to PC settings as well and move the
+    // play sound in background from PC settings to options menu", "In pc settings make sure to line everything up on the
+    // left side first instead of the right side"): the Sound page goes. Its Volume lines (MUSIC / EFFECTS / CUTSCENE
+    // VOLUME, MUTE IN BACKGROUND) are on the game's Options screen now (14502); its Subtitles group moves to the Game page
+    // with SUBTITLES (ON / OFF, the game's own) on top; MAP ZOOM (IN / OUT, the game's own) goes under Gameplay. The Game
+    // page's groups then fill its left column first (Gameplay, Subtitles, Controls), the rest the right column.
+    // PS2X_14503_OFF=1: the pages as 13400 made them
     bool ps2xPcGame14503On()
     {
         static const bool on = [] { const char *e = std::getenv("PS2X_14503_OFF"); return !(e && e[0] == '1'); }();
         return on;
     }
-    const PcBook9100 kPcBook14503 = []
+    const PcBook12500 kPcBook14503 = []
     {
-        const PcBook9100 &src = kPcBook9100;
+        const PcBook12500 &src = kPcBook13400;
         if (!ps2xPcGame14503On())
-        {
-            std::fprintf(stderr, "[pc] port 14503: off (PS2X_14503_OFF=1): SUBTITLES and MAP ZOOM not on PC SETTINGS\n");
             return src;
-        }
         struct Group
         {
             const char *heading;
             std::vector<PcOption> opts;
         };
+        const auto groupsOf = [](const PcBookPage &pg)
+        {
+            std::vector<Group> gs;
+            for (const PcColumn &col : pg.cols)
+                for (int i = 0; i < col.count; ++i)
+                {
+                    if (col.items[i].heading || gs.empty())
+                        gs.push_back(Group{col.items[i].heading, {}});
+                    if (!col.items[i].heading)
+                        gs.back().opts.push_back(col.items[i].opt);
+                }
+            return gs;
+        };
+        const auto moved = [](PcOption o) { return o == kOptMusicVol12501 || o == kOptFxVol12501 || o == kOptCutVol12501 || o == kOptMuteBg12501; };
+        std::vector<Group> subtitles;
         int gameAt = -1;
+        PcBook12500 b{};
+        b.count = 0;
         for (int p = 0; p < src.count; ++p)
-            if (std::string(src.pages[p].name) == "Game")
-                gameAt = p;
+        {
+            const std::string name = src.pages[p].name;
+            if (name == "Sound")
+            {
+                for (Group &g : groupsOf(src.pages[p]))
+                {
+                    std::vector<PcOption> keep;
+                    for (PcOption o : g.opts)
+                        if (!moved(o))
+                            keep.push_back(o);
+                    if (!keep.empty())
+                        subtitles.push_back(Group{g.heading, keep});
+                }
+                continue;
+            }
+            if (name == "Game")
+                gameAt = b.count;
+            b.pages[b.count++] = src.pages[p];
+        }
         if (gameAt < 0)
         {
             std::fprintf(stderr, "[pc] port 14503: PC SETTINGS has no Game page: the pages as before\n");
             return src;
         }
-        std::vector<Group> gs;
-        for (const PcColumn &col : src.pages[gameAt].cols)
-            for (int i = 0; i < col.count; ++i)
-            {
-                if (col.items[i].heading || gs.empty())
-                    gs.push_back(Group{col.items[i].heading, {}});
-                if (!col.items[i].heading)
-                    gs.back().opts.push_back(col.items[i].opt);
-            }
-        std::vector<Group> order;
-        bool gameplay = false;
+        std::vector<Group> gs = groupsOf(b.pages[gameAt]), order;
+        bool sub = false;
+        const auto addSubtitles = [&]()
+        {
+            Group g{"Subtitles", {kOptSubtitles14503}};
+            for (const Group &s : subtitles)
+                for (PcOption o : s.opts)
+                    g.opts.push_back(o);
+            order.push_back(g);
+            sub = true;
+        };
         for (Group &g : gs)
         {
-            const bool isGameplay = g.heading && std::string(g.heading) == "Gameplay";
-            if (isGameplay)
+            const bool gameplay = g.heading && std::string(g.heading) == "Gameplay";
+            if (gameplay)
                 g.opts.push_back(kOptMapZoom14503);
             order.push_back(g);
-            if (isGameplay)
-            {
-                order.push_back(Group{"Subtitles", {kOptSubtitles14503}});
-                gameplay = true;
-            }
+            if (gameplay)
+                addSubtitles();
         }
-        if (!gameplay) // (this copy's Game page has no Gameplay group: one first, Subtitles after it)
-        {
-            order.insert(order.begin(), Group{"Subtitles", {kOptSubtitles14503}});
+        if (!sub)
+            addSubtitles();
+        bool hasZoom = false;
+        for (const Group &g : order)
+            for (PcOption o : g.opts)
+                hasZoom = hasZoom || o == kOptMapZoom14503;
+        if (!hasZoom)
             order.insert(order.begin(), Group{"Gameplay", {kOptMapZoom14503}});
-        }
         PcBookPage pg{};
-        pg.name = src.pages[gameAt].name;
+        pg.name = b.pages[gameAt].name;
         int c = 0;
         for (const Group &g : order) // the left column first, then the right
         {
@@ -4388,9 +5438,8 @@ namespace
             for (PcOption o : g.opts)
                 pg.cols[c].items[pg.cols[c].count++] = PcItem{nullptr, o};
         }
-        PcBook9100 b = src;
         b.pages[gameAt] = pg;
-        std::fprintf(stderr, "[pc] port 14503: Game: MAP ZOOM (Gameplay) and SUBTITLES (Subtitles), left column first (%d / %d lines) (PS2X_14503_OFF=1: as before)\n",
+        std::fprintf(stderr, "[pc] port 14503: no Sound page (volumes on Options); Game: Subtitles (with SUBTITLES) and MAP ZOOM, left column first (%d / %d lines)\n",
                      pg.cols[0].count, pg.cols[1].count);
         return b;
     }();
@@ -4399,6 +5448,355 @@ namespace
     const int kPcBookPages14503 = kPcBook14503.count;
 #undef kPcBookPages
 #define kPcBookPages kPcBookPages14503
+    // port 14509 (12-26: "fuse game and extras tab into just the game tab. I don't see anything else being added
+    // to those"): the Extras page goes; its lines join the Game page. Both pages' lines are put in four groups so they
+    // fit one page (13 lines a column): the left column Gameplay (everything not below) and Subtitles (SUBTITLES and
+    // 12502's lines), the right column Modes (NEW GAME+, GAME MODE, DIFFICULTY if shown, LEVEL SELECT's lines, PHOTO
+    // MODE) and Extras (MUSIC PLAYER, MODEL VIEWER, RETRO, the HD Art lines). If a group can't fit its column it goes
+    // where there is room; if the lines can't fit at all, the pages stay as 14503 left them. PS2X_14509_OFF=1: as 14503
+    const PcBook12500 kPcBook14509 = []
+    {
+        const PcBook12500 &src = kPcBook14503;
+        static const bool on = [] { const char *e = std::getenv("PS2X_14509_OFF"); return !(e && e[0] == '1'); }();
+        if (!on)
+            return src;
+        int gameAt = -1, extrasAt = -1;
+        for (int p = 0; p < src.count; ++p)
+        {
+            const std::string name = src.pages[p].name;
+            if (name == "Game")
+                gameAt = p;
+            else if (name == "Extras")
+                extrasAt = p;
+        }
+        if (gameAt < 0 || extrasAt < 0)
+        {
+            std::fprintf(stderr, "[pc] port 14509: PC SETTINGS has no Game or no Extras page: the pages as before\n");
+            return src;
+        }
+        std::vector<PcOption> all;
+        for (int p : {gameAt, extrasAt})
+            for (const PcColumn &col : src.pages[p].cols)
+                for (int i = 0; i < col.count; ++i)
+                    if (!col.items[i].heading)
+                        all.push_back(col.items[i].opt);
+        const auto subtitles = [](PcOption o) { return o == kOptSubtitles14503 || o == kOptSubSize12502 || o == kOptSubBack12502 || o == kOptColHelp12502; };
+        const auto modes = [](PcOption o)
+        {
+            return o == kOptNgp13100 || o == kOptDiff13101 || o == kOptMode13102 || o == kOptLevelArea || o == kOptLevelItems || o == kOptLevelHint; // (port 14301: PHOTO MODE removed)
+        };
+        const auto extras = [](PcOption o) { return o == kOptMusic13104 || o == kOptModel13116 || o == kOptHdFonts || o == kOptHdButtons || o == kOptButtons; };
+        struct Group
+        {
+            const char *heading;
+            int col;
+            std::vector<PcOption> opts;
+        };
+        Group gs[4] = {{"Gameplay", 0, {}}, {"Subtitles", 0, {}}, {"Modes", 1, {}}, {"Extras", 1, {}}};
+        for (PcOption o : all)
+            gs[subtitles(o) ? 1 : modes(o) ? 2 : extras(o) ? 3 : 0].opts.push_back(o);
+        PcBookPage pg{};
+        pg.name = src.pages[gameAt].name;
+        for (Group &g : gs)
+        {
+            if (g.opts.empty())
+                continue;
+            const int need = 1 + static_cast<int>(g.opts.size());
+            int c = g.col;
+            if (pg.cols[c].count + need > kPcBookItems && pg.cols[1 - c].count + need <= kPcBookItems)
+                c = 1 - c; // (a group goes where it fits the usual 13 lines, else it stays and the page is drawn closer)
+            if (pg.cols[c].count + need > kPcBookCap14509)
+            {
+                std::fprintf(stderr, "[pc] port 14509: Game and Extras don't fit one page (%zu lines): the pages as before\n", all.size());
+                return src;
+            }
+            pg.cols[c].items[pg.cols[c].count++] = PcItem{g.heading, kOptAspect};
+            for (PcOption o : g.opts)
+                pg.cols[c].items[pg.cols[c].count++] = PcItem{nullptr, o};
+        }
+        PcBook12500 b{};
+        b.count = 0;
+        for (int p = 0; p < src.count; ++p)
+            if (p == gameAt)
+                b.pages[b.count++] = pg;
+            else if (p != extrasAt)
+                b.pages[b.count++] = src.pages[p];
+        std::fprintf(stderr, "[pc] port 14509: no Extras page: its lines on the Game page (%d / %d lines)\n", pg.cols[0].count, pg.cols[1].count);
+        return b;
+    }();
+#undef kPcBook
+#define kPcBook kPcBook14509
+    const int kPcBookPages14509 = kPcBook14509.count;
+#undef kPcBookPages
+#define kPcBookPages kPcBookPages14509
+    // port 14599 (12-26: "fuse most psp setting throughout graphics, display and effects. Making the choices be
+    // PS2/PSP instead of on/off. Sounds will move to the game tab as it's own option named PSP Sounds, with an on and off
+    // switch"): the PSP page goes. Its lines join the other pages: Graphics > Lighting gets LIGHT COLORS and CHARACTER
+    // SHADOWS, Graphics > World gets GEOMETRY, ROOMS, TEXTURES and SKY DOMES, a new Graphics group Models gets TRAVIS /
+    // MONSTER / CHARACTER / ITEM MODELS and ANIMATIONS, Effects > Picture gets FOG AND GLOW (was EFFECTS), Display gets
+    // a Movies group with CUTSCENES, and Game > Gameplay gets PSP SOUNDS (ON / OFF). The moved picture lines show PS2 /
+    // PSP in place of OFF / ON (same switches, same sho_pc.ini lines). A column that grows past the paper's lines is
+    // drawn closer (as 14509's). PS2X_14599_OFF=1: as before
+    bool ps2xPsp14599On()
+    {
+        static const bool on = [] { const char *e = std::getenv("PS2X_14599_OFF"); return !(e && e[0] == '1'); }();
+        return on;
+    }
+    // port 15002 (12-26: "Rename geometry to \"add psp geometry\" with an on and off switch."): GEOMETRY reads ADD
+    // PSP GEOMETRY, ON / OFF (the PSP's extra props added to the PS2's rooms). PS2X_15002_OFF=1: as 14599 left it
+    bool ps2xGeo15002On()
+    {
+        static const bool on = [] { const char *e = std::getenv("PS2X_15002_OFF"); return !(e && e[0] == '1'); }();
+        return on;
+    }
+    // the lines that show PS2 / PSP (PSP SOUNDS keeps ON / OFF; port 15002: ADD PSP GEOMETRY too)
+    bool ps2xPsp14599Is(PcOption o)
+    {
+        if (!ps2xPsp14599On())
+            return false;
+        if (o == kOptPspGeo && ps2xGeo15002On()) // port 15002
+            return false;
+        switch (o)
+        {
+        case kOptPspLight: case kOptPspFx: case kOptPspTex: case kOptPspShadow: case kOptPspSky: case kOptPspMovies: case kOptPspGeo:
+        case kOptPspRooms: case kOptPspTravis: case kOptPspMonsters: case kOptPspAnims: case kOptPspCharAnims: case kOptPspModels:
+            return true;
+        default:
+            return false;
+        }
+    }
+    // a shown value's first word: ON -> PSP, OFF -> PS2 (the rest, e.g. " (RESTART)", kept)
+    std::string ps2xPsp14599Word(const std::string &v)
+    {
+        const auto starts = [&](const char *w)
+        {
+            const size_t n = std::strlen(w);
+            return v.compare(0, n, w) == 0 && (v.size() == n || v[n] == ' ');
+        };
+        if (starts("ON"))
+            return "PSP" + v.substr(2);
+        if (starts("OFF"))
+            return "PS2" + v.substr(3);
+        return v;
+    }
+    const char *ps2xPsp14599Help(PcOption o)
+    {
+        if (!ps2xPsp14599On())
+            return nullptr;
+        switch (o)
+        {
+        case kOptPspLight: return "PSP uses the PSP version's light colors and lamps in every area. PS2 keeps the PS2's. From the next area loaded.";
+        case kOptPspFx: return "PSP uses the PSP version's fog and glow (bloom). PS2 keeps the PS2's. From the next area loaded.";
+        case kOptPspTex: return "PSP uses the PSP version's redrawn textures where they fit. PS2 keeps the PS2's. At the next start.";
+        case kOptPspShadow: return "The round shadow under characters. PSP: the PSP's, lighter with a hard edge. PS2: the PS2's soft one.";
+        case kOptPspSky: return "PSP adds the night sky domes that only the PSP version has. At the next start.";
+        case kOptPspMovies: return "PSP plays the PSP version's longer ending movies. PS2 plays the PS2's.";
+        case kOptPspGeo: return "PSP adds the PSP version's extra props to the rooms. You walk through them. At the next start.";
+        case kOptPspRooms: return "PSP swaps in the PSP version's whole rooms. You still bump into the PS2's walls. At the next start.";
+        case kOptPspTravis: return "PSP uses the PSP version's Travis, in every outfit. At the next start.";
+        case kOptPspMonsters: return "PSP uses the PSP version's monsters and bosses. At the next start.";
+        case kOptPspAnims: return "PSP uses the PSP version's cutscene people and the rooms' moving objects. At the next start.";
+        case kOptPspCharAnims: return "PSP plays the PSP version's animations, some reworked (attacks, runs), on any model. At the next start.";
+        case kOptPspModels: return "PSP uses the PSP version's models for items you pick up and objects in the rooms. At the next start.";
+        case kOptPspSound: return "ON uses the PSP version's sound effects. The PS2's music is kept. At the next start.";
+        default: return nullptr;
+        }
+    }
+    const PcBook12500 kPcBook14599 = []
+    {
+        const PcBook12500 &src = kPcBook14509;
+        if (!ps2xPsp14599On())
+            return src;
+        struct Group
+        {
+            const char *heading;
+            std::vector<PcOption> opts;
+        };
+        struct Page
+        {
+            const char *name;
+            std::vector<Group> cols[2];
+        };
+        std::vector<Page> pages;
+        int pspAt = -1;
+        std::vector<PcOption> psp;
+        for (int p = 0; p < src.count; ++p)
+        {
+            const PcBookPage &pg = src.pages[p];
+            if (std::string(pg.name) == "PSP")
+            {
+                pspAt = p;
+                for (const PcColumn &col : pg.cols)
+                    for (int i = 0; i < col.count; ++i)
+                        if (!col.items[i].heading)
+                            psp.push_back(col.items[i].opt);
+                continue;
+            }
+            Page q{pg.name, {}};
+            for (int c = 0; c < 2; ++c)
+                for (int i = 0; i < pg.cols[c].count; ++i)
+                {
+                    const PcItem &it = pg.cols[c].items[i];
+                    if (it.heading || q.cols[c].empty())
+                        q.cols[c].push_back(Group{it.heading, {}});
+                    if (!it.heading)
+                        q.cols[c].back().opts.push_back(it.opt);
+                }
+            pages.push_back(q);
+        }
+        if (pspAt < 0)
+        {
+            std::fprintf(stderr, "[pc] port 14599: PC SETTINGS has no PSP page: the pages as before\n");
+            return src;
+        }
+        const auto lines = [](const std::vector<Group> &col)
+        {
+            int n = 0;
+            for (const Group &g : col)
+                n += (g.heading ? 1 : 0) + static_cast<int>(g.opts.size());
+            return n;
+        };
+        std::vector<bool> placed(psp.size(), false);
+        // the lines of `want` that were on the PSP page go under `heading` on `page` (a new group in the shorter column
+        // if the page has none of that name)
+        const auto put = [&](const char *page, const char *heading, std::initializer_list<PcOption> want)
+        {
+            std::vector<PcOption> opts;
+            for (PcOption o : want)
+                for (size_t i = 0; i < psp.size(); ++i)
+                    if (!placed[i] && psp[i] == o)
+                    {
+                        placed[i] = true;
+                        opts.push_back(o);
+                    }
+            if (opts.empty())
+                return true;
+            Page *pg = nullptr;
+            for (Page &q : pages)
+                if (!pg && std::string(q.name) == page)
+                    pg = &q;
+            if (!pg)
+                return false;
+            for (std::vector<Group> &col : pg->cols)
+                for (Group &g : col)
+                    if (g.heading && std::string(g.heading) == heading)
+                    {
+                        if (lines(col) + static_cast<int>(opts.size()) > kPcBookCap14509)
+                            return false;
+                        g.opts.insert(g.opts.end(), opts.begin(), opts.end());
+                        return true;
+                    }
+            std::vector<Group> &col = lines(pg->cols[0]) <= lines(pg->cols[1]) ? pg->cols[0] : pg->cols[1];
+            if (lines(col) + 1 + static_cast<int>(opts.size()) > kPcBookCap14509)
+                return false;
+            col.push_back(Group{heading, opts});
+            return true;
+        };
+        bool ok = put("Graphics", "Lighting", {kOptPspLight, kOptPspShadow}) &&
+                  put("Graphics", "World", {kOptPspGeo, kOptPspRooms, kOptPspTex, kOptPspSky}) &&
+                  put("Graphics", "Models", {kOptPspTravis, kOptPspMonsters, kOptPspAnims, kOptPspModels, kOptPspCharAnims}) &&
+                  put("Effects", "Picture", {kOptPspFx}) && put("Video", "Movies", {kOptPspMovies}) && put("Game", "Gameplay", {kOptPspSound});
+        std::vector<PcOption> rest; // a PSP line not named above: under Graphics > PSP
+        for (size_t i = 0; i < psp.size(); ++i)
+            if (!placed[i])
+                rest.push_back(psp[i]);
+        if (ok && !rest.empty())
+        {
+            Page *g = nullptr;
+            for (Page &q : pages)
+                if (!g && std::string(q.name) == "Graphics")
+                    g = &q;
+            std::vector<Group> *col = g ? (lines(g->cols[0]) <= lines(g->cols[1]) ? &g->cols[0] : &g->cols[1]) : nullptr;
+            ok = col && lines(*col) + 1 + static_cast<int>(rest.size()) <= kPcBookCap14509;
+            if (ok)
+                col->push_back(Group{"PSP", rest});
+        }
+        if (!ok)
+        {
+            std::fprintf(stderr, "[pc] port 14599: the PSP lines don't fit the other pages: the pages as before\n");
+            return src;
+        }
+        PcBook12500 b{};
+        b.count = 0;
+        for (const Page &q : pages)
+        {
+            PcBookPage &pg = b.pages[b.count++];
+            pg = PcBookPage{};
+            pg.name = q.name;
+            for (int c = 0; c < 2; ++c)
+                for (const Group &g : q.cols[c])
+                {
+                    if (g.heading)
+                        pg.cols[c].items[pg.cols[c].count++] = PcItem{g.heading, kOptAspect};
+                    for (PcOption o : g.opts)
+                        pg.cols[c].items[pg.cols[c].count++] = PcItem{nullptr, o};
+                }
+        }
+        std::fprintf(stderr, "[pc] port 14599: no PSP page: its %zu lines on Graphics, Effects, Display and Game\n", psp.size());
+        return b;
+    }();
+#undef kPcBook
+#define kPcBook kPcBook14599
+    const int kPcBookPages14599 = kPcBook14599.count;
+#undef kPcBookPages
+#define kPcBookPages kPcBookPages14599
+    // port 15000 (12-26: "Get rid of render distance option it doesn't enhance the game."): the RENDER DISTANCE
+    // line goes from PC SETTINGS; the game always draws NORMAL (the game's own view distance), whatever sho_pc.ini says,
+    // and the presets leave it alone (ps2x_preset_12503.c). PS2X_15000_OFF=1: as before
+    const PcBook12500 kPcBook15000 = []
+    {
+        PcBook12500 b = kPcBook14599;
+        if (!ps2xRenderDist15000Gone())
+            return b;
+        for (int p = 0; p < b.count; ++p)
+            for (PcColumn &col : b.pages[p].cols)
+            {
+                int n = 0;
+                for (int i = 0; i < col.count; ++i)
+                    if (col.items[i].heading || col.items[i].opt != kOptRenderDist)
+                        col.items[n++] = col.items[i];
+                col.count = n;
+            }
+        return b;
+    }();
+#undef kPcBook
+#define kPcBook kPcBook15000
+    const int kPcBookPages15000 = kPcBook15000.count;
+#undef kPcBookPages
+#define kPcBookPages kPcBookPages15000
+    // port 15001 (12-26: "Yeah replace render distance with it then"): FOG EDGE (ps2x_volfog_11790.c) takes
+    // RENDER DISTANCE's place, first under Graphics > World, on RENDER DISTANCE's line (kOptRenderDist: its words, value,
+    // help and press are FOG EDGE's while this is on). PS2X_15001_OFF=1: no such line
+    const PcBook12500 kPcBook15001 = []
+    {
+        PcBook12500 b = kPcBook15000;
+        if (!ps2xFogEdge15001On())
+            return b;
+        for (int p = 0; p < b.count; ++p)
+            for (const PcColumn &col : b.pages[p].cols)
+                for (int i = 0; i < col.count; ++i)
+                    if (!col.items[i].heading && col.items[i].opt == kOptRenderDist)
+                        return b; // (RENDER DISTANCE's line still there: it is FOG EDGE now)
+        for (int p = 0; p < b.count; ++p)
+            if (std::string(b.pages[p].name) == "Graphics")
+                for (PcColumn &col : b.pages[p].cols)
+                    for (int i = 0; i < col.count; ++i)
+                        if (col.items[i].heading && std::string(col.items[i].heading) == "World" && col.count < kPcBookCap14509)
+                        {
+                            for (int j = col.count; j > i + 1; --j)
+                                col.items[j] = col.items[j - 1];
+                            col.items[i + 1] = PcItem{nullptr, kOptRenderDist};
+                            ++col.count;
+                            return b;
+                        }
+        std::fprintf(stderr, "[pc] port 15001: no room under Graphics > World: no FOG EDGE line\n");
+        return b;
+    }();
+#undef kPcBook
+#define kPcBook kPcBook15001
+    const int kPcBookPages15001 = kPcBook15001.count;
+#undef kPcBookPages
+#define kPcBookPages kPcBookPages15001
     // the line chosen: column 0 / 1 and its line in the column (always an option line); kept while the game runs
     std::atomic<int> g_pcSelCol{0}, g_pcSelLine{1};
     // port 2706 (11-23: "you have to select the options with A or X ... so that you can go left and right in the
@@ -5100,24 +6498,100 @@ namespace
 
     std::string ps2xPcOptLabel(PcOption o)
     {
+        if (o == kOptPspGeo && ps2xGeo15002On()) // port 15002
+            return "ADD PSP GEOMETRY";
+        if (o == kOptRenderDist && ps2xFogEdge15001On()) // port 15001: RENDER DISTANCE's line is FOG EDGE
+            return "FOG EDGE";
+        if (o == kOptPspSound && ps2xPsp14599On()) // port 14599: on the Game page
+            return "PSP SOUNDS";
+        if (o == kOptPspFx && ps2xPsp14599On()) // port 14599: on the Effects page
+            return "FOG AND GLOW";
         if (o == kOptFsrSharp8002) // port 8002 (here, not in the list below, so 8100's lines there still fit)
             return "FSR SHARPNESS";
         if (o == kOptGrain8007) // port 8007
             return "FILM GRAIN";
+        if (o == kOptAo11700) // port 11700
+            return "AMBIENT OCCLUSION";
+        if (o == kOptSsr11720) // port 11720
+            return "REFLECTIONS";
         if (o == kOptGrade11730) // port 11730
             return "COLOR GRADING";
-        if (o == kOptAsh11791) // port 11791 (port 12312: ash and rain together)
-            return "WEATHER";
+        if (o == kOptAniso11740) // port 11740
+            return "TEXTURE FILTERING";
+        if (o == kOptSharpen11750) // port 11750
+            return ps2xClarity12306On() ? "CLARITY" : "SHARPENING"; // (port 12306)
+        if (o == kOptTexQ11760) // port 11760
+            return "TEXTURE QUALITY";
+        if (o == kOptDetail11770) // port 11770
+            return "SURFACE DETAIL";
+        if (o == kOptRound11780) // port 11780
+            return "MODEL ROUNDING";
+        if (o == kOptVol11790) // port 11790
+            return "VOLUMETRIC FOG";
+        if (o == kOptFogStyle11790) // port 11790
+            return "FOG STYLE";
+        if (o == kOptFogAmount12309) // port 12309
+            return "FOG AMOUNT";
+        if (o == kOptFogQ11790) // port 11790
+            return std::getenv("PS2X_12303_OFF") ? "DISTANCE FOG QUALITY" : "DISTANCE FOG"; // (port 12303)
+        if (o == kOptAsh11791) // port 11791
+            return ps2xLayout12312On() ? "WEATHER" : "FALLING ASH"; // (port 12312: ash and rain together)
+        if (o == kOptRain11791) // port 11791
+            return "BLOOD RAIN";
+        if (o == kOptRainStyle13402) // port 13402
+            return "RAIN STYLE";
+        if (o == kOptRainColour13409) // port 13409
+            return "RAIN COLOUR";
         if (o == kOptHdr11792) // port 11792
             return "HDR OUTPUT";
+        if (o == kOptDof11793) // port 11793
+            return "CUTSCENE DEPTH OF FIELD";
+        if (o == kOptFov11794) // port 11794
+            return "FIELD OF VIEW";
+        if (o == kOptGroundFog12304) // port 12304
+            return "GROUND FOG";
+        if (o == kOptFogLights12305) // port 12305
+            return "LIGHTS IN FOG";
+        if (o == kOptModel13116) // port 13116
+            return "MODEL VIEWER";
+        if (o == kOptMusic13104) // port 13104
+            return "MUSIC PLAYER";
+        if (o == kOptMode13102) // port 13102
+            return "GAME MODE";
+        if (o == kOptDiff13101) // port 13101
+            return "DIFFICULTY";
+        if (o == kOptNgp13100) // port 13105 (was 13100's NEW GAME PLUS)
+            return "UNLOCKABLES";
+        if (o == kOptPerf12503) // port 12503
+            return "PERFORMANCE OVERLAY";
+        if (o == kOptPreset12503) // port 12503
+            return "PRESET";
+        if (o == kOptGfxMode && ps2xMerge14403On()) // port 14403: GRAPHICS MODE + PRESET
+            return "PRESET";
+        if (o == kOptSubSize12502) // port 12502
+            return "SUBTITLE SIZE";
+        if (o == kOptSubBack12502) // port 12502
+            return "SUBTITLE BACKGROUND";
+        if (o == kOptColHelp12502) // port 12502
+            return "COLOUR HELP";
+        if (o == kOptMuteBg12501) // port 12501
+            return "MUTE IN BACKGROUND";
+        if (o == kOptCutVol12501) // port 12501
+            return "CUTSCENE VOLUME";
+        if (o == kOptFxVol12501) // port 12501
+            return "EFFECTS VOLUME";
+        if (o == kOptMusicVol12501) // port 12501
+            return "MUSIC VOLUME";
+        if (o == kOptSaveBak12500) // port 12500
+            return "SAVE BACKUPS";
         if (o == kOptSubtitles14503) // port 14503
             return "SUBTITLES";
         if (o == kOptMapZoom14503) // port 14503
             return "MAP ZOOM";
         switch (o)
         {
-        case kOptSubtitles14503: case kOptMapZoom14503: break; // port 14503: above (no -Wswitch)
         case kOptShadowEdges: return "SHADOW EDGES"; // port 2173
+        case kOptAo11700: case kOptSsr11720: case kOptGrade11730: case kOptAniso11740: case kOptSharpen11750: case kOptTexQ11760: case kOptDetail11770: case kOptRound11780: case kOptVol11790: case kOptFogStyle11790: case kOptFogQ11790: case kOptAsh11791: case kOptRain11791: case kOptHdr11792: case kOptDof11793: case kOptFov11794: case kOptGroundFog12304: case kOptFogLights12305: case kOptSaveBak12500: case kOptMusicVol12501: case kOptFxVol12501: case kOptCutVol12501: case kOptMuteBg12501: case kOptColHelp12502: case kOptSubBack12502: case kOptSubSize12502: case kOptPreset12503: case kOptPerf12503: case kOptNgp13100: case kOptDiff13101: case kOptMode13102: case kOptMusic13104: case kOptModel13116: case kOptSubtitles14503: case kOptMapZoom14503: break; // ports 11700-11794, 12304-12305: above (no -Wswitch)
         case kOptRoomLight: return "ROOM LIGHTING"; // port 2168
         case kOptLightSmooth: return "LIGHT SMOOTHING"; // port 2158
         case kOptAspect: return "ASPECT RATIO";
@@ -5128,7 +6602,7 @@ namespace
         case kOptFull: return "FULLSCREEN";
         case kOptVsync: return "VSYNC";
         case kOptFlash: return "FLASHLIGHT";
-        case kOptPs2Soften: return "SOFTENING"; // port 2139 (port 3060: on the PS2 page, so without "PS2")
+        case kOptPs2Soften: return ps2xLayout12312On() ? "PS2 SOFTENING" : "SOFTENING"; // port 2139 (port 3060: on the PS2 page, so without "PS2"; port 12312: on Effects, with it)
         case kOptShadowDist: return "SHADOW DISTANCE"; // port 2135
         case kOptAa8000: return "ANTI-ALIASING"; // port 8000
         case kOptUpscale8000: return "UPSCALING"; // port 8000
@@ -5159,7 +6633,8 @@ namespace
         case kOptPspAnims: return "CHARACTER MODELS"; // sho patch 0167 (port 3030: was PSP ANIMATIONS; port 3307: no Travis, no monsters)
         case kOptPspTravis: return "TRAVIS MODEL"; // port 3307
         case kOptPspMonsters: return "MONSTER MODELS"; // port 3307
-        case kOptPspCharAnims: return "ANIMATIONS"; // port 3307
+        case kOptPspCharAnims: return "CHARACTER ANIMATIONS"; // port 3307 (port 11607: was ANIMATIONS)
+        case kOptPspMonAnims: return "MONSTER ANIMATIONS"; // port 11607
         case kOptPspSky: return "SKY DOMES"; // sho patch 0169 (port 3030: was PSP SKY DOMES)
         case kOptPspTex: return "TEXTURES"; // sho patch 0183
         case kOptButtons: return "BUTTON ICONS"; // sho patch 0165
@@ -5214,17 +6689,17 @@ namespace
     constexpr int kGfxRecommended = kGfxNumPresets - 1;
 
     // the switches a preset sets, in GfxPreset's order
-    std::array<std::atomic<bool> *, 15> ps2xGfxSwitches()
+    std::array<std::atomic<bool> *, 16> ps2xGfxSwitches() // (port 11607: + MONSTER ANIMATIONS)
     {
         return {&g_pcPspSounds, &g_pcPs2Fixes, &g_pcPspGeometry, &g_pcPspLighting, &g_pcPspEffects, &g_pcPspRooms, &g_pcPspShadows, &g_pcPspModels,
                 &g_pcPspMovies, &g_pcPspAnims, &g_pcPspSky, &g_pcPspTextures, // sho patch 0163, 0167, 0169, 0183
-                &g_pcPspTravis, &g_pcPspMonsters, &g_pcPspCharAnims}; // port 3307
+                &g_pcPspTravis, &g_pcPspMonsters, &g_pcPspCharAnims, &g_pcPspMonAnims}; // port 3307; port 11607
     }
 
-    std::array<int, 15> ps2xGfxValues(const GfxPreset &p)
+    std::array<int, 16> ps2xGfxValues(const GfxPreset &p)
     {
         return {p.pspSounds, p.ps2Fixes, p.pspGeometry, p.pspLighting, p.pspEffects, p.pspRooms, p.pspShadows, p.pspModels, p.pspMovies,
-                p.pspAnims, p.pspSky, p.pspTextures, p.pspTravis, p.pspMonsters, p.pspCharAnims};
+                p.pspAnims, p.pspSky, p.pspTextures, p.pspTravis, p.pspMonsters, p.pspCharAnims, p.pspCharAnims}; // (port 11607: MONSTER ANIMATIONS as ANIMATIONS)
     }
 
     // port 3071: the other lines a mode sets: now / set, in GfxPreset's order after flashlight
@@ -5254,7 +6729,7 @@ namespace
         default: ps2xHdBgSetMode(v ? 1 : 0); break;
         }
     }
-    std::array<int, 7> ps2xGfxOtherValues(const GfxPreset &p) { return {p.shadowRes, p.shadowDist, p.soften, p.hdFonts, p.hdButtons, p.hdBg, p.roomLight}; } // port 3075: + roomLight
+    std::array<int, 7> ps2xGfxOtherValues(const GfxPreset &p) { return {p.shadowRes, p.shadowDist, p.soften, ps2xHdExtras13108() ? -1 : p.hdFonts, ps2xHdExtras13108() ? -1 : p.hdButtons, p.hdBg, p.roomLight}; } // (port 13108: the Extras lines left alone) // port 3075: + roomLight
 
     // the preset the switches match now, or -1 (CUSTOM)
     // sho patch 0166: whether switch i (ps2xGfxSwitches' order) has its PSP files; a switch without them counts as
@@ -5265,7 +6740,7 @@ namespace
         switch (i)
         {
         case 0: return ps2IsoPspSoundsAvailable();
-        case 2: case 5: case 7: case 9: case 10: case 11: case 12: case 13: case 14: return ps2IsoPspGeometryAvailable(); // 9: PSP ANIMATIONS (0167), 10: SKY DOMES (0169), 11: TEXTURES (0183), 12-14: port 3307
+        case 2: case 5: case 7: case 9: case 10: case 11: case 12: case 13: case 14: case 15: return ps2IsoPspGeometryAvailable(); // 9: PSP ANIMATIONS (0167), 10: SKY DOMES (0169), 11: TEXTURES (0183), 12-14: port 3307, 15: port 11607
         case 3: return ps2xPspLightingAvailable(false);
         case 4: return ps2xPspLightingAvailable(true);
         case 8: return ps2IsoPspMoviesAvailable();
@@ -5333,13 +6808,283 @@ namespace
         }
     }
 
+    // port 12503: PRESET: the lines it sets, as they are now (ps2x_preset_12503.h's fields), which preset that is, and
+    // a preset put on the lines (FPS LIMIT only where the preset names one)
+    int ps2xPreset12503NowMatch()
+    {
+        int now[kPreset12503Fields];
+        now[kPreset12503Aa] = std::clamp(g_pcAa8000.load(), 0, 4);
+        now[kPreset12503Upscale] = std::clamp(g_pcUpscale8000.load(), 0, 4);
+        now[kPreset12503ShadowRes] = std::clamp(g_pcShadowRes.load(), 0, 3);
+        now[kPreset12503ShadowDist] = std::clamp(g_pcShadowDist.load(), 0, 3);
+        now[kPreset12503Ao] = ps2xAo11700Level();
+        now[kPreset12503Ssr] = ps2xSsr11720Level();
+        now[kPreset12503VolFog] = ps2xVol11790Level();
+        now[kPreset12503FogQ] = ps2xFogQ11790Level();
+        now[kPreset12503Aniso] = ps2xAniso11740Level();
+        now[kPreset12503RenderDist] = std::clamp(g_pcRenderDist.load(), 0, 3);
+        now[kPreset12503Fps] = g_pcFpsLimit.load();
+        return ps2xPreset12503Match(now);
+    }
+    void ps2xPreset12503Apply(int p)
+    {
+        if (p < 0 || p >= kPreset12503Count || !ps2xPreset12503Available())
+            return;
+        const auto v = [p](int f) { return ps2xPreset12503Value(p, f); };
+        g_pcAa8000 = v(kPreset12503Aa);
+        g_pcUpscale8000 = v(kPreset12503Upscale);
+        g_pcShadowRes = v(kPreset12503ShadowRes);
+        g_pcShadowDist = v(kPreset12503ShadowDist);
+        ps2xAo11700SetLevel(v(kPreset12503Ao));
+        ps2xSsr11720SetLevel(v(kPreset12503Ssr));
+        ps2xVol11790SetLevel(v(kPreset12503VolFog));
+        ps2xFogQ11790SetLevel(v(kPreset12503FogQ));
+        ps2xAniso11740SetLevel(v(kPreset12503Aniso));
+        if (v(kPreset12503RenderDist) >= 0) // (port 15000: -1, left alone)
+            g_pcRenderDist = v(kPreset12503RenderDist);
+        if (v(kPreset12503Fps) >= 0)
+            g_pcFpsLimit = v(kPreset12503Fps);
+        std::fprintf(stderr, "[pc] port 12503: PRESET %s put on the graphics lines\n", ps2xPreset12503MenuName(p));
+    }
+    // port 14403: PRESET = GRAPHICS MODE + the device presets (ps2x_preset_12503.h): 0 PS2, 1 PSP (a look), 2 .. 4
+    // HANDHELD / BALANCED / HIGH (RECOMMENDED's look, its shadow lines left to the preset, + that preset's lines)
+    bool ps2xGfxLook14403(int m, bool shadowsFree)
+    {
+        if (m < 0 || m >= kGfxNumPresets || !ps2xGfxModeAvailable(m))
+            return false;
+        const auto sw = ps2xGfxSwitches();
+        const auto want = ps2xGfxValues(kGfxPresets[m]);
+        for (size_t i = 0; i < sw.size(); ++i)
+            if (want[i] >= 0 && (sw[i]->load() && ps2xGfxSwitchUsable(i)) != (want[i] == 2 ? ps2xGfxSwitchUsable(i) : want[i] != 0))
+                return false;
+        const int flashNow = g_pcFlashlight.load() == 2 ? 1 : g_pcFlashlight.load();
+        if (kGfxPresets[m].flashlight >= 0 && flashNow != kGfxPresets[m].flashlight)
+            return false;
+        const auto other = ps2xGfxOtherValues(kGfxPresets[m]);
+        for (int i = shadowsFree ? 2 : 0; i < 7; ++i) // (0 / 1: SHADOW RESOLUTION / DISTANCE, the preset's)
+            if (other[i] >= 0 && ps2xGfxOther(i) != other[i])
+                return false;
+        return true;
+    }
+    int ps2xMerged14403Now()
+    {
+        if (ps2xGfxLook14403(0, false))
+            return kMerge14403Ps2;
+        if (ps2xGfxLook14403(1, false))
+            return kMerge14403Psp;
+        const int p = ps2xPreset12503NowMatch();
+        return p >= 0 && ps2xGfxLook14403(kGfxRecommended, true) ? kMerge14403Handheld + p : -1;
+    }
+    bool ps2xMerged14403Available(int c)
+    {
+        return c < kMerge14403Handheld ? ps2xGfxModeAvailable(c) : ps2xGfxModeAvailable(kGfxRecommended) && ps2xPreset12503Available();
+    }
+    void ps2xMerged14403Apply(int c)
+    {
+        if (c < 0 || c >= kMerge14403Count)
+            return;
+        ps2xGfxModeApply(c < kMerge14403Handheld ? c : kGfxRecommended);
+        if (c >= kMerge14403Handheld)
+            ps2xPreset12503Apply(c - kMerge14403Handheld);
+        std::fprintf(stderr, "[pc] port 14403: PRESET %s\n", ps2xMerge14403Name(c));
+    }
+
+    // port 12700 (12-24: "All settings should be right away except for a few like renderer swap and GPU swap"):
+    // the PSP section's file settings and BUG FIXES are put in while the game runs (ps2_iso.cpp ps2IsoPspApplyNow12700:
+    // the game's SH.ARC table gets the new files' places), so they show "(NEXT ROOM)" instead of "(RESTART)" until a
+    // room has loaded with them. RENDERER and GPU still wait for the next start. PS2X_12700_OFF=1: as before.
+    std::atomic<uint64_t> g_pcNextRoomMask12700{0}; // the options switched since the last room load (bit = PcOption)
+    std::atomic<uint64_t> g_pcNextRoomLoads12700{0};
+    bool ps2xPcPspLiveOpt12700(PcOption o)
+    {
+        if (ps2xLive12700Off())
+            return false;
+        switch (o)
+        {
+        case kOptPspSound: case kOptPs2Fixes: case kOptGfxMode: case kOptPspGeo: case kOptPspRooms: case kOptPspModels:
+        case kOptPspAnims: case kOptPspTravis: case kOptPspMonsters: case kOptPspCharAnims: case kOptPspSky: case kOptPspTex:
+            return true;
+        default:
+            return false;
+        }
+    }
+    const char *ps2xPcNextRoom12700(PcOption o)
+    {
+        const uint64_t mask = g_pcNextRoomMask12700.load();
+        if (!mask || static_cast<int>(o) >= 64)
+            return "";
+        if (ps2xRoomLoadCount5908() != g_pcNextRoomLoads12700.load())
+        {
+            g_pcNextRoomMask12700 = 0u; // (a room has loaded since: the new files are in)
+            return "";
+        }
+        return (mask >> static_cast<int>(o) & 1u) || o == kOptGfxMode ? " (NEXT ROOM)" : "";
+    }
+
+    // port 13119 (12-25: "after beating the game unlock the extras menu and the accolades menu, it should be in
+    // the system file saying we have beaten the game"): until 13105's system save says the game was finished once
+    // (ps2xSysBeaten13112), Extras' modes and gallery lines (UNLOCKABLES, DIFFICULTY, GAME MODE, MUSIC PLAYER, MODEL
+    // VIEWER) show LOCKED, grey, and can't be picked; the visual lines there (HD Art, Retro) stay usable (picture
+    // options are never locked). GAME MODE plays NORMAL meanwhile (ps2x_modes_13102.c). The Accolades screen doesn't
+    // open (the name lookup, ps2xMenuOnCall). PS2X_13119_OFF=1: everything open, as before
+    extern "C" int ps2xSysBeaten13112(void); // (ps2x_extras_glue_13100.cpp)
+    bool ps2xLock13119On()
+    {
+        static const bool on = [] { const char *e = std::getenv("PS2X_13119_OFF"); return !(e && e[0] == '1'); }();
+        return on;
+    }
+    bool ps2xLocked13119(PcOption o)
+    {
+        if (!ps2xLock13119On() || (o != kOptNgp13100 && o != kOptDiff13101 && o != kOptMode13102 && o != kOptMusic13104 && o != kOptModel13116))
+            return false;
+        return ps2xSysBeaten13112() == 0;
+    }
+
+    // port 13413 (12-25: "can you make sliders for volume and clarity."): a slider line in PC SETTINGS: its value
+    // drawn as a bar (I filled, - empty: letters the game's font has) and the number, and left / right move it one step
+    // and stop at the ends (cross still steps on and wraps round). CLARITY first; any 0..N line can use it.
+    // PS2X_13413_OFF=1: the value as text, left / right wrap round as before
+    bool ps2xSlider13413On()
+    {
+        static const bool v = []
+        {
+            const char *e = std::getenv("PS2X_13413_OFF");
+            const bool o = !(e && *e == '1');
+            std::fprintf(stderr, "[pc] port 13413: CLARITY as a slider (left / right move it, a bar shows it): %s\n", o ? "on (PS2X_13413_OFF=1: as before)" : "off (PS2X_13413_OFF=1)");
+            return o;
+        }();
+        return v;
+    }
+    std::string ps2xSlider13413Bar(int at, int top, const char *shown)
+    {
+        std::string bar;
+        for (int i = 1; i <= top; ++i)
+            bar += i <= at ? 'I' : '-';
+        return bar + "  " + (shown ? shown : "");
+    }
+    // port 14300 (12-25: "can you make sliders for volume and clarity."): MUSIC / EFFECTS / CUTSCENE VOLUME use
+    // 13413's slider too (left / right already stop at 0% and 100%, 12501). PS2X_14300_OFF=1 (or 13413 off): the percent
+    bool ps2xSlider14300On()
+    {
+        static const bool v = []
+        {
+            const char *e = std::getenv("PS2X_14300_OFF");
+            const bool o = !(e && *e == '1') && ps2xSlider13413On();
+            std::fprintf(stderr, "[pc] port 14300: the volume lines as sliders: %s\n", o ? "on (PS2X_14300_OFF=1: as before)" : "off");
+            return o;
+        }();
+        return v;
+    }
+
+    // port 14400 (12-25: "can you make a draggable slider for volume and clarity as just a low/medium/high
+    // preset"): CLARITY and MUSIC / EFFECTS / CUTSCENE VOLUME are four-step sliders, OFF / LOW / MEDIUM / HIGH (their
+    // levels 0 / 3 / 6 / 10 of 0..10: 0%, 30%, 60%, 100%; sho_pc.ini keeps the number as before). PC SETTINGS draws a
+    // real slider (a track, its four marks and a knob) with the step's name, the mouse drags it, left / right step and
+    // stop at the ends, cross steps round. A level between the steps (an older ini) shows as the nearest and steps on
+    // from there. PS2X_14400_OFF=1: 13413 / 14300's ten-mark bars
+    bool ps2xPreset14400On()
+    {
+        static const bool v = []
+        {
+            const char *e = std::getenv("PS2X_14400_OFF");
+            const bool o = !(e && *e == '1');
+            std::fprintf(stderr, "[pc] port 14400: CLARITY and the volumes as OFF / LOW / MEDIUM / HIGH sliders (drag, or left / right): %s\n", o ? "on (PS2X_14400_OFF=1: the ten-mark bars)" : "off (PS2X_14400_OFF=1)");
+            return o;
+        }();
+        return v;
+    }
+    const int kPreset14400[4] = {0, 3, 6, 10};
+    int ps2xPreset14400Index(int lv)
+    {
+        int best = 0;
+        for (int i = 1; i < 4; ++i)
+            if (std::abs(kPreset14400[i] - lv) < std::abs(kPreset14400[best] - lv))
+                best = i;
+        return best;
+    }
+    // the level after a step: left / right stop at the ends, cross (wrap) goes round
+    int ps2xPreset14400Step(int lv, int step, bool wrap)
+    {
+        int i = ps2xPreset14400Index(lv);
+        if (kPreset14400[i] != lv && ((step > 0 && kPreset14400[i] > lv) || (step < 0 && kPreset14400[i] < lv)))
+            return kPreset14400[i]; // (between steps: to the next one that way)
+        i += step;
+        i = wrap ? (i % 4 + 4) % 4 : std::clamp(i, 0, 3);
+        return kPreset14400[i];
+    }
+    const char *ps2xPreset14400Name(int lv)
+    {
+        static const char *const n[4] = {"OFF", "LOW", "MEDIUM", "HIGH"};
+        return n[ps2xPreset14400Index(lv)];
+    }
+    // port 14402 (12-25: "Sliders for the volume stuff 0-100. the clarity can use a normal drop down menu" / "ie
+    // make clarity like the other settings"): MUSIC / EFFECTS / CUTSCENE VOLUME are smooth sliders, 0% .. 100% in steps
+    // of 1 (drag, or left / right: held, 14401 speeds it up); CLARITY stays OFF / LOW / MEDIUM / HIGH but as a normal
+    // line, no slider. PS2X_14402_OFF=1: 14400's four-step sliders for all four
+    bool ps2xVol14402Is(PcOption o)
+    {
+        return ps2xPreset14400On() && ps2xVol14402Fine() && (o == kOptMusicVol12501 || o == kOptFxVol12501 || o == kOptCutVol12501);
+    }
+    int ps2xVol14402Kind(PcOption o) { return o == kOptMusicVol12501 ? kVol12501Music : o == kOptFxVol12501 ? kVol12501Effects : kVol12501Cutscene; }
+    int ps2xVol14402Pct(PcOption o) { return ps2xVol12501Available() ? ps2xVol12501Pct(ps2xVol14402Kind(o)) : 100; }
+    void ps2xVol14402Set(PcOption o, int pct)
+    {
+        if (ps2xVol12501Available())
+            ps2xVol12501SetPct(ps2xVol14402Kind(o), std::clamp(pct, 0, 100));
+    }
+    bool ps2xPreset14400Is(PcOption o)
+    {
+        return ps2xPreset14400On() && (o == kOptSharpen11750 || (!ps2xVol14402Fine() && (o == kOptMusicVol12501 || o == kOptFxVol12501 || o == kOptCutVol12501))); // (port 14402: the volumes are its own)
+    }
+    // port 14402: a line drawn as a slider: the volumes (0 .. 100) with 14402, all four (four steps) with only 14400
+    bool ps2xSlider14402Is(PcOption o) { return ps2xVol14402Is(o) || (ps2xPreset14400Is(o) && (o != kOptSharpen11750 || !ps2xVol14402Fine())); }
+    int ps2xPreset14400Level(PcOption o)
+    {
+        return o == kOptSharpen11750 ? (ps2xSharpen11750Available() ? ps2xSharpen11750Level() : 0)
+             : !ps2xVol12501Available() ? 10 : ps2xVol12501Level(o == kOptMusicVol12501 ? kVol12501Music : o == kOptFxVol12501 ? kVol12501Effects : kVol12501Cutscene);
+    }
+    void ps2xPreset14400Set(PcOption o, int lv)
+    {
+        if (o == kOptSharpen11750)
+            ps2xSharpen11750SetLevel(ps2xSharpen11750Available() ? lv : 0);
+        else if (ps2xVol12501Available())
+            ps2xVol12501SetLevel(o == kOptMusicVol12501 ? kVol12501Music : o == kOptFxVol12501 ? kVol12501Effects : kVol12501Cutscene, lv);
+    }
+
     std::string ps2xPcOptValue(PcOption o)
     {
+        if (ps2xLocked13119(o)) // port 13119
+            return "LOCKED";
+        if (o == kOptRenderDist && ps2xFogEdge15001On()) // port 15001: FOG EDGE
+            return ps2xFogEdge15001MenuName(ps2xVol11790Available() ? ps2xFogEdge15001Level() : 0);
+        if (ps2xPsp14599Is(o)) // port 14599: PS2 / PSP in place of OFF / ON
+        {
+            static thread_local bool inside = false;
+            if (!inside)
+            {
+                inside = true;
+                const std::string v = ps2xPcOptValue(o);
+                inside = false;
+                return ps2xPsp14599Word(v);
+            }
+        }
+        if (ps2xPreset14400Is(o)) // port 14400: the step's name (the slider is drawn by the screen)
+            return ps2xPreset14400Name(ps2xPreset14400Level(o));
+        if (ps2xVol14402Is(o)) // port 14402: the percent (the slider is drawn by the screen)
+            return std::to_string(ps2xVol14402Pct(o)) + "%";
         switch (o)
         {
         case kOptShadowEdges: return g_pcShadowEdges.load() ? "SOFT" : "PS2"; // port 2173
         case kOptRoomLight: return g_pcRoomLighting.load() ? "PSP" : "PS2"; // port 2168
         case kOptLightSmooth: return g_pcLightSmooth.load() ? "SMOOTH" : "PS2"; // port 2158
+        case kOptPspMonAnims: // port 11607: like CHARACTER ANIMATIONS (same file, + 2048)
+        {
+            if (!ps2IsoPspGeometryAvailable())
+                return "OFF";
+            const bool want = g_pcPspMonAnims.load();
+            const bool now = (ps2IsoPspContent() & 2048u) != 0u;
+            return std::string(want ? "ON" : "OFF") + (ps2IsoSoundPak() != 3 && want != now ? " (RESTART)" : "");
+        }
         case kOptAspect: return kPcAspects[std::clamp(g_pcAspect.load(), 0, kPcNumAspects - 1)].name;
         case kOptSize:
             if (g_pcFullscreen.load() == 1 && g_pcScreenW.load() > 0 && g_pcScreenH.load() > 0) // port 6602: BORDERLESS: the screen's own
@@ -5359,9 +7104,60 @@ namespace
         case kOptRandom: return g_pcRandomFast.load() ? "FAST" : "ACCURATE"; // sho patch 0117
         case kOptPs2Soften: return g_pcPs2Soften.load() ? "ON" : "OFF"; // port 2139
         case kOptGrain8007: return g_pcGrain8007.load() ? "ON" : "OFF"; // port 8007
+        case kOptAo11700: return ps2xAo11700Available() ? ps2xAo11700MenuName(ps2xAo11700Level()) : "OFF"; // port 11700
+        case kOptSsr11720: return ps2xSsr11720Available() ? ps2xSsr11720MenuName(ps2xSsr11720Level()) : "OFF"; // port 11720
         case kOptGrade11730: return ps2xGrade11730Available() ? ps2xGrade11730MenuName(ps2xGrade11730Level()) : "OFF"; // port 11730
-        case kOptAsh11791: return ps2xWeather11791Available() && (ps2xAsh11791Level() > 0 || ps2xRain11791Level() > 0) ? "ON" : "OFF"; // port 11791 (port 12312: WEATHER ON / OFF)
+        case kOptAniso11740: return ps2xAniso11740Available() ? ps2xAniso11740MenuName(ps2xAniso11740Level()) : "OFF"; // port 11740
+        case kOptSharpen11750: // port 11750 (port 13413: drawn as a slider, a bar of 10 marks and the value)
+        {
+            const int lv = ps2xSharpen11750Available() ? ps2xSharpen11750Level() : 0;
+            if (!ps2xSlider13413On())
+                return ps2xSharpen11750Available() ? ps2xSharpen11750MenuName(lv) : "OFF";
+            return ps2xSlider13413Bar(lv, 10, ps2xSharpen11750MenuName(lv));
+        }
+        case kOptTexQ11760: return ps2xTexQ11760Available() ? ps2xTexQ11760MenuName(ps2xTexQ11760Level()) : "OFF"; // port 11760
+        case kOptDetail11770: return ps2xDetail11770Available() ? ps2xDetail11770MenuName(ps2xDetail11770Level()) : "OFF"; // port 11770
+        case kOptRound11780: return ps2xRound11780Available() ? ps2xRound11780MenuName(ps2xRound11780Level()) : "OFF"; // port 11780
+        case kOptVol11790: return ps2xVol11790Available() ? ps2xVol11790MenuName(ps2xVol11790Level()) : "OFF"; // port 11790
+        case kOptFogStyle11790: return ps2xVol11790Available() ? ps2xFogStyle11790MenuName(ps2xFogStyle11790Level()) : "OFF"; // port 11790
+        case kOptFogAmount12309: return ps2xFogAmount12309MenuName(ps2xFogAmount12309Level()); // port 12309
+        case kOptFogQ11790: return ps2xVol11790Available() ? ps2xFogQ11790MenuName(ps2xFogQ11790Level()) : "OFF"; // port 11790
+        case kOptAsh11791: return !ps2xWeather11791Available() ? "OFF" : ps2xLayout12312On() ? (ps2xAsh11791Level() > 0 || ps2xRain11791Level() > 0 ? "ON" : "OFF") : ps2xAsh11791MenuName(ps2xAsh11791Level()); // port 11791 (port 12312: WEATHER ON / OFF)
+        case kOptRain11791: return ps2xWeather11791Available() ? ps2xRain11791MenuName(ps2xRain11791Level()) : "OFF"; // port 11791
+        case kOptRainStyle13402: return ps2xRainStyle13402MenuName(ps2xRainStyle13402Level()); // port 13402
+        case kOptRainColour13409: return ps2xRainColour13409MenuName(ps2xRainColour13409Level()); // port 13409
         case kOptHdr11792: return ps2xHdr11792Available() ? ps2xHdr11792MenuName(ps2xHdr11792Level()) : "OFF"; // port 11792
+        case kOptDof11793: return ps2xDof11793Available() ? ps2xDof11793MenuName(ps2xDof11793Level()) : "OFF"; // port 11793
+        case kOptFov11794: return ps2xFov11794Available() ? ps2xFov11794MenuName(ps2xFov11794Level()) : "GAME"; // port 11794
+        case kOptGroundFog12304: return ps2xGroundFog12304Available() ? ps2xGroundFog12304MenuName(ps2xGroundFog12304Level()) : "OFF"; // port 12304
+        case kOptFogLights12305: return ps2xFogLights12305Available() ? ps2xFogLights12305MenuName(ps2xFogLights12305Level()) : "OFF"; // port 12305
+        case kOptModel13116: return ps2xModel13116On() ? ps2xModel13116Label(ps2xModel13116Pick()) : "OFF"; // port 13116
+        case kOptMusic13104: { static char s_music13104[48]; return ps2xMusic13104MenuText(s_music13104, static_cast<int>(sizeof s_music13104)); } // port 13104
+        case kOptMode13102: return ps2xMode13102MenuName(ps2xMode13102()); // port 13102
+        case kOptDiff13101: return ps2xDiff13101MenuName(ps2xDiff13101Level()); // port 13101
+        case kOptNgp13100: return ps2xNgp13100Enabled() ? "ON" : "OFF"; // port 13100
+        case kOptPerf12503: return ps2xPerf12503MenuName(ps2xPerf12503Level()); // port 12503
+        case kOptPreset12503: return ps2xPreset12503MenuName(ps2xPreset12503NowMatch()); // port 12503
+        case kOptSubSize12502: return ps2xText12502MenuName(kText12502Size, ps2xText12502Level(kText12502Size)); // port 12502
+        case kOptSubBack12502: return ps2xText12502MenuName(kText12502Back, ps2xText12502Level(kText12502Back)); // port 12502
+        case kOptColHelp12502: return ps2xText12502MenuName(kText12502Colour, ps2xText12502Level(kText12502Colour)); // port 12502
+        case kOptMuteBg12501: return ps2xVol12501Available() && ps2xVol12501MuteBg() ? "ON" : "OFF"; // port 12501
+        case kOptCutVol12501: // port 12501 (port 14300: drawn as a slider, 13413's bar of 10 marks and the percent)
+        {
+            const int lv = ps2xVol12501Available() ? ps2xVol12501Level(kVol12501Cutscene) : 10;
+            return ps2xSlider14300On() ? ps2xSlider13413Bar(lv, 10, ps2xVol12501MenuName(lv)) : ps2xVol12501MenuName(lv);
+        }
+        case kOptFxVol12501: // port 12501 (port 14300: drawn as a slider, 13413's bar of 10 marks and the percent)
+        {
+            const int lv = ps2xVol12501Available() ? ps2xVol12501Level(kVol12501Effects) : 10;
+            return ps2xSlider14300On() ? ps2xSlider13413Bar(lv, 10, ps2xVol12501MenuName(lv)) : ps2xVol12501MenuName(lv);
+        }
+        case kOptMusicVol12501: // port 12501 (port 14300: drawn as a slider, 13413's bar of 10 marks and the percent)
+        {
+            const int lv = ps2xVol12501Available() ? ps2xVol12501Level(kVol12501Music) : 10;
+            return ps2xSlider14300On() ? ps2xSlider13413Bar(lv, 10, ps2xVol12501MenuName(lv)) : ps2xVol12501MenuName(lv);
+        }
+        case kOptSaveBak12500: return ps2xSaveBak12500Available() ? ps2xSaveBak12500MenuName(ps2xSaveBak12500Level()) : "OFF"; // port 12500
         case kOptSubtitles14503: return ps2xGameOpt14501(0) ? "ON" : "OFF"; // port 14503 (the game's word, 14501)
         case kOptMapZoom14503: return ps2xGameOpt14501(2) ? "IN" : "OUT"; // port 14503 (the game's word, 14501)
         case kOptFsrSharp8002: // port 8002
@@ -5434,14 +7230,14 @@ namespace
                 return "IN ROOMS";
             const bool want = g_pcPspGeometry.load();
             const bool now = (ps2IsoPspContent() & 1u) != 0u; // sho patch 0161: the pak in use holds the props
-            return std::string(want ? "ON" : "OFF") + (ps2IsoSoundPak() != 3 && want != now ? " (RESTART)" : "");
+            return std::string(want ? "ON" : "OFF") + (ps2IsoSoundPak() != 3 && want != now ? " (RESTART)" : ps2xPcNextRoom12700(o));
         }
         case kOptPspRooms: // sho patch 0158: like PSP GEOMETRY (same file; port 3304: no rebuild, a restart)
         {
             if (!ps2IsoPspGeometryAvailable())
                 return "OFF";
             const bool want = g_pcPspRooms.load();
-            return std::string(want ? "ON" : "OFF") + (ps2IsoSoundPak() != 3 && want != ps2IsoPspRooms() ? " (RESTART)" : "");
+            return std::string(want ? "ON" : "OFF") + (ps2IsoSoundPak() != 3 && want != ps2IsoPspRooms() ? " (RESTART)" : ps2xPcNextRoom12700(o));
         }
         case kOptPspModels: // sho patch 0161: like PSP ROOMS
         {
@@ -5449,7 +7245,7 @@ namespace
                 return "OFF";
             const bool want = g_pcPspModels.load();
             const bool now = (ps2IsoPspContent() & 128u) != 0u; // port 3030: ITEM MODELS, the pak's + 128
-            return std::string(want ? "ON" : "OFF") + (ps2IsoSoundPak() != 3 && want != now ? " (RESTART)" : "");
+            return std::string(want ? "ON" : "OFF") + (ps2IsoSoundPak() != 3 && want != now ? " (RESTART)" : ps2xPcNextRoom12700(o));
         }
         case kOptPspAnims: // sho patch 0167: like PSP MODELS (same pak, + 8)
         {
@@ -5457,7 +7253,7 @@ namespace
                 return "OFF";
             const bool want = g_pcPspAnims.load();
             const bool now = (ps2IsoPspContent() & 64u) != 0u; // port 3030: CHARACTER MODELS, the pak's + 64
-            return std::string(want ? "ON" : "OFF") + (ps2IsoSoundPak() != 3 && want != now ? " (RESTART)" : "");
+            return std::string(want ? "ON" : "OFF") + (ps2IsoSoundPak() != 3 && want != now ? " (RESTART)" : ps2xPcNextRoom12700(o));
         }
         case kOptPspTravis: // port 3307: like CHARACTER MODELS (same file, + 256 / + 512 / + 1024)
         case kOptPspMonsters:
@@ -5468,7 +7264,7 @@ namespace
             const bool want = (o == kOptPspTravis ? g_pcPspTravis : o == kOptPspMonsters ? g_pcPspMonsters : g_pcPspCharAnims).load();
             const uint32_t bit = o == kOptPspTravis ? 256u : o == kOptPspMonsters ? 512u : 1024u;
             const bool now = (ps2IsoPspContent() & bit) != 0u;
-            return std::string(want ? "ON" : "OFF") + (ps2IsoSoundPak() != 3 && want != now ? " (RESTART)" : "");
+            return std::string(want ? "ON" : "OFF") + (ps2IsoSoundPak() != 3 && want != now ? " (RESTART)" : ps2xPcNextRoom12700(o));
         }
         case kOptPspSky: // sho patch 0169: like PSP ANIMATIONS (same pak, + 16)
         {
@@ -5476,7 +7272,7 @@ namespace
                 return "OFF";
             const bool want = g_pcPspSky.load();
             const bool now = (ps2IsoPspContent() & 16u) != 0u;
-            return std::string(want ? "ON" : "OFF") + (ps2IsoSoundPak() != 3 && want != now ? " (RESTART)" : "");
+            return std::string(want ? "ON" : "OFF") + (ps2IsoSoundPak() != 3 && want != now ? " (RESTART)" : ps2xPcNextRoom12700(o));
         }
         case kOptPspTex: // sho patch 0183: like PSP SKY DOMES (same pak, + 32), PS2 / PSP like LIGHTING
         {
@@ -5484,7 +7280,7 @@ namespace
                 return "OFF";
             const bool want = g_pcPspTextures.load();
             const bool now = (ps2IsoPspContent() & 32u) != 0u;
-            return std::string(want ? "ON" : "OFF") + (ps2IsoSoundPak() != 3 && want != now ? " (RESTART)" : "");
+            return std::string(want ? "ON" : "OFF") + (ps2IsoSoundPak() != 3 && want != now ? " (RESTART)" : ps2xPcNextRoom12700(o));
         }
         case kOptButtons: // sho patch 0165
         {
@@ -5505,7 +7301,7 @@ namespace
             const int want = g_pcLanguage.load(), now = g_ps2xLangNow.load();
             if (want < 0 || want >= kPcNumLanguages)
                 return "ASK AT START";
-            return std::string(kPcLanguages[want].name) + (now >= 0 && now != want ? " (RESTART)" : "");
+            return std::string(kPcLanguages[want].name) + (now >= 0 && now != want ? " (RESTART)" : ps2xPcNextRoom12700(o));
         }
         case kOptPspMovies: // sho patch 0163: greyed out and OFF without the made movies
             return ps2IsoPspMoviesAvailable() && g_pcPspMovies.load() ? "ON" : "OFF";
@@ -5515,16 +7311,16 @@ namespace
                 return "OFF";
             const bool want = g_pcPspSounds.load();
             const int now = ps2IsoSoundPak();
-            return std::string(want ? "ON" : "OFF") + (now != 3 && want != (now == 2) ? " (RESTART)" : "");
+            return std::string(want ? "ON" : "OFF") + (now != 3 && want != (now == 2) ? " (RESTART)" : ps2xPcNextRoom12700(o));
         }
         case kOptGfxMode: // sho patch 0157: PS2 / PSP / RECOMMENDED (3071) / CUSTOM, from the switches; (RESTART) while one of them waits for it
         {
             const int m = ps2xGfxModeNow();
-            bool restart = false;
+            bool restart = ps2xPcOptValue(kOptPspMonAnims).find("(RESTART)") != std::string::npos; // port 11607: MONSTER ANIMATIONS too
             for (PcOption s : {kOptPspSound, kOptPs2Fixes, kOptPspGeo, kOptPspRooms, kOptPspModels, kOptPspAnims, kOptPspSky, kOptPspTex,
                                kOptPspTravis, kOptPspMonsters, kOptPspCharAnims}) // (port 3307: + 3)
                 restart = restart || ps2xPcOptValue(s).find("(RESTART)") != std::string::npos;
-            return std::string(m < 0 ? "CUSTOM" : kGfxPresets[m].name) + (restart ? " (RESTART)" : "");
+            return std::string(ps2xMerge14403On() ? ps2xMerge14403Name(ps2xMerged14403Now()) : m < 0 ? "CUSTOM" : kGfxPresets[m].name) + (restart ? " (RESTART)" : ps2xPcNextRoom12700(o)); // (port 14403: the merged PRESET)
         }
         case kOptPs2Fixes: // sho patch 0156: greyed out with PSP SOUNDS on (they have the fixes) or without the fixes in SH_psp_v2.pak
         {
@@ -5534,7 +7330,7 @@ namespace
             const bool want = g_pcPs2Fixes.load();
             const int now = ps2IsoSoundPak();
             const bool pakFollows = ps2IsoFixesAvailable() && !(ps2IsoPspSoundsAvailable() && g_pcPspSounds.load()) && now != 2;
-            return std::string(want ? "ON" : "OFF") + (pakFollows && now != 3 && want != (now == 1) ? " (RESTART)" : "");
+            return std::string(want ? "ON" : "OFF") + (pakFollows && now != 3 && want != (now == 1) ? " (RESTART)" : ps2xPcNextRoom12700(o));
         }
         case kOptRender:
         {
@@ -5572,6 +7368,7 @@ namespace
         case kOptPspTravis: // port 3307
         case kOptPspMonsters:
         case kOptPspCharAnims:
+        case kOptPspMonAnims: // port 11607
         case kOptPspSky: // sho patch 0169
         case kOptPspTex: return ps2IsoPspGeometryAvailable(); // sho patch 0183
         case kOptPspMovies: return ps2IsoPspMoviesAvailable();
@@ -5590,6 +7387,8 @@ namespace
     // does nothing. PSP SOUNDS needs the PSP's sound in sound/SH_psp_v2.pak for this disc.
     bool ps2xPcOptEnabled(PcOption o)
     {
+        if (ps2xLocked13119(o)) // port 13119: until the game is finished once
+            return false;
         if (!ps2xPcOptFilesThere(o)) // sho patch 0168: shown, but grey and locked, until Import PSP Files made them
             return false;
         switch (o)
@@ -5599,6 +7398,14 @@ namespace
             return true;
         case kOptGfxMode: // sho patch 0157: grey when the only mode it could go to is the one shown
         {
+            if (ps2xMerge14403On()) // port 14403: the merged PRESET's choices
+            {
+                const int nowM = ps2xMerged14403Now();
+                for (int c = 0; c < kMerge14403Count; ++c)
+                    if (c != nowM && ps2xMerged14403Available(c))
+                        return true;
+                return false;
+            }
             const int now = ps2xGfxModeNow();
             for (int m = 0; m < kGfxNumPresets; ++m)
                 if (m != now && ps2xGfxModeAvailable(m))
@@ -5615,7 +7422,8 @@ namespace
         case kOptPspAnims: return ps2IsoPspGeometryAvailable(); // sho patch 0167
         case kOptPspTravis: // port 3307
         case kOptPspMonsters:
-        case kOptPspCharAnims: return ps2IsoPspGeometryAvailable();
+        case kOptPspCharAnims:
+        case kOptPspMonAnims: return ps2IsoPspGeometryAvailable(); // (port 11607)
         case kOptPspSky: return ps2IsoPspGeometryAvailable(); // sho patch 0169
         case kOptPspTex: return ps2IsoPspGeometryAvailable(); // sho patch 0183
         case kOptPspMovies: return ps2IsoPspMoviesAvailable(); // sho patch 0163
@@ -5633,8 +7441,60 @@ namespace
         return row >= 0 && row < page.count ? static_cast<int>(page.opts[row]) : -1;
     }
 
+    // port 13113 (12-25: "New Game -> Difficulty Selection(Normal and Hard aka nightmare)"; "Nightmare can be
+    // removed from difficulty selection and just be hard there"; "instead extreme appears and you can select which
+    // extreme per extreme you beat up until 10"; "for auto testing purposes, make only new game work"). The new game
+    // screen's start (its handler Resume1AFB78AndSend6B43B8 0x1D0F78, the one that runs Startup4_1D1018) first opens a
+    // DIFFICULTY step on PC SETTINGS' own game screen (its backdrop, title and focus button; the PC port's overlay isn't
+    // drawn then, the words are the game's): < NORMAL / HARD / EXTREME 1 .. EXTREME N >, N = the EXTREMEs the system
+    // save has unlocked (finishing on HARD unlocks EXTREME 1, on EXTREME k unlocks k + 1, up to 10; each plays as HARD
+    // for now: 13101's NIGHTMARE). Left / right pick, cross starts the game (the event's call becomes the handler's),
+    // circle goes back. Automatic test runs (PS2X_PAD_SCRIPT / PS2X_RUN_SECONDS / PS2X_LEVEL_SELECT) and LEVEL SELECT
+    // skip it: a plain start at 13101's level, as before
+    std::atomic<int> g_ngStep13113{0}; // 0 = not shown, 1 = DIFFICULTY showing
+    int g_ngDiff13113 = 0;             // the level showing: 0 NORMAL, 1 HARD, 1 + k EXTREME k
+    int g_ngTries13113 = 0;            // starts held while the step should be showing (2 = it never opened: plain start)
+    constexpr int kNgHelpSlot13113 = kPcNumTexts + 2; // the help line's word (text slot after 0186's two)
+    constexpr uint32_t kNgNames13113 = 0x000FF200u;   // the new game screen's id (+0) and "pc_settings_screen" (+0x40)
+    std::string g_ngBack13113;         // the start button's own onaccept, if it had one
+    bool g_ngXml13113 = false;         // newgame.xml was changed (its start goes to "ps2x_ng_choice")
+    // port 13116: MODEL VIEWER (ps2xModel13116Go): its scratch names, the screen it opened, the link it changed
+    constexpr uint32_t kModelNames13116 = 0x000FF300u; // +0 the item's file name, +0x40 "examine_item", +0x80 "pc_settings_screen"
+    std::string g_modelScreen13116;   // the examine screen's name while the viewer is up (empty: not up)
+    uint32_t g_modelLinkAt13116 = 0;  // PC SETTINGS' button link word changed (0 = none)
+    uint32_t g_modelLinkWas13116 = 0;
+    std::string ps2xNgName13113(int level)
+    {
+        return level <= 0 ? "NORMAL" : level == 1 ? "HARD" : "EXTREME " + std::to_string(level - 1);
+    }
+    std::string ps2xNgText13113(int slot)
+    {
+        if (slot == 3)
+            return "DIFFICULTY";
+        const int at = g_ngDiff13113, top = 1 + std::clamp(ps2xSysExtreme13113(), 0, 10);
+        if (slot == kPcSlotRow0)
+            return std::string(at > 0 ? "<  " : "   ") + ps2xNgName13113(at) + (at < top ? "  >" : "   ");
+        if (slot == kNgHelpSlot13113)
+        {
+            if (at <= 0)
+                return "NORMAL: the game as it was made.";
+            if (at == 1)
+                return top > 1 ? "HARD: tougher monsters and bosses, more of them, fewer healing items." : "HARD: tougher and more monsters, fewer heals. Finish it for EXTREME 1."; // ports 13114, 13115
+            static const bool on13118 = [] { const char *e = std::getenv("PS2X_13118_OFF"); return !(e && *e == '1'); }();
+            if (on13118 && at - 1 >= 2) // port 13118: each EXTREME above 1 is 10% tougher
+                return "EXTREME " + std::to_string(at - 1) + ": twice HARD's monsters, " + std::to_string((at - 2) * 10) + "% tougher, fewer heals." +
+                       (at - 1 >= 10 ? std::string() : std::string(" Finish it for the next."));
+            return at - 1 >= 10 ? "EXTREME 10: twice HARD's monsters, tougher bosses, fewer heals." : "EXTREME " + std::to_string(at - 1) + ": twice HARD's monsters, fewer heals. Finish it for the next one."; // port 13115
+        }
+        return std::string();
+    }
+
     std::string ps2xPcText(int slot)
     {
+        if (g_ngStep13113.load() != 0 && (slot == 3 || slot == kPcSlotRow0 || slot == kNgHelpSlot13113)) // port 13113
+            return ps2xNgText13113(slot);
+        if (slot == kNgHelpSlot13113) // port 13113: the help line is empty on PC SETTINGS itself
+            return " ";
         switch (slot)
         {
         case 0: return "PC SETTINGS";
@@ -5642,7 +7502,7 @@ namespace
         case 2: return "PAGE";
         case 3: // port 2700: the page of the new screen (shown only if its overlay can't be drawn)
         {
-            std::string name = ps2xPcBookPage().name;
+            std::string name = ps2xTabName12312(ps2xPcBookPage().name); // (port 12312: VIDEO shown as DISPLAY)
             for (char &ch : name)
                 ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
             return name + " (" + std::to_string(std::clamp(g_pcPage.load(), 0, kPcBookPages - 1) + 1) + " OF " +
@@ -5714,6 +7574,80 @@ namespace
             ps2xPcWriteText(rdram, slot);
     }
 
+    // port 13113: the DIFFICULTY step (see ps2xNgText13113)
+    bool ps2xNgWanted13113()
+    {
+        static const bool test = []
+        {
+            const char *a = ps2xDebugEnv("PS2X_PAD_SCRIPT"), *b = ps2xDebugEnv("PS2X_RUN_SECONDS");
+            return (a && *a) || (b && *b) || ps2xLevelEnv11000() != nullptr;
+        }();
+        return ps2xDiff13113On() && !test && lsChosen11000() <= 0;
+    }
+    void ps2xNgWrite13113(uint8_t *rdram)
+    {
+        ps2xPcWriteText(rdram, 3);
+        ps2xPcWriteText(rdram, kPcSlotRow0);
+        ps2xPcWriteText(rdram, kNgHelpSlot13113);
+    }
+    void ps2xNgOpen13113(uint8_t *rdram)
+    {
+        if (g_ngStep13113.load() != 0)
+            return;
+        g_ngDiff13113 = ps2xDiff13101Level() != kDiff13101Normal ? 1 : 0; // starts on the saved one (an old NIGHTMARE: HARD)
+        g_ngStep13113 = 1;
+        ps2xNgWrite13113(rdram);
+        std::fprintf(stderr, "[extras] port 13113: NEW GAME: DIFFICULTY step (EXTREME 1 .. %d unlocked)\n", ps2xSysExtreme13113());
+    }
+    // port 13117 (12-25, laptop 714: "It didn't show the difficulty screen"): 13113 sent the New Game screen's
+    // start on to the steps' screen through an onaccept it wrote into newgame.xml, which only works if that element is
+    // a one-tag element (<X .../>) laid out as expected; nothing checked it in a run. Now the held start writes the
+    // link itself, on the element the game is using (CallHook_1AF4F0 hands the hook a0 = the event, a1 = the element;
+    // UseSlot_1AE9B0 then reads the event's link at element + 0x54 + event * 12 and opens that screen), and
+    // newgame.xml is left as the disc has it. The link is put back when the step closes. PS2X_13117_OFF=1: as 13113
+    bool ps2xNg13117On()
+    {
+        static const bool on = [] { const char *e = std::getenv("PS2X_13117_OFF"); return !(e && e[0] == '1'); }();
+        return on;
+    }
+    uint32_t g_ngLinkAt13117 = 0; // the element's link word changed (0 = none)
+    uint32_t g_ngLinkWas13117 = 0; // and what it held
+    // port 14505 (12-25: "Put difficulty on the rustic background we made", "Put Normal and Hard in a list, put
+    // the description as a visible spot at the bottom of the screen", "extreme should be underneath hard with a left to
+    // right scroll list for all of the extremes, when it is unlocked", "make the text use a visible font color like
+    // white"): the DIFFICULTY step is drawn by PC SETTINGS' own overlay (its backdrop and paper, title DIFFICULTY)
+    // instead of the game's words: NORMAL, HARD and (once EXTREME 1 is unlocked) EXTREME k one under the other in
+    // white, the chosen one on a dark band; up / down choose the line, left / right on the EXTREME line go through
+    // EXTREME 1 .. N; the chosen level's description sits in a dark box at the bottom. Cross starts and circle goes
+    // back as before (13113). PS2X_14505_OFF=1: the game's own words, left / right through every level (13113)
+    bool ps2xNgPage14505On()
+    {
+        static const bool on = []
+        {
+            const char *e = std::getenv("PS2X_14505_OFF");
+            const bool o = !(e && e[0] == '1');
+            std::fprintf(stderr, "[extras] port 14505: NEW GAME's DIFFICULTY on PC SETTINGS' page: NORMAL / HARD / EXTREME list in white, description at the bottom: %s\n",
+                         o ? "on (PS2X_14505_OFF=1: the game's own words)" : "off (PS2X_14505_OFF=1)");
+            return o;
+        }();
+        return on;
+    }
+    int g_ngExt14505 = 1;          // the EXTREME the EXTREME line shows while another line is chosen (1 .. N)
+    int64_t g_ngEvAt14505 = 0;     // the last up / down / left / right taken (steady ns) and which (the same one
+    uint32_t g_ngEvLast14505 = 0;  // again within 50 ms is the same press seen twice: not taken again)
+    void ps2xNgClose13113(uint8_t *rdram)
+    {
+        g_ngStep13113 = 0;
+        g_ngTries13113 = 0;
+        ps2xPcWriteAllTexts(rdram);
+        if (g_ngLinkAt13117 != 0u) // port 13117
+        {
+            wr32(rdram, g_ngLinkAt13117, g_ngLinkWas13117);
+            g_ngLinkAt13117 = 0;
+        }
+        ps2xPcWriteText(rdram, kNgHelpSlot13113);
+    }
+    // the element of `text` whose id is `id`: [start, end) from '<' to past "/>"
     // the element of `text` whose id is `id`: [start, end) from '<' to past "/>"
     bool ps2xXmlElement(const std::string &text, const char *id, size_t &start, size_t &end)
     {
@@ -5749,6 +7683,45 @@ namespace
         return end + add.size();
     }
 
+    // port 13113: newgame.xml: its start button (newgame_options_vibration, whose cross runs the new game) also goes to
+    // "ps2x_ng_choice", which the name lookup turns into PC SETTINGS' screen (the steps) or back to where it went
+    bool ps2xNgEditXml13113(std::string &xml, uint8_t *rdram)
+    {
+        size_t s, e;
+        if (!ps2xDiff13113On() || !ps2xXmlElement(xml, "newgame_options_vibration", s, e))
+            return false;
+        const size_t sc = xml.find("<SCREEN id=\"");
+        if (sc == std::string::npos)
+            return false;
+        const size_t ids = sc + 12, ide = xml.find('"', ids);
+        if (ide == std::string::npos || ide - ids >= 0x3Fu)
+            return false;
+        const std::string id = xml.substr(ids, ide - ids);
+        std::memcpy(rdram + kNgNames13113, id.c_str(), id.size() + 1u);
+        static const char kPc[] = "pc_settings_screen";
+        std::memcpy(rdram + kNgNames13113 + 0x40u, kPc, sizeof kPc);
+        g_ngBack13113.clear();
+        const size_t oa = xml.find("onaccept=\"", s);
+        if (oa != std::string::npos && oa < e)
+        {
+            const size_t q = xml.find('"', oa + 10);
+            g_ngBack13113 = xml.substr(oa + 10, q - (oa + 10));
+            if (g_ngBack13113.size() >= 0x3Fu)
+                g_ngBack13113.clear();
+        }
+        if (ps2xNg13117On()) // port 13117: the file is left as it is (the held start sets the link itself)
+        {
+            g_ngXml13113 = true;
+            std::fprintf(stderr, "[extras] port 13117: the new game screen is %s; newgame.xml left unchanged\n", id.c_str());
+            return false;
+        }
+        ps2xXmlSetAttr(xml, s, e, "onaccept", "ps2x_ng_choice");
+        g_ngXml13113 = true;
+        std::fprintf(stderr, "[extras] port 13113: the new game screen (%s): its start opens the DIFFICULTY step%s%s\n", id.c_str(),
+                     g_ngBack13113.empty() ? "" : "; its own onaccept was ", g_ngBack13113.c_str());
+        return true;
+    }
+
 #define PS2X_OPT_BUTTON(ID, Y, UP, DOWN, TEXT, EXTRA)                                                                   \
     "\n<BUTTON id=\"" ID "\" xpos=\"220\" ypos=\"" Y "\" width=\"270\" height=\"30\" colour=\"0x7f00007f\" " UP DOWN      \
     " string=\"" TEXT "\" textsize=\"12.0\" textoffx=\"0\" textoffy=\"20\" renderbuttonbox=\"false\""                   \
@@ -5776,6 +7749,8 @@ namespace
         " onup=\"pc_settings_focus\" ondown=\"pc_settings_focus\" string=\"ps2x_txt_row0\" textsize=\"12.0\" textoffx=\"0\" textoffy=\"20\" renderbuttonbox=\"false\""
         " renderhighlight=\"true\" highlightheight=\"5\" hightlighttexture=\"sho_options_sel.png\" fadefocus=\"true\""
         " default_active=\"true\"/>"
+        "\n<TEXTBOX id=\"pc_settings_nghelp\" xpos=\"170.00\" ypos=\"290.00\" width=\"570.00\" height=\"12.00\" colour=\"0x2020207f\""
+        " string=\"ps2x_txt_nghelp\" textsize=\"10.00\" textoffx=\"0\" textoffy=\"0\" justification=\"centre\"/>" // port 13113: the DIFFICULTY step's help (empty on PC SETTINGS)
         "\n</SCREEN>\n";
 
     // port 7942 (12-10: "Make it use the regular menu background of controls"): the CONTROLS page is a game screen
@@ -5794,11 +7769,11 @@ namespace
     // port 14511 (12-26: "There is old menu work code still I can see it when I leave the pc settings back to
     // options. It says graphics page 2 of 4 remove that so it doesn't happen again keep only the code necessary for other
     // menus"): PC SETTINGS' game screen kept 2700's words for when the overlay couldn't be drawn: a title TEXTBOX with
-    // the page's name ("GRAPHICS (2 OF 4)"), the chosen line as its focus button's word. The
+    // the page's name ("GRAPHICS (2 OF 4)"), the chosen line as its focus button's word and 13113's help TEXTBOX. The
     // overlay goes the moment another screen opens (14500) while the game fades its screen out, so those words showed
-    // on the way back to Options. Every page is the overlay's now: the screen is only
+    // on the way back to Options. Every page (the DIFFICULTY step too, 14505) is the overlay's now: the screen is only
     // the backdrop and an unseen focus button that takes the pad's events, as the CONTROLS page's (7942).
-    // PS2X_14511_OFF=1: the screen as before
+    // PS2X_14511_OFF=1 (or PS2X_14505_OFF=1, whose DIFFICULTY step uses the game's words): the screen as before
     const char kPcSettingsScreen14511[] =
         "\n<SCREEN id=\"pc_settings_screen\" oncancel=\"game_options_screen\">"
         "\n<IMAGE id=\"pc_settings_backdrop\" noscale=\"true\" xpos=\"0.00\" ypos=\"0.00\" width=\"512.00\" height=\"512.00\""
@@ -5811,109 +7786,146 @@ namespace
     {
         static const bool on = []
         {
-            const char *e = std::getenv("PS2X_14511_OFF");
-            const bool o = !(e && e[0] == '1');
+            const char *e = std::getenv("PS2X_14511_OFF"), *d = std::getenv("PS2X_14505_OFF");
+            const bool o = !(e && e[0] == '1') && !(d && d[0] == '1');
             std::fprintf(stderr, "[pc] port 14511: PC SETTINGS' game screen without 2700's fallback words (no \"GRAPHICS (2 OF 4)\" while it fades out): %s\n",
-                         o ? "on (PS2X_14511_OFF=1: as before)" : "off (PS2X_14511_OFF=1)");
+                         o ? "on (PS2X_14511_OFF=1: as before)" : "off (PS2X_14511_OFF=1 or PS2X_14505_OFF=1)");
             return o;
         }();
         return on;
     }
 
     // port 14502 (12-25: "move subtitles to PC settings from options", "move vibration into controls from options",
-    // "Move map zoom to PC settings as well"), GitHub copy version 14502g: gameoptions.xml's SUBTITLES / VIBRATION /
-    // MAP ZOOM toggles are taken out (VIBRATION is on the CONTROLS page, 14501; SUBTITLES and MAP ZOOM on PC SETTINGS >
-    // Game, 14503). The game's own MUSIC VOLUME and EFFECTS VOLUME sliders (track and knob) move to the top, then
-    // CONTROLS, ACCOLADES and EXTRA OPTIONS one line apart (PC SETTINGS and CONFIRM follow, below).
-    // PS2X_14502_OFF=1: the screen as before
-    bool ps2xOpt14502On()
+    // "add another slider for cutscene volume in options, make all three sliders better and work like the ones in pc
+    // settings", "Move map zoom to PC settings as well and move the play sound in background from PC settings to options
+    // menu"): gameoptions.xml's SUBTITLES / VIBRATION / MAP ZOOM toggles and the game's two volume sliders are taken
+    // out; in their place four plain buttons, the old spacing from the top: MUSIC VOLUME, EFFECTS VOLUME (the game's
+    // own words), CUTSCENE VOLUME and PLAY SOUND IN BACKGROUND (ON / OFF). The three volumes are 12501's levels: the
+    // game's slider track pictures stay under them and the PC port draws the filled part, the knob and the percent
+    // (ps2xOptOverlay14502); left / right change them by 1% (held: 14401's repeat), the mouse drags them. CONTROLS,
+    // ACCOLADES, EXTRA OPTIONS, PC SETTINGS and CONFIRM follow one line apart.
+    std::string ps2xPcTr(const std::string &en); // (below)
+    const char *const kOptIds14502[kOpt14502Rows] = {"game_options_music_vol", "game_options_sfx_vol", "game_options_cut_vol", "game_options_bgsound"};
+    constexpr uint32_t kOptText14502 = 0x000FEC00u; // 3 x 128 bytes of UTF-16 (after the text slots: free in every capture)
+    std::atomic<int64_t> g_optSeenNs14502{0};      // when the game last drew one of the four buttons (steady ns)
+    std::atomic<int> g_optFocus14502{-1};          // the row whose button has the focus (-1: another button)
+    std::atomic<bool> g_optGone14502{false};       // another screen was opened (14500's lookup): drawn no more until Options opens again
+    std::atomic<bool> g_optXml14502{false};        // gameoptions.xml was changed
+    std::atomic<int64_t> g_optSaveAt14502{0};      // a volume changed: sho_pc.ini written at this time (steady ns; 0 none)
+    bool ps2xOpt14502Live() { return ps2xOpt14502On() && g_optXml14502.load(); }
+    bool ps2xOpt14506Live() { return ps2xOpt14502Live() && ps2xOpt14506On(); } // port 14506: the game's own sliders
+    // port 14508 (12-26: "rename sound in background to mute in background so it functions the same way as the
+    // one in the launcher and looks the same"): the Options line is 12501's MUTE IN BACKGROUND itself: ON = the sound
+    // stops while the window isn't in use, as the launcher and sho_pc.ini have it (14502 / 14506 showed it the other
+    // way round). PS2X_14508_OFF=1: SOUND IN BACKGROUND (14506)
+    bool ps2xOptMute14508()
     {
         static const bool on = []
         {
-            const char *e = std::getenv("PS2X_14502_OFF");
+            const char *e = std::getenv("PS2X_14508_OFF");
             const bool o = !(e && e[0] == '1');
-            if (!o)
-                std::fprintf(stderr, "[pc] port 14502: off (PS2X_14502_OFF=1): the Options screen as before\n");
+            std::fprintf(stderr, "[pc] port 14508: OPTIONS: MUTE IN BACKGROUND (ON / OFF as the launcher's): %s\n", o ? "on (PS2X_14508_OFF=1: SOUND IN BACKGROUND)" : "off (PS2X_14508_OFF=1)");
             return o;
         }();
         return on;
     }
-    // the attribute `name` taken off the element [start, end) (if there); returns the new end
-    size_t ps2xXmlDropAttr14502(std::string &text, size_t start, size_t end, const char *name)
+    std::string ps2xOptText14502(int k)
     {
-        const std::string key = std::string(name) + "=\"";
-        size_t k = start;
-        while ((k = text.find(key, k)) != std::string::npos && k < end)
-        {
-            if (k > 0 && std::isspace(static_cast<unsigned char>(text[k - 1])))
-            {
-                const size_t q = text.find('"', k + key.size());
-                if (q == std::string::npos || q >= end)
-                    return end;
-                const size_t from = k - 1, to = q + 1;
-                text.erase(from, to - from);
-                return end - (to - from);
-            }
-            ++k;
-        }
-        return end;
+        if (k == 0)
+            return ps2xPcTr("CUTSCENE VOLUME");
+        if (k == 1 && ps2xOptMute14508())
+            return ps2xPcTr("MUTE IN BACKGROUND"); // port 14508: the launcher's name
+        if (k == 1)
+            return ps2xPcTr(ps2xOpt14506On() ? "SOUND IN BACKGROUND" : "PLAY SOUND IN BACKGROUND"); // (port 14506: the shorter name)
+        if (ps2xOptMute14508())
+            return ps2xPcTr(ps2xVol12501MuteBg() ? "ON" : "OFF"); // port 14508: ON = muted, as the launcher
+        return ps2xPcTr(ps2xVol12501MuteBg() ? "OFF" : "ON");
     }
-    std::atomic<bool> g_optXml14502{false}; // gameoptions.xml was changed
+    uint32_t ps2xOptWriteText14502(uint8_t *rdram, int k)
+    {
+        const uint32_t addr = kOptText14502 + static_cast<uint32_t>(std::clamp(k, 0, 2)) * 0x80u;
+        const std::string t = std::string("\x01\x01") + ps2xOptText14502(k); // the game's strings all start so
+        uint8_t *w = rdram + addr;
+        size_t i = 0;
+        for (size_t at = 0; at < t.size() && i + 1 < 0x40u; ++i) // UTF-8 to the game's UTF-16 (ASCII stays as it is)
+        {
+            const uint8_t c = static_cast<uint8_t>(t[at++]);
+            uint32_t cp = c;
+            int extra = c >= 0xF0u ? 3 : c >= 0xE0u ? 2 : c >= 0xC0u ? 1 : 0;
+            if (extra)
+                cp = c & (0x3Fu >> extra);
+            for (; extra > 0 && at < t.size(); --extra)
+                cp = (cp << 6) | (static_cast<uint8_t>(t[at++]) & 0x3Fu);
+            if (cp > 0xFFFFu)
+                cp = '?';
+            w[i * 2] = static_cast<uint8_t>(cp & 0xFFu);
+            w[i * 2 + 1] = static_cast<uint8_t>(cp >> 8);
+        }
+        w[i * 2] = w[i * 2 + 1] = 0;
+        return addr;
+    }
     bool ps2xOptEditXml14502(std::string &xml)
     {
         if (!ps2xOpt14502On())
             return false;
         size_t s, e;
-        static const char *const kGone[] = {"subtitles_toggle_text", "vibration_toggle_text", "map_zoom_toggle_text",
-                                            "game_options_subtitles", "game_options_vibration", "game_options_map_zoom"};
-        static const char *const kKeep[] = {"game_options_music_vol", "game_options_music_vol_sldr", "music_vol_image",
-                                            "game_options_sfx_vol", "game_options_sfx_vol_sldr", "sfx_vol_image",
-                                            "game_options_controls", "game_options_accolades", "game_options_extra_options"};
+        static const char *const kGone[] = {"subtitles_toggle_text", "vibration_toggle_text", "map_zoom_toggle_text", "music_vol_image",
+                                            "sfx_vol_image", "game_options_subtitles", "game_options_vibration", "game_options_map_zoom",
+                                            "game_options_music_vol_sldr", "game_options_sfx_vol_sldr", "game_options_music_vol", "game_options_sfx_vol"};
         for (const char *id : kGone)
-            if (!ps2xXmlElement(xml, id, s, e))
-            {
-                std::fprintf(stderr, "[pc] port 14502: gameoptions.xml has no %s: the Options screen left as it is\n", id);
-                return false;
-            }
-        for (const char *id : kKeep)
-            if (!ps2xXmlElement(xml, id, s, e))
-            {
-                std::fprintf(stderr, "[pc] port 14502: gameoptions.xml has no %s: the Options screen left as it is\n", id);
-                return false;
-            }
-        bool hadDefault = false; // the first line (SUBTITLES) has the focus when Options opens: MUSIC VOLUME gets it
-        for (const char *id : kGone)
-            if (ps2xXmlElement(xml, id, s, e))
-            {
-                hadDefault = hadDefault || xml.substr(s, e - s).find("default_active=\"true\"") != std::string::npos;
-                xml.erase(s, e - s);
-            }
-        constexpr float kTop = 125.0f, kStep = 27.0f;
-        const auto set = [&](const char *id, float y, const char *up, const char *down)
         {
             if (!ps2xXmlElement(xml, id, s, e))
-                return;
-            e = ps2xXmlSetAttr(xml, s, e, "ypos", ps2xFmt(y));
-            if (up && *up)
-                e = ps2xXmlSetAttr(xml, s, e, "onup", up);
-            else if (up)
-                e = ps2xXmlDropAttr14502(xml, s, e, "onup");
-            if (down)
-                e = ps2xXmlSetAttr(xml, s, e, "ondown", down);
-        };
-        set("game_options_music_vol", kTop, "", "game_options_sfx_vol"); // (the top line: no up)
-        set("game_options_music_vol_sldr", kTop + 14.0f, nullptr, nullptr);
-        set("music_vol_image", kTop + 8.0f, nullptr, nullptr); // (its xpos the game moves)
-        set("game_options_sfx_vol", kTop + kStep, "game_options_music_vol", "game_options_controls");
-        set("game_options_sfx_vol_sldr", kTop + kStep + 14.0f, nullptr, nullptr);
-        set("sfx_vol_image", kTop + kStep + 8.0f, nullptr, nullptr);
-        set("game_options_controls", kTop + 2.0f * kStep, "game_options_sfx_vol", nullptr);
-        set("game_options_accolades", kTop + 3.0f * kStep, nullptr, nullptr);
-        set("game_options_extra_options", kTop + 4.0f * kStep, nullptr, nullptr);
-        if (hadDefault && ps2xXmlElement(xml, "game_options_music_vol", s, e))
-            ps2xXmlSetAttr(xml, s, e, "default_active", "true");
+            {
+                std::fprintf(stderr, "[pc] port 14502: gameoptions.xml has no %s: the Options screen left as it is\n", id);
+                return false;
+            }
+        }
+        for (const char *id : kGone)
+            if (ps2xXmlElement(xml, id, s, e))
+                xml.erase(s, e - s);
+        const size_t ks = xml.find("id=\"game_options_controls\"");
+        if (ks == std::string::npos)
+            return false;
+        const size_t at = xml.rfind('<', ks);
+        std::string add;
+        const auto y = [](int row, float dy) { return ps2xFmt(ps2xOpt14502RowY(row) + dy); };
+        for (int r = 0; r < 3; ++r) // the game's track picture under each slider
+            add += "\n<IMAGE id=\"ps2x_opt_track" + std::to_string(r) + "\" xpos=\"572.00\" ypos=\"" + ps2xFmt(ps2xOpt14502TrackY(r)) +
+                   "\" width=\"117.00\" height=\"6.00\" colour=\"0xFFFFFFFF\" bgtexture=\"sho_options_slider.png\" textureu=\"0.0\" texturev=\"0.0\" texturew=\"1.0\" textureh=\"1.0\"/>";
+        if (ps2xOpt14506On()) // port 14506: the game's knob picture on each track (the SLIDERBUTTON moves it)
+            for (int r = 0; r < 3; ++r)
+                add += "\n<IMAGE id=\"ps2x_opt_knob" + std::to_string(r) + "\" xpos=\"" + ps2xFmt(ps2xOpt14506Knob(ps2xVol12501Pct(ps2xOpt14502VolKind(r)))) +
+                       "\" ypos=\"" + ps2xFmt(ps2xOpt14506KnobY(ps2xOpt14502RowY(r))) +
+                       "\" width=\"16.00\" height=\"16.00\" colour=\"0xFFFFFFFF\" bgtexture=\"sho_options_slider_control.png\" textureu=\"0.0\" texturev=\"0.0\" texturew=\"1.0\" textureh=\"1.0\"/>";
+        add += "\n<TEXTBOX id=\"ps2x_opt_bg_value\" xpos=\"550.00\" ypos=\"" + y(kOpt14502Background, 8.0f) +
+               "\" width=\"150.00\" height=\"12.00\" colour=\"0x7f00007f\" string=\"ps2x_txt_14502_bgval\" textsize=\"12.00\" textoffx=\"0\" textoffy=\"0\" justification=\"centre\"/>";
+        static const char *const kWord[kOpt14502Rows] = {"ui_options_music_vol", "ui_options_sfx_vol", "ps2x_txt_14502_cut", "ps2x_txt_14502_bg"};
+        for (int r = 0; r < kOpt14502Rows; ++r)
+        {
+            const std::string up = r == 0 ? "" : std::string(" onup=\"") + kOptIds14502[r - 1] + "\"";
+            const std::string down = std::string(" ondown=\"") + (r + 1 < kOpt14502Rows ? kOptIds14502[r + 1] : "game_options_controls") + "\"";
+            const bool slider14506 = ps2xOpt14506On() && r < 3; // port 14506: the volumes are the game's SLIDERBUTTONs
+            const std::string kind14506 = !slider14506 ? std::string()
+                                                       : std::string(" slidertype=\"") + (r == 0 ? "music" : "sfx") + "\" sliderimage=\"ps2x_opt_knob" + std::to_string(r) +
+                                                             "\" minxslider=\"" + ps2xFmt(ps2xOpt14506KnobX0()) + "\" maxxslider=\"" + ps2xFmt(ps2xOpt14506KnobX1()) + "\"";
+            add += std::string(slider14506 ? "\n<SLIDERBUTTON id=\"" : "\n<BUTTON id=\"") + kOptIds14502[r] + "\" xpos=\"220\" ypos=\"" + y(r, 0.0f) + "\" width=\"270\" height=\"30\" colour=\"0x7f00007f\"" +
+                   up + down + " string=\"" + kWord[r] + "\" textsize=\"12.0\" textoffx=\"0\" textoffy=\"20\" renderbuttonbox=\"false\" renderhighlight=\"true\"" +
+                   " highlightheight=\"3\" hightlighttexture=\"sho_options_sel.png\" fadefocus=\"true\"" + kind14506 + (r == 0 ? " default_active=\"true\"" : "") + "/>";
+        }
+        add += "\n";
+        xml.insert(at, add);
+        // CONTROLS, ACCOLADES and EXTRA OPTIONS one line apart under them (PC SETTINGS and CONFIRM follow, below)
+        static const char *const kNext[3] = {"game_options_controls", "game_options_accolades", "game_options_extra_options"};
+        for (int i = 0; i < 3; ++i)
+            if (ps2xXmlElement(xml, kNext[i], s, e))
+            {
+                e = ps2xXmlSetAttr(xml, s, e, "ypos", y(kOpt14502Rows + i, 0.0f));
+                if (i == 0)
+                    ps2xXmlSetAttr(xml, s, e, "onup", kOptIds14502[kOpt14502Rows - 1]);
+            }
         g_optXml14502 = true;
-        std::fprintf(stderr, "[pc] port 14502: Options: MUSIC / EFFECTS VOLUME (the game's sliders), then CONTROLS (PS2X_14502_OFF=1: as before)\n");
+        std::fprintf(stderr, "[pc] port 14502: Options: MUSIC / EFFECTS / CUTSCENE VOLUME sliders, %s, then CONTROLS%s\n",
+                     ps2xOptMute14508() ? "MUTE IN BACKGROUND" : ps2xOpt14506On() ? "SOUND IN BACKGROUND" : "PLAY SOUND IN BACKGROUND", ps2xOpt14506On() ? " (port 14506: the game's own sliders)" : "");
         return true;
     }
 
@@ -5923,7 +7935,7 @@ namespace
         const size_t screen = xml.find("<SCREEN id=\"game_options_screen\"");
         if (screen == std::string::npos || xml.find("pc_settings_screen") != std::string::npos)
             return false;
-        ps2xOptEditXml14502(xml); // port 14502: first, so the lines below go under its five
+        ps2xOptEditXml14502(xml); // port 14502: first, so the lines below go under its four
         size_t es, ee, cs, ce;
         if (!ps2xXmlElement(xml, "game_options_extra_options", es, ee) || !ps2xXmlElement(xml, "game_options_confirm", cs, ce))
             return false;
@@ -5976,8 +7988,231 @@ namespace
 // sho patch 0156: PS2 BUG FIXES (ps2_fixes= in sho_pc.ini, on by default): the switch for every fix of the PS2
 // version that needs no PSP files (now: the sound fixes in sound/SH_psp_v2.pak). Later fixes check this.
 bool ps2xPs2FixesOn() { return g_pcPs2Fixes.load(); }
+// port 15020 (BUG FIXES; 12-25 10:57 PM CT after 15019: "the props are still floating"; 10:43 PM: "Trash cans and
+// newspapers were floating"): the town's trash cans, dumpsters, newspapers and boxes aren't props: they're part of the
+// level mesh itself (to_ca's level has the textures newspaper01_jp, dumpster01a_eg, PS2_GS_MO_DBwastetubLQ,
+// CardboardBox; asset-index arc_scan), so 15019 never saw them (build 830's log: only gauntlets, goo, broken wood, a
+// toaster, a ham). Called by the bridge once per converted level (after 2500's normals): the level's triangles are
+// joined into pieces (corners within 1 cm shared), the small pieces (4 m across, 3 m high, 4000 triangles at most)
+// that touch each other (2 cm) grouped into one object, and each object, lowest first, measured like 15019: its lowest
+// corners (within 2 cm of its bottom, 16 of them), under each or 15 cm beside it the highest surface of anything else
+// (the rest of the level, already-lowered objects included), 1 m down at most; smallest gap over 2 cm and under 30 cm
+// -> its corners drawn that much lower (flat ones, under 3 cm high like a newspaper, keep 5 mm so they don't flicker
+// into the ground). Drawing only (the game's collisions are their own); every renderer, the ray tracing and the shadow
+// map take the converted level. Takes effect when a level is converted (the next room load after BUG FIXES changes).
+// Logged once per object: "port 15020: floating level piece ...". PS2X_15020_OFF=1: never
+void ps2xLibrwFloating15020(Ps2xLibrwPreviewWorld &w)
+{
+    static const bool off = std::getenv("PS2X_15020_OFF") && *std::getenv("PS2X_15020_OFF") == '1';
+    if (off || !g_pcPs2Fixes.load())
+        return;
+    struct Tri { uint32_t mesh, at; };
+    std::vector<Tri> tris;
+    for (uint32_t mi = 0; mi < w.meshes.size(); ++mi)
+        for (uint32_t i = 0; i + 8 < w.meshes[mi].pos.size(); i += 9)
+            tris.push_back({mi, i});
+    if (tris.empty() || tris.size() > 4000000u)
+        return;
+    auto P = [&](uint32_t t) -> float * { return &w.meshes[tris[t].mesh].pos[tris[t].at]; };
+    // corners within 1 cm shared -> pieces
+    std::vector<uint32_t> up(tris.size());
+    for (uint32_t i = 0; i < up.size(); ++i)
+        up[i] = i;
+    auto find = [&](uint32_t a) { while (up[a] != a) a = up[a] = up[up[a]]; return a; };
+    auto join = [&](uint32_t a, uint32_t b) { a = find(a); b = find(b); if (a != b) up[std::max(a, b)] = std::min(a, b); };
+    {
+        std::unordered_map<uint64_t, uint32_t> corner;
+        corner.reserve(tris.size() * 2u);
+        for (uint32_t t = 0; t < tris.size(); ++t)
+            for (int k = 0; k < 3; ++k)
+            {
+                const float *v = P(t) + 3 * k;
+                const uint64_t key = (static_cast<uint64_t>(static_cast<int64_t>(std::lround(v[0] * 100.0f)) & 0x1FFFFF) << 42) ^
+                                     (static_cast<uint64_t>(static_cast<int64_t>(std::lround(v[1] * 100.0f)) & 0x1FFFFF) << 21) ^
+                                     (static_cast<uint64_t>(static_cast<int64_t>(std::lround(v[2] * 100.0f)) & 0x1FFFFF));
+                auto r = corner.emplace(key, t);
+                if (!r.second)
+                    join(t, r.first->second);
+            }
+    }
+    struct Box { float lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY}; uint32_t n = 0; };
+    std::unordered_map<uint32_t, Box> piece;
+    for (uint32_t t = 0; t < tris.size(); ++t)
+    {
+        Box &b = piece[find(t)];
+        ++b.n;
+        for (int k = 0; k < 9; ++k)
+        {
+            b.lo[k % 3] = std::min(b.lo[k % 3], P(t)[k]);
+            b.hi[k % 3] = std::max(b.hi[k % 3], P(t)[k]);
+        }
+    }
+    auto small = [](const Box &b) { return b.n <= 4000u && b.hi[0] - b.lo[0] <= 4.0f && b.hi[2] - b.lo[2] <= 4.0f && b.hi[1] - b.lo[1] <= 3.0f; };
+    // small pieces touching each other (2 cm) -> one object (a can and its lid)
+    std::vector<uint32_t> smalls;
+    for (const auto &kv : piece)
+        if (small(kv.second))
+            smalls.push_back(kv.first);
+    std::sort(smalls.begin(), smalls.end());
+    {
+        std::unordered_map<int64_t, std::vector<uint32_t>> cells; // 1 m cells
+        auto cellKey = [](int64_t x, int64_t z) { return (x << 32) ^ (z & 0xFFFFFFFFll); };
+        for (uint32_t r : smalls)
+        {
+            const Box &b = piece[r];
+            for (int64_t x = static_cast<int64_t>(std::floor(b.lo[0] - 0.02f)); x <= static_cast<int64_t>(std::floor(b.hi[0] + 0.02f)); ++x)
+                for (int64_t z = static_cast<int64_t>(std::floor(b.lo[2] - 0.02f)); z <= static_cast<int64_t>(std::floor(b.hi[2] + 0.02f)); ++z)
+                {
+                    auto &c = cells[cellKey(x, z)];
+                    for (uint32_t o : c)
+                    {
+                        const Box &a = piece[o];
+                        bool touch = true;
+                        for (int k = 0; k < 3; ++k)
+                            touch = touch && a.lo[k] <= b.hi[k] + 0.02f && b.lo[k] <= a.hi[k] + 0.02f;
+                        if (touch)
+                            join(o, r);
+                    }
+                    c.push_back(r);
+                }
+        }
+    }
+    // objects: their triangles and boxes (an object grown too big by joining is no object)
+    std::unordered_map<uint32_t, std::vector<uint32_t>> objTris;
+    std::unordered_map<uint32_t, Box> objBox;
+    std::vector<uint32_t> obj(tris.size());
+    for (uint32_t t = 0; t < tris.size(); ++t)
+        obj[t] = find(t);
+    for (uint32_t t = 0; t < tris.size(); ++t)
+    {
+        objTris[obj[t]].push_back(t);
+        Box &b = objBox[obj[t]];
+        ++b.n;
+        for (int k = 0; k < 9; ++k)
+        {
+            b.lo[k % 3] = std::min(b.lo[k % 3], P(t)[k]);
+            b.hi[k % 3] = std::max(b.hi[k % 3], P(t)[k]);
+        }
+    }
+    std::vector<uint32_t> order;
+    for (const auto &kv : objBox)
+        if (small(kv.second))
+            order.push_back(kv.first);
+    std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return objBox[a].lo[1] < objBox[b].lo[1]; });
+    if (order.empty())
+        return;
+    // everything in 2 m cells, for what's under a point
+    const float cell = 2.0f;
+    std::unordered_map<int64_t, std::vector<uint32_t>> grid;
+    auto gcell = [&](float x, float z) {
+        const int64_t ix = static_cast<int64_t>(std::floor(x / cell)), iz = static_cast<int64_t>(std::floor(z / cell));
+        return (ix << 32) ^ (iz & 0xFFFFFFFFll);
+    };
+    for (uint32_t t = 0; t < tris.size(); ++t)
+    {
+        const float *v = P(t);
+        const float x0 = std::min({v[0], v[3], v[6]}), x1 = std::max({v[0], v[3], v[6]});
+        const float z0 = std::min({v[2], v[5], v[8]}), z1 = std::max({v[2], v[5], v[8]});
+        if (!(x1 - x0 < 400.0f && z1 - z0 < 400.0f))
+            continue;
+        for (float x = std::floor(x0 / cell) * cell; x <= x1; x += cell)
+            for (float z = std::floor(z0 / cell) * cell; z <= z1; z += cell)
+                grid[gcell(x + 0.5f * cell, z + 0.5f * cell)].push_back(t);
+    }
+    // the highest point of a triangle under (x, z) at most `top`, or -inf
+    auto under = [](const float *t, float x, float z, float top) {
+        const float ax = t[3] - t[0], az = t[5] - t[2], bx = t[6] - t[0], bz = t[8] - t[2];
+        const float d = ax * bz - az * bx;
+        if (std::fabs(d) < 1e-8f)
+            return -INFINITY;
+        const float px = x - t[0], pz = z - t[2];
+        const float u = (px * bz - pz * bx) / d, v = (ax * pz - az * px) / d;
+        if (u < -1e-4f || v < -1e-4f || u + v > 1.0001f)
+            return -INFINITY;
+        const float y = t[1] + u * (t[4] - t[1]) + v * (t[7] - t[1]);
+        return y <= top ? y : -INFINITY;
+    };
+    static unsigned long logged = 0;
+    size_t moved = 0, hung15026 = 0; // (port 15026)
+    for (uint32_t o : order)
+    {
+        const std::vector<uint32_t> &ot = objTris[o];
+        float bottom = INFINITY, top = -INFINITY;
+        for (uint32_t t : ot)
+            for (int k = 0; k < 3; ++k)
+            {
+                bottom = std::min(bottom, P(t)[3 * k + 1]);
+                top = std::max(top, P(t)[3 * k + 1]);
+            }
+        std::vector<std::array<float, 3>> pts;
+        for (uint32_t t : ot)
+            for (int k = 0; k < 3 && pts.size() < 256; ++k)
+                if (P(t)[3 * k + 1] <= bottom + 0.02f)
+                    pts.push_back({P(t)[3 * k], P(t)[3 * k + 1], P(t)[3 * k + 2]});
+        float gap = INFINITY;
+        int samples15026 = 0, under15026 = 0; // port 15026
+        const size_t stepPts = std::max<size_t>(1, pts.size() / 16);
+        for (size_t k = 0; k < pts.size(); k += stepPts)
+        {
+            const auto &q0 = pts[k];
+            float best = -INFINITY;
+            ++samples15026;
+            for (int nb = 0; nb < 5; ++nb) // under it, then 15 cm to each side
+            {
+                const float qx = q0[0] + (nb == 1 ? 0.15f : nb == 2 ? -0.15f : 0.0f), qz = q0[2] + (nb == 3 ? 0.15f : nb == 4 ? -0.15f : 0.0f);
+                auto g = grid.find(gcell(qx, qz));
+                if (g != grid.end())
+                    for (uint32_t t : g->second)
+                        if (obj[t] != o)
+                            best = std::max(best, under(P(t), qx, qz, q0[1] + 0.005f));
+                if (nb == 0 && best > q0[1] - 0.30f)
+                    ++under15026;
+            }
+            if (best > q0[1] - 1.0f)
+                gap = std::min(gap, q0[1] - best);
+        }
+        if (!(gap > 0.02f && gap < 0.30f))
+            continue;
+        // port 15026 (12-25 11:49 PM CT: "the barbed wire doesn't show very well anymore"): build 833's 15020 drew
+        // the barbed wire over the fences 17.6 cm lower, into the fence: its strands' lowest corners mostly hang over
+        // nothing (only a few sit above the fence's narrow top or posts), and the smallest of the few gaps was taken. An
+        // object now goes down only when at least three in four of its lowest corners have something straight under
+        // them within 30 cm: one standing on the ground (a can, a box, a newspaper), not one strung or hung over an
+        // edge (wire, railings, signs). PS2X_15026_OFF=1: as 15020
+        static const bool on15026 = !(std::getenv("PS2X_15026_OFF") && *std::getenv("PS2X_15026_OFF") == '1');
+        if (on15026 && under15026 * 4 < samples15026 * 3)
+        {
+            ++hung15026;
+            continue;
+        }
+        const bool flat = top - bottom < 0.03f;
+        const float drop = flat ? gap - 0.005f : gap;
+        for (uint32_t t : ot)
+        {
+            float *v = P(t);
+            v[1] -= drop;
+            v[4] -= drop;
+            v[7] -= drop;
+        }
+        ++moved;
+        if (logged++ < 200)
+        {
+            std::string names;
+            for (uint32_t t : ot)
+            {
+                const std::string &n = w.meshes[tris[t].mesh].texture;
+                if (names.find(n) == std::string::npos && names.size() < 80)
+                    names += (names.empty() ? "" : " ") + (n.empty() ? std::string("(none)") : n);
+            }
+            const Box &b = objBox[o];
+            std::fprintf(stderr, "[librw] port 15020: floating level piece in world 0x%X (%s, %zu triangles) at (%.2f %.2f %.2f) drawn %.1f cm lower\n",
+                         w.guest, names.c_str(), ot.size(), 0.5f * (b.lo[0] + b.hi[0]), bottom, 0.5f * (b.lo[2] + b.hi[2]), drop * 100.0f);
+        }
+    }
+    std::fprintf(stderr, "[librw] port 15020: world 0x%X: %zu loose objects, %zu floating ones drawn onto what's under them, %zu hanging ones left (15026)\n", w.guest, order.size(), moved, hung15026);
+}
 // port 6700: RENDER DISTANCE, read by the zone camera hooks below
-int ps2xRenderDistance() { return std::clamp(g_pcRenderDist.load(std::memory_order_relaxed), 0, 3); }
+int ps2xRenderDistance() { return ps2xRenderDist15000Gone() ? 0 : std::clamp(g_pcRenderDist.load(std::memory_order_relaxed), 0, 3); } // (port 15000: always NORMAL)
 // port 2600: START SKIPS INTRO (skip_intro= in sho_pc.ini, on by default), read by Kernel/Stubs/Pad.cpp
 bool ps2xSkipIntroOn() { return g_pcSkipIntro.load(std::memory_order_relaxed); }
 // port 4900: PICKUPS IN 3D (pickup_3d= in sho_pc.ini, PS2 by default), read by the CollectItem_1918C0 hook
@@ -5987,35 +8222,57 @@ bool ps2xPickup3dOn() { return g_pcPickup3d.load(std::memory_order_relaxed); }
 // 0 (Kernel/Stubs/Pad.cpp, next to 2600's hook): PS2 pad data, buttons active low, L1 = bit 2 and R1 = bit 3 of byte
 // 3. A new press turns once; the game's own screen does nothing with L1 / R1.
 std::atomic<int64_t> g_ps2xStartAt7629{0}; // port 7629: steady-clock ns of the last START press the game read (pad 0)
-std::atomic<int64_t> g_ps2xStartFirst7630{0}; // port 7630: the first START press since the last pause (kept, not overwritten)
-std::atomic<uint32_t> g_ps2xStartPresses7630{0}; // port 7630: START presses the game has read, all of them
-std::atomic<int64_t> g_ps2xGameStartAt7634{0}; // port 7634: steady ns of the last START press the game read (never cleared)
+// port 14502: the Options screen is up and one of its volume lines has the focus
+bool ps2xOptShown14502() { return ps2xOpt14502Live() && !g_optGone14502.load() && ps2xPcSteadyNs() - g_optSeenNs14502.load() < 150'000'000ll; }
+bool ps2xOptSliderHeld14502() { return ps2xOptShown14502() && ps2xOpt14502VolKind(g_optFocus14502.load()) >= 0; }
 void ps2xPcSettingsOnPadRead(const uint8_t *data)
 {
     { // port 7629: when START is pressed, as the game reads it (byte 2 bit 3, active low): for the pause timing line
         static bool s_start7629 = false;
         const bool start = (data[2] & 0x08u) == 0u;
-        const int64_t now7630 = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
         if (start && !s_start7629)
-        {
-            g_ps2xStartAt7629.store(now7630, std::memory_order_relaxed);
-            int64_t none = 0; // port 7630: the first press since the last pause stays
-            g_ps2xStartFirst7630.compare_exchange_strong(none, now7630, std::memory_order_relaxed);
-            g_ps2xStartPresses7630.fetch_add(1u, std::memory_order_relaxed);
-            g_ps2xGameStartAt7634.store(now7630, std::memory_order_relaxed); // port 7634
-        }
+            g_ps2xStartAt7629.store(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(),
+                                    std::memory_order_relaxed);
         s_start7629 = start;
-        { // port 7630: the game reading the pad late (log only): a gap of 100 ms+ between reads of pad 0 (30 lines a minute)
-            static int64_t s_last7630 = 0, s_minute7630 = 0;
-            static int s_lines7630 = 0;
-            if (s_last7630 != 0 && now7630 - s_last7630 >= 100000000ll && !std::getenv("PS2X_7630_OFF"))
+    }
+    { // port 14401 (12-25: "make it when you hold left or right when changing options that it keeps going and stops
+      // when you aren't holding it anymore. for longer ones like level select make it speed up the longer you hold it
+      // down."): while a PC SETTINGS line is being changed, left / right (d-pad, stick or keys: the pad data the game
+      // reads) held down repeat: after 0.35 s the button is shown let go for one read and pressed again, so the game
+      // gets a new press: every 0.11 s, after 1.2 s held every 0.06 s, after 2.5 s as fast as the game reads the pad.
+      // Let go: it stops. PS2X_14401_OFF=1: one step a press
+        static const bool on14401 = []
+        {
+            const char *e = std::getenv("PS2X_14401_OFF");
+            const bool o = !(e && *e == '1');
+            std::fprintf(stderr, "[pc] port 14401: holding left / right keeps changing a setting, faster the longer it's held: %s\n", o ? "on (PS2X_14401_OFF=1: one step a press)" : "off (PS2X_14401_OFF=1)");
+            return o;
+        }();
+        static int s_dir = 0;
+        static int64_t s_t0 = 0, s_next = 0;
+        static bool s_up = false;
+        const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        const bool left = (data[2] & 0x80u) == 0u, right = (data[2] & 0x20u) == 0u;
+        const bool opt14502 = ps2xOptSliderHeld14502(); // port 14502: an Options volume line has the focus: the same repeat
+        const int d = !on14401 || ((!ps2xPcScreenShown() || !g_pcEditing.load() || g_ctl7940.load()) && !opt14502) ? 0 : left && !right ? -1 : right && !left ? 1 : 0;
+        if (d != s_dir)
+        {
+            s_dir = d;
+            s_t0 = now;
+            s_next = now + 350000000ll;
+            s_up = false;
+        }
+        else if (d != 0)
+        {
+            if (s_up)
+                s_up = false; // (pressed again this read: a new press)
+            else if (now >= s_next)
             {
-                if (now7630 - s_minute7630 >= 60000000000ll)
-                    s_minute7630 = now7630, s_lines7630 = 0;
-                if (s_lines7630++ < 30)
-                    std::fprintf(stderr, "[pad] port 7630: the game didn't read pad 0 for %.0f ms\n", static_cast<double>(now7630 - s_last7630) / 1e6);
+                const_cast<uint8_t *>(data)[2] |= d < 0 ? 0x80u : 0x20u; // (let go for this read)
+                s_up = true;
+                const int64_t held = now - s_t0;
+                s_next = now + (held < 1200000000ll ? 110000000ll : held < 2500000000ll ? 60000000ll : 0ll);
             }
-            s_last7630 = now7630;
         }
     }
     static bool s_l1 = false, s_r1 = false;
@@ -6050,7 +8307,7 @@ void ps2xPcSettingsOnPadRead(const uint8_t *data)
         s_sq7940 = sq;
         s_tri7940 = tri;
     }
-    else if (ps2xPcScreenShown())
+    else if (ps2xPcScreenShown() && g_ngStep13113.load() == 0) // (port 14505: the DIFFICULTY step has no pages)
     {
         if (l1 && !s_l1)
             ps2xPcBookTurn(-1);
@@ -6072,6 +8329,9 @@ void ps2xPcSettingsStartup()
     ps2xPcLoad();
     if (firstStart)
     {
+        if (ps2xMerge14403On()) // port 14403: PRESET BALANCED (RECOMMENDED's look + BALANCED's lines)
+            ps2xMerged14403Apply(kMerge14403Handheld + kPreset12503Balanced);
+        else
         ps2xGfxModeApply(kGfxRecommended);
         std::fprintf(stderr, "[pc] no sho_pc.ini yet: GRAPHICS MODE RECOMMENDED\n");
     }
@@ -6099,6 +8359,7 @@ void ps2xPcSettingsApply()
         const bool borderless = app::IsWindowState(app::FLAG_BORDERLESS_WINDOWED_MODE);
         const bool full = borderless || app::IsWindowState(app::FLAG_FULLSCREEN_MODE); // (port 6602: EXCLUSIVE minimizes too)
         const bool focused = app::IsWindowFocused();
+        ps2xVol12501SetFocused(focused && !app::IsWindowMinimized() ? 1 : 0); // port 12501: MUTE IN BACKGROUND
         // port 6616 (12-04: "Borderless doesn't go in front of the start bar in both windows and linux"): a
         // BORDERLESS window is kept on top while it has the focus, so the taskbar / panel can't stay over it (Windows
         // and Linux desktops don't always hide them for a plain full-screen window); the moment it loses the focus
@@ -6222,6 +8483,18 @@ void ps2xPcSettingsApply()
                  g_pcVsync.load() ? "on" : "off", g_pcFpsLimit.load());
 }
 
+// port 10700 (12-18: "always make the window use the matching aspect ratio even if it's like 116:57 or something
+// odd like that"): the picture is drawn at the window's own drawing size and shape in every FULLSCREEN mode, as
+// BORDERLESS already was: a window (dragged to any size) and EXCLUSIVE (the screen mode it really got) no longer show
+// RESOLUTION's box with black bars inside it; the game's 3D view takes the window's exact shape (hor+ / vert+), and
+// menus / movies are fitted into it at their own shape as before. RESOLUTION still sizes the window when it opens and
+// picks EXCLUSIVE's screen mode. Log "[aspect] port 10700". PS2X_10700_OFF=1: as before
+bool ps2x10700On()
+{
+    static const bool on = [] { const char *e = std::getenv("PS2X_10700_OFF"); return !(e && e[0] == '1'); }();
+    return on;
+}
+
 // sho patch 0080: the resolution chosen in PC SETTINGS (false when the PC settings are off: the window's own size
 // is used then)
 bool ps2xPcResolution(int &width, int &height)
@@ -6230,6 +8503,22 @@ bool ps2xPcResolution(int &width, int &height)
         return false;
     width = g_pcWidth.load();
     height = g_pcHeight.load();
+    if (ps2x10700On() && g_pcScreenW.load() > 0 && g_pcScreenH.load() > 0) // port 10700: every mode: the window's own size
+    {
+        const int sw = g_pcScreenW.load(), sh = g_pcScreenH.load();
+        static std::atomic<int> s_logged10700{0};
+        const int key = sw * 65536 + sh;
+        if (s_logged10700.exchange(key) != key)
+        {
+            static std::atomic<int> s_count{0};
+            if (s_count.fetch_add(1) < 20)
+                std::fprintf(stderr, "[aspect] port 10700: picture drawn at the window's %dx%d (shape %.3f; RESOLUTION %dx%d, FULLSCREEN %d)\n",
+                             sw, sh, static_cast<float>(sw) / static_cast<float>(sh), width, height, g_pcFullscreen.load());
+        }
+        width = sw;
+        height = sh;
+        return true;
+    }
     if (g_pcFullscreen.load() == 1 && g_pcScreenW.load() > 0 && g_pcScreenH.load() > 0) // port 6602: BORDERLESS: drawn at the screen's own size
     {
         width = g_pcScreenW.load();
@@ -6247,6 +8536,10 @@ bool ps2xPcResolution(int &width, int &height)
 // nothing, so the VU1 programs' only output, the GS packets, goes nowhere: they are no longer run once LIBRW ALONE is
 // on (from the first PC SETTINGS read; the boot before it runs them as before). The GS drawing (test_gs_on.bat,
 // PS2X_LIBRW_ALONE=0, RENDERER CPU) runs them. PS2X_4889_NO_VU1=0 or PS2X_5502_OFF=1: run them, as before;
+// port 12400 (log only, native/ps2x_hwuse_12400.c): VU0 programs started and VU1 programs run are counted
+extern "C" void ps2xUse12400Vu0(int image, uint32_t start, int native);
+extern "C" void ps2xUse12400Vu1Run(void);
+
 // PS2X_4889_NO_VU1=1: never run, from the start (4889's test).
 bool noVu14889()
 {
@@ -6709,6 +9002,7 @@ static bool ps2xCentreButtonText(uint8_t *rdram, R5900Context *ctx)
     static const uint32_t kOpt = ps2xIdHash("game_options_confirm"), kPc = ps2xIdHash("pc_settings_confirm");
     // sho patch 0186: the main menu's added words drawn as text (another language than English), in the 4:3 layout
     // (the game's widescreen word, *(0x33830C) + 0x198, is 0) centred like the picture words are
+    static const uint32_t kNgFocus13113 = ps2xIdHash("pc_settings_focus"); // port 13113
     static const uint32_t kMenuO = ps2xIdHash("main_menu_options"), kMenuE = ps2xIdHash("main_menu_exit");
     const uint32_t el = getRegU32(ctx, 17); // s1 = the button
     if ((ps2xRamOff9711(el)) + 0x2A0u > g_ps2xRamBytes9711)
@@ -6740,7 +9034,8 @@ static bool ps2xCentreButtonText(uint8_t *rdram, R5900Context *ctx)
             return false;
         menuWord = true;
     }
-    else if ((id != kOpt && id != kPc) || rd32(rdram, el + 0x29Cu) != 1u) // justification: 0 left, 1 centre, 2 right
+    else if (!(g_ngStep13113.load() != 0 && id == kNgFocus13113) && // port 13113: the DIFFICULTY step's line centred too
+             ((id != kOpt && id != kPc) || rd32(rdram, el + 0x29Cu) != 1u)) // justification: 0 left, 1 centre, 2 right
         return false;
     const uint32_t sp = getRegU32(ctx, 29), pos = getRegU32(ctx, 6);
     if ((ps2xRamOff9711(sp)) + 0x60u > g_ps2xRamBytes9711 || pos < sp || pos >= sp + 0x60u)
@@ -7348,6 +9643,99 @@ static uint32_t ps2xLsCall(PS2Runtime *rt, uint8_t *rdram, R5900Context *ctx, ui
     return ok ? v0 : 0u;
 }
 
+// port 12603: bug spots (see the call in the guest-call hook: OnPlayerMessage_12E2A0, the game thread, every frame)
+static void ps2xSpotOnPlayer12603(PS2Runtime *rt, uint8_t *rdram, R5900Context *ctx, uint32_t player, uint32_t back)
+{
+    static const bool off = [] { const char *e = std::getenv("PS2X_12603_OFF"); return e && e[0] == '1'; }();
+    static uint32_t s_calls = 0u, s_checkAt = 0u, s_waitFrom = 0u;
+    static Ps2xSpot12603 s_want = {}, s_pending = {};
+    static bool s_envDone = false;
+    if (off || player == 0u)
+        return;
+    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + ps2xRamOff9711(a), 4); return v; };
+    auto ldf = [&](uint32_t a) { float v = 0; std::memcpy(&v, rdram + ps2xRamOff9711(a), 4); return v; };
+    auto stf = [&](uint32_t a, float v) { std::memcpy(rdram + ps2xRamOff9711(a), &v, 4); };
+    const uint32_t frame = ld32(player + 0x40u);
+    if (frame == 0u || frame >= g_ps2xRamBytes9711)
+        return;
+    ++s_calls;
+    auto now = [&]() {
+        Ps2xSpot12603 sp = {};
+        std::snprintf(sp.room, sizeof sp.room, "%s", ps2xLibrwPreviewZone6004().c_str());
+        for (int r = 0; r < 4; ++r)
+            for (int i = 0; i < 3; ++i)
+                sp.m[r][i] = ldf(frame + 0x10u + static_cast<uint32_t>(r) * 0x10u + static_cast<uint32_t>(i) * 4u);
+        sp.health = ldf(player + 0xBDCu);
+        sp.valid = 1;
+        return sp;
+    };
+    if (s_calls % 30u == 0u)
+    {
+        const Ps2xSpot12603 sp = now();
+        ps2xSpotSetLast12603(&sp);
+    }
+    char path[1024];
+    if (ps2xSpotTakeSave12603(path, sizeof path))
+    {
+        const Ps2xSpot12603 sp = now();
+        char line[512];
+        const bool ok = ps2xSpotWrite12603(path, &sp) != 0;
+        std::fprintf(stderr, "[spot] port 12603: %s %s: %s\n", ok ? "spot saved to" : "COULDN'T WRITE", path, ps2xSpotFormat12603(&sp, line, sizeof line));
+    }
+    if (!s_envDone)
+    {
+        s_envDone = true;
+        if (const char *e = ps2xDebugEnv("PS2X_SPOT"); e && *e)
+            ps2xSpotAskLoad12603(e);
+    }
+    if (ps2xSpotTakeLoad12603(path, sizeof path))
+    {
+        if (ps2xSpotRead12603(path, &s_pending))
+            s_waitFrom = s_calls;
+        else
+            std::fprintf(stderr, "[spot] port 12603: no spot line in %s\n", path);
+    }
+    if (s_pending.valid) // put back once the camera is in the spot's room (20 s at most)
+    {
+        const std::string room = ps2xLibrwPreviewZone6004();
+        const bool here = s_pending.room[0] == 0 || room == s_pending.room;
+        if (!here && s_calls - s_waitFrom < 600u)
+            return;
+        if (!here)
+            std::fprintf(stderr, "[spot] port 12603: the camera never got to room %s (it is in %s): Travis put at the spot anyway\n", s_pending.room,
+                         room.c_str());
+        for (int r = 0; r < 4; ++r)
+            for (int i = 0; i < 3; ++i)
+                stf(frame + 0x10u + static_cast<uint32_t>(r) * 0x10u + static_cast<uint32_t>(i) * 4u, s_pending.m[r][i]);
+        if (s_pending.health > 0.0f)
+            stf(player + 0xBDCu, s_pending.health);
+        auto setReg = [](R5900Context *c, int n, uint32_t v) { c->r[n] = _mm_set_epi64x(0, static_cast<int64_t>(static_cast<int32_t>(v))); };
+        const uint32_t savedSp = getRegU32(ctx, 29);
+        const uint32_t sp = (savedSp - 0x200u) & ~0xFu, pos = sp + 0x100u;
+        stf(pos, s_pending.m[3][0]); stf(pos + 4u, s_pending.m[3][1]); stf(pos + 8u, s_pending.m[3][2]);
+        bool okA = false, okB = false, okC = false;
+        setReg(ctx, 29, sp);
+        ps2xLsCall(rt, rdram, ctx, 0x24B650u, back, {frame + 0x10u}, okA); // ClearFlags20003 (the matrix changed)
+        ps2xLsCall(rt, rdram, ctx, 0x2264B8u, back, {frame}, okB);         // LinkIntoList731084 (the frame to update)
+        ps2xLsCall(rt, rdram, ctx, 0x129880u, back, {player, pos}, okC);  // SetPosition_129880 (his collision moved too)
+        setReg(ctx, 29, savedSp);
+        char line[512];
+        std::fprintf(stderr, "[spot] port 12603: Travis put back at the spot (%s; frame update %s, collision move %s): %s\n", path,
+                     okA && okB ? "done" : "NOT done", okC ? "done" : "NOT done", ps2xSpotFormat12603(&s_pending, line, sizeof line));
+        s_want = s_pending;
+        s_pending.valid = 0;
+        s_checkAt = s_calls + 60u;
+    }
+    if (s_want.valid && s_calls == s_checkAt) // 2 s later: did he stay?
+    {
+        const float dx = ldf(frame + 0x40u) - s_want.m[3][0], dy = ldf(frame + 0x44u) - s_want.m[3][1], dz = ldf(frame + 0x48u) - s_want.m[3][2];
+        const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+        std::fprintf(stderr, "[spot] port 12603: 2 s after: Travis is %.2f m from the spot%s (room %s, health %.0f)\n", d,
+                     d < 0.5f ? "" : " - HE DIDN'T STAY THERE", ps2xLibrwPreviewZone6004().c_str(), ldf(player + 0xBDCu));
+        s_want.valid = 0;
+    }
+}
+
 // port 4852: THE GAME'S SOUND STATE IN THE LOG. 11-27 (thread "Get the game off PS2Recomp"): "going up and down
 // on the main menu isn't creating a sound". The cursor sound works until the game is quit back to the main menu, with
 // or without the PC's movie player (4825) and the 4839/4840/4845/4846 game-code changes, so the cause is older. This
@@ -7367,7 +9755,7 @@ static std::chrono::steady_clock::time_point s_sndAt4852{};
 static uint32_t ld32_4852(uint8_t *rdram, uint32_t a)
 {
     uint32_t v = 0;
-    std::memcpy(&v, rdram + (a & 0x1FFFFFCu), 4);
+    std::memcpy(&v, rdram + (ps2xGuestOff12100(a) & ~3u), 4); // port 12100 (was & 0x1FFFFFC)
     return v;
 }
 static void sndReport4852(uint8_t *rdram, bool force)
@@ -7464,14 +9852,19 @@ static void sndHook4852(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
     {
         ++s_sndLogged4852;
         static const char *const names[5] = {"PlaySound_10D460", "Play3D_10C500", "OpenSound_10F670", "TakeFreeSlot6F8A68", "FindInList6F89E0"};
-        std::fprintf(stderr, "[sound] port 4852: %s refused (from 0x%X): a0 0x%X a1 %s%s\n", names[K], ra, a0,
+        // port 10800: the room it happened in (the last room the main camera drew; while a room loads, still the old one)
+        const std::string room10800 = ps2xLibrwPreviewZone6004();
+        std::fprintf(stderr, "[sound] port 4852: %s refused (from 0x%X): a0 0x%X a1 %s%s in room %s\n", names[K], ra, a0,
                      K == 4 ? sndName4852(rdram, a0).c_str() : sndName4852(rdram, a1).c_str(),
-                     why == 0 ? " (sound off)" : why == 1 ? " (player not set up)" : "");
+                     why == 0 ? " (sound off)" : why == 1 ? " (player not set up)" : "",
+                     room10800.empty() ? "(not known)" : room10800.c_str());
     }
     sndReport4852(rdram, false);
 }
+static void ps2xSound9505Install(PS2Runtime &runtime); // port 9505 (below)
 static void ps2xSound4852Install(PS2Runtime &runtime)
 {
+    ps2xSound9505Install(runtime); // port 9505: installed first, so 4852 (when on) wraps its hooks and both run
     const char *e = std::getenv("PS2X_4852_OFF");
     if (e && *e == '1')
         return;
@@ -7492,6 +9885,168 @@ static void ps2xSound4852Install(PS2Runtime &runtime)
             g_snd4852[k] = nullptr;
     }
     std::fprintf(stderr, "[sound] port 4852: the game's sound starts and refusals are logged (%d of 13 functions, 7.. by port 4853; PS2X_4852_OFF=1: not)\n", n);
+}
+
+// port 9505: A LOOPING ROOM SOUND REFUSED WHILE ITS ROOM LOADS IS TRIED AGAIN WHEN A SOUND BANK ARRIVES. 12-19
+// ("there may be actual things that are hard to notice that is missing like the hum from the air conditioner"). The
+// logs (4852) show FindInList6F89E0 refusing 'air_con' in ho_1_lobby and 'san_meztone' in the sanitarium mezzanine
+// rooms, while the room loads, although those rooms' own sound banks hold the wave (checked on the disc: SH.ARC
+// ho_1_lobby rwaID_WAVEDICT AudioHospitalLobby has air_con). The same refusals are in the old IOP sound runs
+// (sound=iop), so it is the game's side, not 9500. A room's sound locator (CAudioLocatorBehaviour, message
+// "audairconstart") starts its looping cue once (HandleMessage_10B1E8 -> Play_10C500 -> PlaySound_10D460); when the
+// room's bank isn't in the 32 slots at 0x6F89E0 yet (it is added by RefreshModels_1D9A00 -> AddToSlots_6F89E0 a few
+// frames later) PlaySound finds no sample, gives the voice back and the loop never starts: no hum for that visit.
+// Now: a Play_10C500 that comes back 0 because no sample was found, for a cue that loops (cue +0x20, the loop flag
+// PlaySound_10D460 hands to the channel), is kept (player, cue, owner, the 12-byte position copied) and played again
+// right after each bank is added (AddToSlots_6F89E0), as the game would play it (ps2xLsCall, position on the stack
+// below the caller's). Kept at most 15 s and 8 tries; dropped when the owner's first word (its class table) changed.
+// One-shot sounds are never played late. Lines "[audio] port 9505: ...". PS2X_9505_OFF=1: as before.
+struct Retry9505
+{
+    uint32_t player, cue, owner, ownerWord, tries;
+    uint32_t pos[3];
+    bool hasPos;
+    char wave[32];
+    std::chrono::steady_clock::time_point at;
+};
+static PS2Runtime::GameFunction g_play9505 = nullptr, g_find9505 = nullptr, g_add9505 = nullptr;
+static Retry9505 s_retry9505[16];
+static uint32_t s_retryCount9505 = 0, s_logged9505 = 0;
+static bool s_miss9505 = false, s_inRetry9505 = false;
+static char s_missName9505[32] = "";
+static uint32_t ld32_9505(uint8_t *rdram, uint32_t a)
+{
+    uint32_t v = 0;
+    const uint32_t o = ((a) & 0x1FFFFFFu);
+    if (a != 0u && o + 4u <= 0x2000000u)
+        std::memcpy(&v, rdram + o, 4);
+    return v;
+}
+static void findHook9505(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+{
+    const uint32_t name = getRegU32(ctx, 4);
+    g_find9505(rdram, ctx, rt);
+    if (getRegU32(ctx, 2) != 0u)
+        return;
+    s_miss9505 = true;
+    s_missName9505[0] = 0;
+    const uint32_t o = ((name) & 0x1FFFFFFu);
+    if (name != 0u && o + 32u <= 0x2000000u)
+    {
+        std::memcpy(s_missName9505, rdram + o, 31);
+        s_missName9505[31] = 0;
+        for (char *c = s_missName9505; *c; ++c)
+            if (*c < 32 || *c > 126)
+                *c = '?';
+    }
+}
+static void playHook9505(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+{
+    const uint32_t player = getRegU32(ctx, 4), cue = getRegU32(ctx, 5), owner = getRegU32(ctx, 6), pos = getRegU32(ctx, 7);
+    s_miss9505 = false;
+    g_play9505(rdram, ctx, rt);
+    if (s_inRetry9505 || getRegU32(ctx, 2) != 0u || !s_miss9505 || player == 0u || cue == 0u || owner == 0u)
+        return;
+    if (ld32_9505(rdram, cue + 0x20u) == 0u) // a one-shot: never played late
+        return;
+    for (uint32_t i = 0; i < s_retryCount9505; ++i)
+        if (s_retry9505[i].cue == cue && s_retry9505[i].owner == owner)
+            return;
+    if (s_retryCount9505 >= 16u)
+        return;
+    Retry9505 &r = s_retry9505[s_retryCount9505++];
+    r.player = player;
+    r.cue = cue;
+    r.owner = owner;
+    r.ownerWord = ld32_9505(rdram, owner);
+    r.tries = 0;
+    r.hasPos = pos != 0u && ((pos) & 0x1FFFFFFu) + 12u <= 0x2000000u;
+    if (r.hasPos)
+        std::memcpy(r.pos, rdram + ((pos) & 0x1FFFFFFu), 12);
+    std::memcpy(r.wave, s_missName9505, sizeof r.wave);
+    r.at = std::chrono::steady_clock::now();
+    if (s_logged9505 < 200u)
+    {
+        ++s_logged9505;
+        std::fprintf(stderr, "[audio] port 9505: looping sound '%s' (cue 0x%X, owner 0x%X) refused: its wave isn't in a loaded bank yet; "
+                     "kept to play when a bank is added\n", r.wave, cue, owner);
+    }
+}
+static void addHook9505(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+{
+    const uint32_t bank = getRegU32(ctx, 4), ra = getRegU32(ctx, 31);
+    g_add9505(rdram, ctx, rt);
+    if (s_retryCount9505 == 0u || bank == 0u || ctx->pc != ra)
+        return;
+    const auto now = std::chrono::steady_clock::now();
+    const uint32_t savedV0 = getRegU32(ctx, 2), savedSp = getRegU32(ctx, 29);
+    const uint32_t sp = (savedSp - 0x200u) & ~0xFu;
+    ctx->r[29] = _mm_set_epi64x(0, static_cast<int64_t>(static_cast<int32_t>(sp)));
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < s_retryCount9505; ++i)
+    {
+        Retry9505 r = s_retry9505[i];
+        const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - r.at).count();
+        const char *drop = nullptr;
+        if (ms > 15000)
+            drop = "not played: no bank with its wave came within 15 s";
+        else if (ld32_9505(rdram, r.owner) != r.ownerWord)
+            drop = "not played: its owner is gone";
+        else
+        {
+            const uint32_t posAddr = sp + 0x100u;
+            if (r.hasPos)
+                std::memcpy(rdram + ((posAddr) & 0x1FFFFFFu), r.pos, 12);
+            bool ok = false;
+            s_inRetry9505 = true;
+            const uint32_t v = ps2xLsCall(rt, rdram, ctx, 0x10C500u, ra, {r.player, r.cue, r.owner, r.hasPos ? posAddr : 0u}, ok);
+            s_inRetry9505 = false;
+            if (ok && v != 0u)
+            {
+                if (s_logged9505 < 200u)
+                {
+                    ++s_logged9505;
+                    std::fprintf(stderr, "[audio] port 9505: looping sound '%s' (cue 0x%X) started %lld ms late, when bank 0x%X was added\n",
+                                 r.wave, r.cue, ms, bank);
+                }
+                continue;
+            }
+            if (++r.tries >= 8u)
+                drop = "not played: 8 banks added and still no wave";
+        }
+        if (drop)
+        {
+            if (s_logged9505 < 200u)
+            {
+                ++s_logged9505;
+                std::fprintf(stderr, "[audio] port 9505: looping sound '%s' (cue 0x%X) %s\n", r.wave, r.cue, drop);
+            }
+            continue;
+        }
+        s_retry9505[kept++] = r;
+    }
+    s_retryCount9505 = kept;
+    ctx->r[29] = _mm_set_epi64x(0, static_cast<int64_t>(static_cast<int32_t>(savedSp)));
+    ctx->r[2] = _mm_set_epi64x(0, static_cast<int64_t>(static_cast<int32_t>(savedV0)));
+    ctx->pc = ra;
+}
+static void ps2xSound9505Install(PS2Runtime &runtime)
+{
+    const char *e = std::getenv("PS2X_9505_OFF");
+    if (e && *e == '1')
+    {
+        std::fprintf(stderr, "[audio] port 9505 OFF (PS2X_9505_OFF=1): a looping room sound refused while its room loads stays silent\n");
+        return;
+    }
+    // installed just before 4852 (from its install), so 4852 wraps these hooks and both run
+    g_play9505 = runtime.lookupFunction(0x10C500u);
+    g_find9505 = runtime.lookupFunction(0x1D9638u);
+    g_add9505 = runtime.lookupFunction(0x1D94D0u);
+    const bool ok = g_play9505 && g_find9505 && g_add9505 && runtime.hasFunction(0x10C500u) &&
+                    runtime.replaceFunction(0x1D9638u, &findHook9505) && runtime.replaceFunction(0x10C500u, &playHook9505) &&
+                    runtime.replaceFunction(0x1D94D0u, &addHook9505);
+    std::fprintf(stderr, "[audio] port 9505: a looping room sound refused while its room loads (air con hum, mezzanine tone) is "
+                 "played when its bank arrives%s (PS2X_9505_OFF=1: as before)\n", ok ? "" : ": NOT on, a function wasn't found");
 }
 
 // port 6302: TEST SWITCH, EVERY ACCOLADE UNLOCKED (12-03: "To check accolades you need them unlocked through
@@ -7582,7 +10137,7 @@ uint32_t ps2xItemFrameAt15030(float x, float y, float z) // 0: no pickup there
             return it->frame ? it->frame : 1u;
     return 0u;
 }
-bool ps2xIsItemAt15024(float x, float y, float z) { return ps2xItemFrameAt15030(x, y, z) != 0u; }
+bool ps2xIsItemAt15024(float x, float y, float z) { return ps2xItemFrameAt15030(x, y, z) != 0u; }
 static void ps2xItemMovesApply15030(PS2Runtime *rt, uint8_t *rdram, R5900Context *ctx);
 // port 15030 (12-26 1:20 AM CT: "It takes a while for the pickupable items to drop and the flashlight shadows ...
 // matches the old position. And when going to inventory it goes back to it's old position"): 15019 / 15024 moved
@@ -7779,6 +10334,206 @@ static void ps2xSetupItemHook4405(uint8_t *rdram, R5900Context *ctx, PS2Runtime 
         }
         std::fprintf(stderr, "[fixes] port 4405: item %s at %.2f %.2f %.2f put on the ground below (%.2f m down)\n", name, x, y, z, y - hy - 0.01f);
     }
+}
+// port 11402 (autotest run 016, PSP Vulkan, 12-23, from 11401's line "clump 0x0's light list ..."): Level Select DARK
+// STREETS in PSP mode freezes because SetupItem_191B50 gives RpWorldAddClump 0x25E578 (through 0x17BA40) the item's
+// part RpClumpClone(def +0x64), and that is 0: the definition has no part model, so RenderWare walks the words at RAM
+// 0x8 / 0x10 / 0x18 as the clump's light and camera lists and never comes out. LOG ONLY: each item set up with no part
+// model is named ("[fixes] port 11402: item ... has no part model"), so the missing PSP model can be found and supplied.
+// Undoes 11401 (its light-list skip only moved the hang to the camera list). PS2X_11402_OFF=1: no log.
+// (native/ps2x_nullclump_11402.c)
+static PS2Runtime::GameFunction g_ps2xSetupItem11402 = nullptr;
+static uint32_t ps2xLd32_11402(const uint8_t *rdram, uint32_t a)
+{
+    const uint32_t o = ps2xRamOff9711(a);
+    if (o + 4u > g_ps2xRamBytes9711)
+        return 0u;
+    uint32_t v = 0;
+    std::memcpy(&v, rdram + o, 4);
+    return v;
+}
+static void ps2xName11402(const uint8_t *rdram, uint32_t a, char *out, size_t outSize)
+{
+    const uint32_t o = a ? ps2xRamOff9711(a) : g_ps2xRamBytes9711;
+    if (o >= g_ps2xRamBytes9711)
+        return ps2xGuestName11402(nullptr, 0, out, outSize);
+    ps2xGuestName11402(rdram + o, g_ps2xRamBytes9711 - o, out, outSize);
+}
+static uint32_t g_ps2xSetupItemNow11403 = 0u; // port 11403: the item SetupItem_191B50 is setting up (0: none)
+static void ps2xSetupItemHook11402(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+{
+    const uint32_t item = getRegU32(ctx, 4);
+    const uint32_t def = item ? ps2xLd32_11402(rdram, item + 0xC8u) : 0u;
+    if (def != 0u && ps2xLd32_11402(rdram, def + 0x64u) == 0u)
+    {
+        static int s_lines = 0;
+        if (s_lines < 40)
+        {
+            ++s_lines;
+            char a[64], b[64], c[64];
+            ps2xName11402(rdram, ps2xLd32_11402(rdram, def + 0x50u), a, sizeof a);
+            ps2xName11402(rdram, ps2xLd32_11402(rdram, def + 0x54u), b, sizeof b);
+            ps2xName11402(rdram, ps2xLd32_11402(rdram, item + 0xC0u), c, sizeof c);
+            std::fprintf(stderr, "[fixes] port 11402: item 0x%X '%s' (definition 0x%X: names '%s' / '%s', kind %u, words +0x58..+0x6C "
+                         "0x%X 0x%X 0x%X 0x%X 0x%X 0x%X) has no part model (def +0x64 = 0), from 0x%X\n", item, c, def, a, b,
+                         ps2xLd32_11402(rdram, def + 0x44u), ps2xLd32_11402(rdram, def + 0x58u), ps2xLd32_11402(rdram, def + 0x5Cu),
+                         ps2xLd32_11402(rdram, def + 0x60u), ps2xLd32_11402(rdram, def + 0x64u), ps2xLd32_11402(rdram, def + 0x68u),
+                         ps2xLd32_11402(rdram, def + 0x6Cu), getRegU32(ctx, 31));
+        }
+    }
+    const uint32_t before11403 = g_ps2xSetupItemNow11403;
+    g_ps2xSetupItemNow11403 = item;
+    g_ps2xSetupItem11402(rdram, ctx, rt);
+    g_ps2xSetupItemNow11403 = before11403;
+}
+// port 11403 (autotest run 017: 11402 found no definition without a part model, so RpClumpClone of it gave NULL):
+// LOG ONLY: each RpClumpClone 0x255658 that gives NULL is logged with the clump it was asked to copy (frame, atomics
+// with their frames and geometries; native/ps2x_clonefail_11403.c), its caller and the item being set up then.
+// At most 40 lines. PS2X_11403_OFF=1: no log.
+static PS2Runtime::GameFunction g_ps2xClumpClone11403 = nullptr;
+// port 11404 (autotest run 023, PSP Vulkan, 12-23: 11403 named the clones that fail: both models of the Magnum ammo
+// pickup TO_DS_W_MagumAmmo1 in DARK STREETS, each with a frame and one atomic with its frame and geometry, so neither
+// "no frame" case; one of the steps inside gave NULL). LOG ONLY: inside an RpClumpClone (11403's hook), each step that
+// gives NULL is logged: the new clump (0x255728), the frame hierarchy copy (RwFrameCloneHierarchy 0x2260A8), the
+// atomic copy (RpAtomicClone 0x255558) and the new atomic in it (0x2552E0); and anywhere, each _malloc_r 0x31D0D8 that
+// gives NULL (size asked). At most 40 lines each. PS2X_11404_OFF=1: no log.
+static int g_ps2xInClone11404 = 0; // game thread only (RpClumpClone runs there)
+struct Step11404
+{
+    uint32_t addr;
+    const char *name;
+    PS2Runtime::GameFunction orig;
+    int lines;
+};
+static Step11404 g_ps2xSteps11404[] = {
+    {0x255728u, "new clump (0x255728)", nullptr, 0},
+    {0x2260A8u, "frame hierarchy copy (RwFrameCloneHierarchy 0x2260A8)", nullptr, 0},
+    {0x255558u, "atomic copy (RpAtomicClone 0x255558)", nullptr, 0},
+    {0x2552E0u, "new atomic (0x2552E0)", nullptr, 0},
+};
+template <int K>
+static void ps2xStepHook11404(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+{
+    Step11404 &st = g_ps2xSteps11404[K];
+    const uint32_t a0 = getRegU32(ctx, 4), ra = getRegU32(ctx, 31);
+    st.orig(rdram, ctx, rt);
+    if (g_ps2xInClone11404 > 0 && getRegU32(ctx, 2) == 0u && st.lines < 40)
+    {
+        ++st.lines;
+        std::fprintf(stderr, "[fixes] port 11404: inside RpClumpClone: %s gave NULL (a0 0x%X, from 0x%X)\n", st.name, a0, ra);
+    }
+}
+static PS2Runtime::GameFunction g_ps2xMalloc11404 = nullptr;
+static void ps2xMallocHook11404(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+{
+    const uint32_t bytes = getRegU32(ctx, 5), ra = getRegU32(ctx, 31);
+    g_ps2xMalloc11404(rdram, ctx, rt);
+    static int s_lines = 0;
+    if (getRegU32(ctx, 2) == 0u && s_lines < 40)
+    {
+        ++s_lines;
+        std::fprintf(stderr, "[fixes] port 11404: _malloc_r(%u bytes) gave NULL, from 0x%X%s\n", bytes, ra,
+                     g_ps2xInClone11404 > 0 ? " (inside RpClumpClone)" : "");
+    }
+}
+static void ps2xCloneStepsInstall11404(PS2Runtime &runtime)
+{
+    const char *e = std::getenv("PS2X_11404_OFF");
+    if (e && e[0] && e[0] != '0')
+        return (void)std::fprintf(stderr, "[fixes] port 11404: clone step log off (PS2X_11404_OFF)\n");
+    static const PS2Runtime::GameFunction kHooks[] = {&ps2xStepHook11404<0>, &ps2xStepHook11404<1>, &ps2xStepHook11404<2>,
+                                                      &ps2xStepHook11404<3>};
+    int on = 0;
+    for (int k = 0; k < 4; ++k)
+    {
+        g_ps2xSteps11404[k].orig = runtime.lookupFunction(g_ps2xSteps11404[k].addr);
+        if (g_ps2xSteps11404[k].orig && runtime.replaceFunction(g_ps2xSteps11404[k].addr, kHooks[k]))
+            ++on;
+    }
+    g_ps2xMalloc11404 = runtime.lookupFunction(0x31D0D8u);
+    const bool m = g_ps2xMalloc11404 && runtime.replaceFunction(0x31D0D8u, &ps2xMallocHook11404);
+    std::fprintf(stderr, "[fixes] port 11404: %d of 4 clone steps and %s logged when they give NULL (PS2X_11404_OFF=1: off)\n", on,
+                 m ? "_malloc_r" : "NOT _malloc_r");
+}
+static uint32_t ps2xLd32_11403(const uint8_t *rdram, uint32_t a) { return ps2xLd32_11402(rdram, a); }
+static void ps2xClumpCloneHook11403(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+{
+    const uint32_t src = getRegU32(ctx, 4), ra = getRegU32(ctx, 31);
+    char before[640];
+    ps2xCloneDescribe11403(rdram, &ps2xLd32_11403, src, before, sizeof before);
+    ++g_ps2xInClone11404;
+    g_ps2xClumpClone11403(rdram, ctx, rt);
+    --g_ps2xInClone11404;
+    if (getRegU32(ctx, 2) != 0u)
+        return;
+    static int s_lines = 0;
+    if (s_lines >= 40)
+        return;
+    ++s_lines;
+    const uint32_t item = g_ps2xSetupItemNow11403;
+    const uint32_t def = item ? ps2xLd32_11402(rdram, item + 0xC8u) : 0u;
+    char a[64] = "-", b[64] = "-", c[64] = "-";
+    if (item)
+    {
+        ps2xName11402(rdram, ps2xLd32_11402(rdram, item + 0xC0u), c, sizeof c);
+        if (def)
+        {
+            ps2xName11402(rdram, ps2xLd32_11402(rdram, def + 0x50u), a, sizeof a);
+            ps2xName11402(rdram, ps2xLd32_11402(rdram, def + 0x54u), b, sizeof b);
+        }
+    }
+    std::fprintf(stderr, "[fixes] port 11403: RpClumpClone(0x%X) gave NULL, from 0x%X; item being set up 0x%X '%s' (definition 0x%X: "
+                 "'%s' / '%s', part +0x64 0x%X, floor +0x68 0x%X); the clump before the copy: %s\n", src, ra, item, c, def, a, b,
+                 def ? ps2xLd32_11402(rdram, def + 0x64u) : 0u, def ? ps2xLd32_11402(rdram, def + 0x68u) : 0u, before);
+}
+static void ps2xCloneFailInstall11403(PS2Runtime &runtime)
+{
+    if (!ps2xCloneFail11403On())
+        return (void)std::fprintf(stderr, "[fixes] port 11403: clone failure log off (PS2X_11403_OFF)\n");
+    g_ps2xClumpClone11403 = runtime.lookupFunction(0x255658u);
+    if (g_ps2xClumpClone11403 && runtime.replaceFunction(0x255658u, &ps2xClumpCloneHook11403))
+        std::fprintf(stderr, "[fixes] port 11403: an RpClumpClone that gives NULL is logged (PS2X_11403_OFF=1: off)\n");
+    else
+        std::fprintf(stderr, "[fixes] port 11403: NOT on (RpClumpClone 0x255658 not found)\n");
+}
+static void ps2xNullClumpInstall11402(PS2Runtime &runtime)
+{
+    if (!ps2xNullClump11402On())
+    {
+        std::fprintf(stderr, "[fixes] port 11402: no-model item log off (PS2X_11402_OFF)\n");
+        return;
+    }
+    g_ps2xSetupItem11402 = runtime.lookupFunction(0x191B50u); // after 4405's hook (if on), so both run
+    if (g_ps2xSetupItem11402 && runtime.replaceFunction(0x191B50u, &ps2xSetupItemHook11402))
+        std::fprintf(stderr, "[fixes] port 11402: items set up with no part model are logged (PS2X_11402_OFF=1: off)\n");
+    else
+        std::fprintf(stderr, "[fixes] port 11402: NOT on (SetupItem_191B50 0x191B50 not found)\n");
+}
+// port 11405 (autotest runs 016-030, PSP Vulkan: Level Select DARK STREETS froze because the game heap was full; see
+// native/ps2x_heaproom_11405.h): the game heap has no PS2 limit. Before each _sbrk_r 0x31F6D8 (the call the game's
+// malloc makes, 9715's plain C too) the window opens enough for it; after it, passing the PS2's size and refusals
+// are logged.
+static PS2Runtime::GameFunction g_ps2xSbrk11405 = nullptr;
+static void ps2xSbrkHook11405(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+{
+    const uint32_t increment = getRegU32(ctx, 5); // _sbrk_r(reent, increment)
+    uint32_t heapEnd = 0;
+    std::memcpy(&heapEnd, rdram + 0x687544u, 4); // newlib's heap end
+    ps2xHeapBeforeSbrk11405(heapEnd, increment);
+    g_ps2xSbrk11405(rdram, ctx, rt);
+    const bool refused = getRegU32(ctx, 2) == 0xFFFFFFFFu;
+    std::memcpy(&heapEnd, rdram + 0x687544u, 4);
+    char line[256];
+    if (ps2xHeapAfterSbrk11405(heapEnd, increment, refused ? 1 : 0, line, sizeof line))
+        std::fprintf(stderr, "%s\n", line);
+}
+static void ps2xHeapRoomInstall11405(PS2Runtime &runtime)
+{
+    if (!ps2xHeapRoomOn11405())
+        return;
+    g_ps2xSbrk11405 = runtime.lookupFunction(0x31F6D8u);
+    if (!(g_ps2xSbrk11405 && runtime.replaceFunction(0x31F6D8u, &ps2xSbrkHook11405)))
+        std::fprintf(stderr, "[mem] port 11405: _sbrk_r 0x31F6D8 not found: the game heap stays at the PS2's size\n");
 }
 // port 15031 (12-26: "the shadows aren't corrected for the floating pickups, they're still showing their old
 // position and it still takes a while for it to drop the item"; build 844's log has no 15030 line at all and 15019
@@ -8250,6 +11005,155 @@ static void mapAdd4416(const uint8_t *rdram, Ps2xIm2DCall &c, std::vector<float>
     ps2xUi2DCallsAddOwn(std::move(c));
 }
 static PS2Runtime::GameFunction g_ps2xMapQuads4416 = nullptr, g_ps2xMapPacket4416 = nullptr;
+// port 11900: THE MAP SCREEN'S TILES FROM WHOLE MAP PICTURES (12-23: "a better map joiner, our own that is better
+// than the normal one, so there's no lines and it's a lot more clear looking when zoomed out"). Each layer of the map
+// (32-pixel tiles, 16-pixel tiles) is joined once per map into one picture (native/ps2x_mapjoin_11900.c), with
+// mipmaps. The tiles keep the game's own screen corners (AddSprite_1958D0's, so the same places and edges), but each
+// corner's texel is now where that screen point lies on the whole map (map x = screen / 0x338BAC + 0x338BA4): one
+// smooth mapping over the whole layer, so a tile's edge reads the tile next to it on the map, never another atlas
+// cell. The zoomed-out 16-pixel layer's second copy (AddSprite's `twice`, 8 down and right) reads the place of the
+// copy it follows. Drawn smaller than a texel a pixel, the picture's smaller copies are read (trilinear), so the map
+// stays clear zoomed out; bigger, nearest as before (the PS2's look). The pictures go when no map has been drawn for
+// 300 shown frames. PS2X_11900_OFF=1: the tiles from the atlas, as before
+struct MapJoin11900
+{
+    std::mutex m;
+    std::shared_ptr<const Ps2xUi2DTexture> tex[2];
+    uint64_t hash[2] = {}, seen[2] = {~0ull, ~0ull};
+    int mapW[2] = {}, mapH[2] = {};
+    uint64_t lastDraw = 0, framesIdle = 0;
+    std::shared_ptr<const Ps2xUi2DTexture> labelTex;   // port 11901: the map's words, drawn sharp
+    std::vector<Ps2xMapLabelQuad11901> labels;         // port 11901: where each word goes
+    int labelMode = -1;                                // port 11901: whether the 16-pixel picture was made with them
+    uint64_t labelsDrawn = ~0ull;                      // port 11901: the map draw they were last drawn with
+};
+// port 11901: THE MAP SCREEN'S WORDS DRAWN SHARP (native/ps2x_maplabels_11901.h says what and why), under HD FONTS
+static bool mapLabelsWanted11901()
+{
+    return ps2xMapLabels11901On() && ps2xHdFontMode() == 1;
+}
+// port 11901: the label list and letters of the joined 16-pixel picture rgba (w x h): its old words made clear there
+static void mapLabelsLoad11901(MapJoin11900 &j, std::vector<uint8_t> &rgba, int w, int h)
+{
+    j.labelTex.reset();
+    j.labels.clear();
+    j.labelsDrawn = ~0ull;
+    j.labelMode = mapLabelsWanted11901() ? 1 : 0;
+    if (j.labelMode == 0)
+        return;
+    const uint64_t key = ps2xMapLabelsKey11901(rgba.data(), w, h);
+    char name[24];
+    std::snprintf(name, sizeof name, "%016llx", static_cast<unsigned long long>(key));
+    const std::string dir = ps2xUserDir() + "gamedata/map_labels/";
+    std::string text;
+    {
+        std::ifstream in(dir + name + ".txt", std::ios::binary);
+        if (in)
+            text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    int aw = 0, ah = 0;
+    const int n = text.empty() ? -1 : ps2xMapLabelsParse11901(text.data(), text.size(), nullptr, w, h, &aw, &ah, nullptr, 0);
+    if (n <= 0)
+    {
+        std::fprintf(stderr, "[fixes] port 11901: no map words for this map (gamedata\\map_labels\\%s.txt %s): its own words\n", name,
+                     text.empty() ? "not found" : "not a label list");
+        return;
+    }
+    gfx::Image img = gfx::LoadImage((dir + name + ".png").c_str());
+    if (!img.data || img.format != gfx::PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 || img.width != aw || img.height != ah)
+    {
+        std::fprintf(stderr, "[fixes] port 11901: gamedata\\map_labels\\%s.png %s (wants %dx%d RGBA): the map keeps its own words\n", name,
+                     img.data ? "is the wrong size or kind" : "not read", aw, ah);
+        if (img.data)
+            gfx::UnloadImage(img);
+        return;
+    }
+    j.labels.resize(static_cast<size_t>(n));
+    ps2xMapLabelsParse11901(text.data(), text.size(), rgba.data(), w, h, &aw, &ah, j.labels.data(), n);
+    auto t = std::make_shared<Ps2xUi2DTexture>();
+    t->key = 0x1191000000000000ull | (key & 0x0000FFFFFFFFFFFFull);
+    t->width = aw;
+    t->height = ah;
+    t->mips11900 = true; // (smooth, with smaller copies, as the joined map)
+    const uint8_t *src = static_cast<const uint8_t *>(img.data);
+    t->rgba.assign(src, src + static_cast<size_t>(aw) * ah * 4u);
+    gfx::UnloadImage(img);
+    ps2xMapLabelsAlpha11901(t->rgba.data(), static_cast<size_t>(aw) * ah);
+    j.labelTex = t;
+    std::fprintf(stderr, "[fixes] port 11901: map words drawn sharp: %d from gamedata\\map_labels\\%s.png (%dx%d)\n", n, name, aw, ah);
+}
+static MapJoin11900 &mapJoin11900()
+{
+    static MapJoin11900 j;
+    return j;
+}
+static std::shared_ptr<const Ps2xUi2DTexture> mapJoinTex11900(const uint8_t *rdram, int layer, int &mapW, int &mapH)
+{
+    if (layer < 0 || layer > 1 || !ps2xMapJoin11900On())
+        return nullptr;
+    const uint32_t at = ps2xRamOff9711(0x6CBF80u);
+    if (at + PS2X_MAPJOIN_FILE_BYTES_11900 > g_ps2xRamBytes9711)
+        return nullptr;
+    const uint8_t *cmi = rdram + at;
+    MapJoin11900 &j = mapJoin11900();
+    std::lock_guard<std::mutex> lock(j.m);
+    const uint64_t draw = g_mapDraws6801.load(std::memory_order_relaxed);
+    j.lastDraw = draw;
+    j.framesIdle = 0;
+    if (j.seen[layer] != draw || !j.tex[layer]) // (once a map draw: the file hashed, about 180 KB)
+    {
+        j.seen[layer] = draw;
+        const uint64_t h = ps2xMapJoinHash11900(cmi);
+        if (!j.tex[layer] || h != j.hash[layer] || (layer == 1 && j.labelMode != (mapLabelsWanted11901() ? 1 : 0))) // (port 11901: or HD FONTS changed)
+        {
+            int tw = 0, th = 0, mw = 0, mh = 0;
+            if (!ps2xMapJoinSize11900(cmi, layer, &tw, &th, &mw, &mh))
+            {
+                j.tex[layer].reset();
+                return nullptr;
+            }
+            auto t = std::make_shared<Ps2xUi2DTexture>();
+            t->key = 0x1190000000000000ull | (static_cast<uint64_t>(layer) << 44) | (h & 0x00000FFFFFFFFFFFull);
+            t->width = tw;
+            t->height = th;
+            t->mips11900 = true;
+            t->rgba.assign(static_cast<size_t>(tw) * th * 4u, 0u);
+            if (!ps2xMapJoinBuild11900(cmi, layer, t->rgba.data()))
+            {
+                j.tex[layer].reset();
+                return nullptr;
+            }
+            if (layer == 1)
+                mapLabelsLoad11901(j, t->rgba, tw, th); // port 11901 (before it is shared: its old words made clear)
+            j.tex[layer] = t;
+            j.hash[layer] = h;
+            j.mapW[layer] = mw;
+            j.mapH[layer] = mh;
+            std::fprintf(stderr, "[fixes] port 11900: map %s layer joined into one %dx%d picture (%dx%d map pixels, hash %llx)\n",
+                         layer == 0 ? "32-pixel" : "16-pixel", tw, th, mw, mh, static_cast<unsigned long long>(h));
+        }
+    }
+    mapW = j.mapW[layer];
+    mapH = j.mapH[layer];
+    return j.tex[layer];
+}
+// port 11900: a shown frame; the joined pictures go once no map has been drawn for 300 of them
+static void mapJoinTick11900()
+{
+    MapJoin11900 &j = mapJoin11900();
+    std::lock_guard<std::mutex> lock(j.m);
+    if (!j.tex[0] && !j.tex[1])
+        return;
+    if (++j.framesIdle < 300u)
+        return;
+    j.tex[0].reset();
+    j.tex[1].reset();
+    j.seen[0] = j.seen[1] = ~0ull;
+    j.labelTex.reset(); // port 11901
+    j.labels.clear();
+    j.labelMode = -1;
+    std::fprintf(stderr, "[fixes] port 11900: map closed, joined map pictures freed\n");
+}
 static void mapOrigin4416(const uint8_t *rdram, float &left, float &top)
 {
     uint64_t rect = 0;
@@ -8282,15 +11186,60 @@ static void ps2xMapQuadsHook4416(uint8_t *rdram, R5900Context *ctx, PS2Runtime *
         mapOrigin4416(rdram, left, top);
         const float white[4] = {255.0f, 255.0f, 255.0f, 255.0f}; // (RGBAQ 0x80808080, left by the background packet)
         std::vector<float> uv;
-        for (int32_t k = 0; k < n; ++k)
+        int mapW11900 = 0, mapH11900 = 0;
+        std::shared_ptr<const Ps2xUi2DTexture> join11900 =
+            callsOnly4416() && (which == 0 || which == 1) ? mapJoinTex11900(rdram, which, mapW11900, mapH11900) : nullptr;
+        if (join11900 && mapW11900 > 0 && mapH11900 > 0) // port 11900: from the joined picture
         {
-            const uint32_t q = base + static_cast<uint32_t>(k) * 0x20u;
-            const float p[4] = {(ld16(q + 8u) - left) / 16.0f, (ld16(q + 0xAu) - top) / 16.0f, (ld16(q + 0x18u) - left) / 16.0f,
-                                (ld16(q + 0x1Au) - top) / 16.0f};
-            const float t[4] = {ld16(q) / 16.0f, ld16(q + 2u) / 16.0f, ld16(q + 0x10u) / 16.0f, ld16(q + 0x12u) / 16.0f};
-            mapSprite4416(c, uv, p, t, white, size, size);
+            auto ldf = [&](uint32_t a) { float v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
+            const float sx = ldf(0x338BACu), sy = ldf(0x338BB0u), ox = ldf(0x338BA4u), oy = ldf(0x338BA8u);
+            const bool twice = which == 1 && sx < 5.6f; // (DrawMapView: the 16-pixel tiles twice when zoomX x 16 < 5.6)
+            const float tw = static_cast<float>(join11900->width), th = static_cast<float>(join11900->height);
+            const float ku = tw / static_cast<float>(mapW11900), kv = th / static_cast<float>(mapH11900);
+            if (sx > 0.0f && sy > 0.0f)
+            {
+                c.clamp = 0x5u; // (CLAMP both ways: the whole map, nothing beyond it)
+                for (int32_t k = 0; k < n; ++k)
+                {
+                    const uint32_t q = base + static_cast<uint32_t>(k) * 0x20u;
+                    const float x0 = ld16(q + 8u), y0 = ld16(q + 0xAu), x1 = ld16(q + 0x18u), y1 = ld16(q + 0x1Au);
+                    float back = 0.0f; // (AddSprite's second copy is 8 on from the first: it reads the first's place)
+                    if (twice && (k & 1) != 0)
+                    {
+                        const uint32_t pq = q - 0x20u;
+                        if (ld16(q) == ld16(pq) && ld16(q + 2u) == ld16(pq + 2u) && x0 == ld16(pq + 8u) + 8.0f && y0 == ld16(pq + 0xAu) + 8.0f)
+                            back = 8.0f;
+                    }
+                    const float p[4] = {(x0 - left) / 16.0f, (y0 - top) / 16.0f, (x1 - left) / 16.0f, (y1 - top) / 16.0f};
+                    const float t[4] = {((x0 - back) / sx + ox) * ku, ((y0 - back) / sy + oy) * kv, ((x1 - back) / sx + ox) * ku,
+                                        ((y1 - back) / sy + oy) * kv};
+                    mapSprite4416(c, uv, p, t, white, tw, th);
+                }
+                if (!c.tris.empty())
+                {
+                    auto pk = std::make_shared<Ps2xUi2DPick>();
+                    pk->tex = join11900;
+                    pk->uv = std::move(uv);
+                    pk->by = "joined map (port 11900)";
+                    c.pick = std::move(pk);
+                    ps2xUi2DCallsAddOwn(std::move(c));
+                }
+            }
+            else
+                join11900.reset();
         }
-        mapAdd4416(rdram, c, uv, which);
+        if (!join11900)
+        {
+            for (int32_t k = 0; k < n; ++k)
+            {
+                const uint32_t q = base + static_cast<uint32_t>(k) * 0x20u;
+                const float p[4] = {(ld16(q + 8u) - left) / 16.0f, (ld16(q + 0xAu) - top) / 16.0f, (ld16(q + 0x18u) - left) / 16.0f,
+                                    (ld16(q + 0x1Au) - top) / 16.0f};
+                const float t[4] = {ld16(q) / 16.0f, ld16(q + 2u) / 16.0f, ld16(q + 0x10u) / 16.0f, ld16(q + 0x12u) / 16.0f};
+                mapSprite4416(c, uv, p, t, white, size, size);
+            }
+            mapAdd4416(rdram, c, uv, which);
+        }
     }
     g_mapQuads6804.fetch_add(1, std::memory_order_relaxed); // port 6804
     g_ps2xMapQuads4416(rdram, ctx, rt);
@@ -8365,12 +11314,73 @@ static bool fix6800On()
     return v;
 }
 static PS2Runtime::GameFunction g_ps2xMapView6804 = nullptr;
+// port 11901: once DrawMapView_195C18 has drawn the joined 16-pixel tiles (port 11900) this map draw, the map's words
+// as one more 2D call, after every tile (so in the map screen's held draw, 6800, before the items and tags). A word's
+// map rectangle goes to the screen as the tiles do: screen x = (map x - [0x338BA4]) * [0x338BAC] (DrawMapView left the
+// view there with the frame's offset in it), less the offset 0x6B34D8, / 16. Smooth (TEX1 linear) with the letters'
+// smaller copies; blended as the tiles (0x44), white vertices (the letters carry the ink's colour)
+static void mapLabelsDraw11901(uint8_t *rdram, uint32_t ra)
+{
+    if (!callsOnly4416())
+        return;
+    std::shared_ptr<const Ps2xUi2DTexture> tex;
+    std::vector<Ps2xMapLabelQuad11901> labels;
+    {
+        MapJoin11900 &j = mapJoin11900();
+        std::lock_guard<std::mutex> lock(j.m);
+        const uint64_t draw = g_mapDraws6801.load(std::memory_order_relaxed);
+        if (!j.labelTex || j.labels.empty() || !j.tex[1] || j.seen[1] != draw || j.labelsDrawn == draw)
+            return; // (no words, or this draw didn't use the joined 16-pixel picture, or done)
+        j.labelsDrawn = draw;
+        tex = j.labelTex;
+        labels = j.labels;
+    }
+    auto ldf = [&](uint32_t a) { float v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
+    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
+    const float sx = ldf(0x338BACu), sy = ldf(0x338BB0u), ox = ldf(0x338BA4u), oy = ldf(0x338BA8u);
+    if (!(sx > 0.0f) || !(sy > 0.0f))
+        return;
+    float left = 0, top = 0;
+    mapOrigin4416(rdram, left, top);
+    Ps2xIm2DCall c;
+    c.entry = 0x195C18u;
+    c.from = ra;
+    c.prim = 3;
+    c.raster = ld32(0x338B9Cu);
+    c.vertexAlpha = 1;
+    c.alpha = 0x44u;
+    c.test = 0x30002u;
+    c.tex1 = 0x241u; // (linear both ways, as the paper)
+    c.clamp = 0x5u;
+    c.zbuf = 0u;
+    const float white[4] = {255.0f, 255.0f, 255.0f, 255.0f};
+    const float tw = static_cast<float>(tex->width), th = static_cast<float>(tex->height);
+    std::vector<float> uv;
+    for (const Ps2xMapLabelQuad11901 &q : labels)
+    {
+        const float p[4] = {((q.mx0 - ox) * sx - left) / 16.0f, ((q.my0 - oy) * sy - top) / 16.0f, ((q.mx1 - ox) * sx - left) / 16.0f,
+                            ((q.my1 - oy) * sy - top) / 16.0f};
+        if (p[2] < -64.0f || p[3] < -64.0f || p[0] > 1024.0f || p[1] > 1024.0f)
+            continue; // (well off the screen)
+        const float t[4] = {q.ax0, q.ay0, q.ax1, q.ay1};
+        mapSprite4416(c, uv, p, t, white, tw, th);
+    }
+    if (c.tris.empty())
+        return;
+    auto pk = std::make_shared<Ps2xUi2DPick>();
+    pk->tex = std::move(tex);
+    pk->uv = std::move(uv);
+    pk->by = "map words (port 11901)";
+    c.pick = std::move(pk);
+    ps2xUi2DCallsAddOwn(std::move(c));
+}
 static void ps2xMapViewHook6804(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) // port 6804
 {
     g_mapDraws6801.fetch_add(1u, std::memory_order_relaxed); // (6801: a new map draw: the textures checked again)
     g_mapView6804.fetch_add(1, std::memory_order_relaxed);
     g_ps2xMapView6804(rdram, ctx, rt);
     g_mapView6804.fetch_sub(1, std::memory_order_relaxed);
+    mapLabelsDraw11901(rdram, getRegU32(ctx, 31)); // port 11901: the map's words over its tiles
 }
 static PS2Runtime::GameFunction g_ps2xSpriteMenu6800 = nullptr;
 static void ps2xSpriteMenuHook6800(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
@@ -8399,6 +11409,9 @@ static void ps2xMap4416Install(PS2Runtime &runtime)
     const bool a = g_ps2xMapQuads4416 && runtime.replaceFunction(0x1957F8u, &ps2xMapQuadsHook4416);
     const bool b = g_ps2xMapPacket4416 && runtime.replaceFunction(0x1E7280u, &ps2xMapPacketHook4416);
     std::fprintf(stderr, "[fixes] port 4416: the town map's own GS packets added as 2D calls (tiles %d, background %d)\n", a ? 1 : 0, b ? 1 : 0);
+    std::fprintf(stderr, "[fixes] port 11900: map tiles drawn from whole joined map pictures (%s)\n", ps2xMapJoin11900On() ? "on" : "off");
+    std::fprintf(stderr, "[fixes] port 11901: map words drawn sharp with HD FONTS (%s)\n",
+                 !ps2xMapLabels11901On() ? "off: PS2X_11901_OFF" : !ps2xMapJoin11900On() ? "off: needs port 11900" : "on");
     if (fix6804On()) // port 6804
     {
         g_ps2xMapView6804 = runtime.lookupFunction(0x195C18u);
@@ -9825,13 +12838,67 @@ struct Snap4833Req
     int tries = 0;
     uint64_t flip7620 = 0; // port 7620: the game's flip count when a 4879 wipe still was asked for (0: any picture)
     bool pause8131 = false; // port 8131: a pause / inventory still (4833), not a door wipe's (4879)
+    bool held11501 = false; // port 11501: already kept back one picture for 7626's copy
 };
+// port 11501 (12-23, Linux Vulkan play-through: "disappearing status screen", "inventory items occasionally go
+// over status screen"). The 12-20 log: 7 of the run's pause / inventory stills (keys 0x1000+) and 18 door wipe stills
+// were made by 7624's fallback (a kept page picture 1-3 flips old, sometimes from the other page) instead of 7626's
+// "picture on screen". 7626 copies the picture on screen at the START of a window picture, only when a still is
+// already waiting then and only when that picture has the window picture's size; the still itself is made later in
+// the same window picture. A still the game asked for after that point (it runs on its own thread), or one asked while
+// the picture's shape changed (gameplay at the screen's 16:10 shape, menus at 16:9), found no copy and fell to 7624,
+// whose page pictures can be the menu or the 3D pickup screen. Now 7626 also copies a picture of another size
+// (stretched, as 7307 does for the STATUS box), and a still that arrives after the copy point waits one window picture
+// (once), so the next one copies the picture on screen for it. Log "port 11501" (counts). Plain C. PS2X_11501_OFF=1: as before
+static int on11501(void)
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *e = std::getenv("PS2X_11501_OFF");
+        on = (e && e[0] == '1') ? 0 : 1;
+        std::fprintf(stderr, "[ui2d] port 11501: pause and door stills always from the picture on screen (other sizes stretched, a late ask waits one picture)%s\n",
+                     on ? " (PS2X_11501_OFF=1: off)" : " - OFF (PS2X_11501_OFF)");
+    }
+    return on;
+}
+static unsigned long long g_stretched11501 = 0ull, g_held11501 = 0ull, g_fell11501 = 0ull;
+static void log11501(const char *what)
+{
+    static int logs = 0;
+    if (logs < 40)
+    {
+        ++logs;
+        std::fprintf(stderr, "[ui2d] port 11501: %s (so far: %llu stretched copies, %llu stills kept back a picture, %llu still made by 7624)\n", what,
+                     g_stretched11501, g_held11501, g_fell11501);
+    }
+}
 // port 8131: whether the last picture the window drew had the game's 3D (window thread only)
 static bool g_lastShown3D8131 = true;
 // port 9200 (12-14: "item showing up in status screen came back"): whether the last picture the window drew had
 // the item viewer's 3D in it (the 3D pickup screen, the examine view), and a copy of that picture taken just before the
 // item was drawn over it (window thread only)
 static bool g_lastShownItem9200 = false;
+// port 11503 (12-25, Windows 697 log: "the status screen item replacement came back"). The STATUS picture is the
+// game's pause still (4833, key 0x1000), made once when the inventory opens. 5908 let every pause still go at a loading
+// screen, also one whose raster the open inventory was still drawing (12-25 log: "loading screen 2: 5 stills freed" at
+// 153 s with the inventory up since 151 s). The STATUS draw then found no picture of key 0x1000, and 7604 (meant for a
+// door fade's frame-page copy) took the first picture it found instead: an item photo (4837, key 0x2001): "no picture
+// of FRAME 0x1000: buffer 0x2001's used". Now 5908 keeps the stills whose key still belongs to a raster (5906's live
+// check), and 7604 only stands in a frame page's picture for a frame page's copy (keys under 0x1000), never a still or
+// a photo for another. Log "[ui2d] port 11503: ...". PS2X_11503_OFF=1: as before
+static bool on11503()
+{
+    static const bool o = []
+    {
+        const char *e = std::getenv("PS2X_11503_OFF");
+        const bool on = !(e && *e == '1');
+        std::fprintf(stderr, "[ui2d] port 11503: a still the open menu still draws stays through a loading screen, and a missing still is never swapped for "
+                             "another picture%s\n", on ? " (PS2X_11503_OFF=1: as before)" : " is OFF");
+        return on;
+    }();
+    return o;
+}
 // port 14100 (12-25, Windows laptop: "There is a stuck frame during loading screen sometimes again"; "it looks like
 // #2, it can be a previous room or another room before that in the image"; "it has been fixed before so this is a
 // regression"). Every door / area wipe keeps its still under one key, 0x2000 + buffer A (always 0x20E0), and
@@ -9889,30 +12956,6 @@ static uint32_t g_snap4833Next = 0;
 static std::atomic<uint64_t> g_snap4833Pause{0}, g_snap4833Items{0};
 static thread_local int t_snap4833Lights = 0;
 static PS2Runtime::GameFunction g_ps2xShrinkFrame4833 = nullptr, g_ps2xUpdateLights4833 = nullptr;
-// port 7636 (12-09: track the real pause transition, not the 3D): 7634 waited for frames without 3D, but the
-// pause screen keeps the world behind it, so it never fired. What the game really does when the pause (or inventory)
-// screen opens: the per-frame step 0x1D8458 (named "Pause" in old notes, but it runs every frame and 0x339D9C counts
-// frames) shrinks the frame page into the pause background rasters (0x1E45A8 on each raster of 0x6F89C8, *0x339DA8 of
-// them) once, as the screen opens -- 4833's still. LOG ONLY: the first such still after 0.5 s without one gives
-// "[pad] port 7636: pause/inventory screen opened at T s (controller START N ms before, game read START M ms before)",
-// 100 lines max. PS2X_7636_OFF=1: nothing.
-extern std::atomic<int64_t> g_ps2xPadStartAt7634, g_ps2xGameStartAt7634;
-static void pauseOpened7636()
-{
-    static const bool s_on = [] { const char *e = std::getenv("PS2X_7636_OFF"); return !(e && e[0] && e[0] != '0'); }();
-    static int64_t s_last = 0;
-    static int s_lines = 0;
-    if (!s_on)
-        return;
-    const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    const bool first = s_last == 0 || now - s_last > 500000000ll;
-    s_last = now;
-    if (!first || s_lines++ >= 100)
-        return;
-    const int64_t pad = g_ps2xPadStartAt7634.load(std::memory_order_relaxed), read = g_ps2xGameStartAt7634.load(std::memory_order_relaxed);
-    std::fprintf(stderr, "[pad] port 7636: pause/inventory screen opened at %.2f s (controller START %.0f ms before, game read START %.0f ms before)\n",
-                 app::GetTime(), pad ? static_cast<double>(now - pad) / 1e6 : -1.0, read ? static_cast<double>(now - read) / 1e6 : -1.0);
-}
 static void ps2xShrinkFrameHook4833(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
 {
     const uint32_t raster = ps2xRamOff9711(getRegU32(ctx, 4));
@@ -9920,9 +12963,6 @@ static void ps2xShrinkFrameHook4833(uint8_t *rdram, R5900Context *ctx, PS2Runtim
         g_snap4833Items.fetch_add(1);
     else if (raster != 0u)
     {
-        pauseOpened7636(); // port 7636
-        { void ps2xPauseOpened7639(); ps2xPauseOpened7639(); } // port 7639
-        { void ps2xPauseOpened7641(); ps2xPauseOpened7641(); } // port 7641
         uint64_t frame = 0;
         std::memcpy(&frame, rdram + 0x6B34C8u, 8);
         Snap4833Req q;
@@ -10948,12 +13988,22 @@ static void pixels4868(const uint8_t *rdram, uint32_t raster)
         return;
     // the texture name: a picture of another size is an older raster's
     {
-        const std::string name = ps2xLibrwRasterName(raster);
+        // port 12419: the name and its lower case go into strings kept per thread (this runs for every textured 2D
+        // call: two new strings each time before). PS2X_12419_OFF=1: new strings, as before
+        static const bool keep12419 = [] { const char *e = std::getenv("PS2X_12419_OFF"); return !(e && e[0] == '1'); }();
+        static thread_local std::string t_name12419, t_lower12419;
+        std::string ownName, ownLower;
+        std::string &name = keep12419 ? t_name12419 : ownName;
+        if (keep12419)
+            ps2xLibrwRasterNameInto(raster, name);
+        else
+            name = ps2xLibrwRasterName(raster);
         uint8_t bad = 0u;
         uint32_t pw = 0, ph = 0, rw = 0, rh = 0;
         if (!name.empty())
         {
-            std::string lower;
+            std::string &lower = keep12419 ? t_lower12419 : ownLower;
+            lower.clear();
             for (char ch : name)
                 lower += static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
             if (const auto img = ps2xLibrwPreviewTexture(lower))
@@ -11109,7 +14159,12 @@ static void ps2xOwnTex4831(const uint8_t *rdram, Ps2xIm2DCall &c)
     std::shared_ptr<const std::vector<uint8_t>> page4836 = glyph4857Page(c.raster); // port 4857: the PC's own page first
     if (!page4836)
         page4836 = glyph4836Page(c.raster); // port 4836
-    std::vector<uint8_t> idx(static_cast<size_t>(bw) * static_cast<size_t>(bh));
+    // port 12419: the letter's pixel numbers in a list kept per thread (a new list for every letter before)
+    static const bool keepIdx12419 = [] { const char *e = std::getenv("PS2X_12419_OFF"); return !(e && e[0] == '1'); }();
+    static thread_local std::vector<uint8_t> t_idx12419;
+    std::vector<uint8_t> ownIdx;
+    std::vector<uint8_t> &idx = keepIdx12419 ? t_idx12419 : ownIdx;
+    idx.assign(static_cast<size_t>(bw) * static_cast<size_t>(bh), 0u);
     uint64_t key = 0xCBF29CE484222325ull ^ (static_cast<uint64_t>(bw) << 32 | static_cast<uint64_t>(bh));
     for (int y = 0; y < bh; ++y)
         for (int x = 0; x < bw; ++x)
@@ -11336,31 +14391,6 @@ extern std::atomic<uint64_t> g_ps2xStatIdleNs, g_ps2xStatGfxWaitNs; // ps2_vif1_
 extern std::atomic<uint64_t> g_ps2xAudioSlowed4805, g_ps2xAudioCut4805;
 extern std::atomic<bool> g_ps2xFastForward;
 uint64_t g_ps2xWin7627[4] = {}; // window thread: 3D pictures, without a level, fog off, fog black (librwPreviewRender)
-uint64_t g_ps2xModels7628[2] = {}; // port 7628 (window thread): models drawn with fog on, of them with BLACK fog (0234's setFog)
-// port 7628 TEST (12-09: "hardcode a bright fog color and disable any dynamic fog-color updates. If the fog no
-// longer turns black during the stutter, you've narrowed it down to the environment/fog data update path"): a line
-// "fog_test_colour=1" in test_7618.txt in the game's folder (ps2xUserDir(), as 7619 reads it) draws ALL fog (the room's
-// and each model's) bright magenta, whatever the game set. The logs still show the game's own colours. Off by default
-bool ps2xFogTest7628()
-{
-    static const bool on = []
-    {
-        bool o = false;
-        const std::string path = ps2xUserDir() + "test_7618.txt";
-        if (FILE *f = std::fopen(path.c_str(), "rb"))
-        {
-            char line[128];
-            while (std::fgets(line, sizeof line, f))
-                if (std::strncmp(line, "fog_test_colour=1", 17) == 0)
-                    o = true;
-            std::fclose(f);
-        }
-        std::fprintf(stderr, "[librw] port 7628: fog colour test %s (fog_test_colour=1 in %s)\n",
-                     o ? "ON: all fog drawn magenta" : "off", path.c_str());
-        return o;
-    }();
-    return on;
-}
 bool ps2xOn7627()
 {
     static const bool on = []
@@ -11551,78 +14581,6 @@ namespace
     std::atomic<uint64_t> g_pausedFlip7629{0};    // the display flip count then
     std::atomic<int64_t> g_pausedStart7629{0};    // that START press's time
 }
-// port 7633 (12-09: the first pause outdoors "took like 5 seconds"; "controller button, the game kept running,
-// pressed it a few times"). 7630/7631's run: every START the game read paused within 0.1 s, so the presses before were
-// never in the pad data the game read. LOG ONLY: the controller itself, read with XInput on the window thread (Windows;
-// System32's xinput1_4.dll loaded through ps2x_dynlib (port 6400's one loader), the game's own pad path untouched): each START press and release
-// on any of the 4 controllers, with the time and how long it was held: "[pad] port 7633: controller N START down at
-// T s" / "... up at T s (held N ms)". Compared with 7630's "START read by the game at T s" lines this shows whether a
-// press reached the game. At most 200 lines. PS2X_7633_OFF=1: nothing.
-#include "platform/ps2x_dynlib.h" // port 7633
-std::atomic<int64_t> g_ps2xPadStartAt7634{0}; // port 7634: steady ns of the controller's last START press (7633's XInput)
-void ps2xXInputStart7633()
-{
-#if defined(_WIN32)
-    struct Pad7633
-    {
-        uint32_t packet;
-        uint16_t buttons;
-        uint8_t lt, rt;
-        int16_t lx, ly, rx, ry;
-    };
-    using GetState = uint32_t(__stdcall *)(uint32_t, Pad7633 *);
-    static GetState s_get = []() -> GetState
-    {
-        const char *e = std::getenv("PS2X_7633_OFF");
-        if (e && e[0] && e[0] != '0')
-        {
-            std::fprintf(stderr, "[pad] port 7633: controller START log off (PS2X_7633_OFF)\n");
-            return nullptr;
-        }
-        const char *root = std::getenv("SystemRoot");
-        const std::string sys = std::string(root && *root ? root : "C:\\Windows") + "\\System32\\";
-        void *dll = ps2x::platform::loadLibrary(sys + "xinput1_4.dll");
-        if (!dll)
-            dll = ps2x::platform::loadLibrary(sys + "xinput9_1_0.dll");
-        GetState f = dll ? reinterpret_cast<GetState>(ps2x::platform::librarySymbol(dll, "XInputGetState")) : nullptr;
-        std::fprintf(stderr, "[pad] port 7633: controller START log %s\n", f ? "on (XInput)" : "off (no XInput)");
-        return f;
-    }();
-    if (!s_get)
-        return;
-    static bool s_down[4] = {};
-    static double s_at[4] = {};
-    static int s_lines = 0;
-    static double s_check[4] = {};
-    const double now = app::GetTime();
-    for (uint32_t i = 0; i < 4u; ++i)
-    {
-        if (!s_down[i] && s_check[i] > now) // (a controller not plugged in is asked again only once a second)
-            continue;
-        Pad7633 st{};
-        if (s_get(i, &st) != 0u)
-        {
-            s_check[i] = now + 1.0;
-            continue;
-        }
-        const bool down = (st.buttons & 0x0010u) != 0u; // XINPUT_GAMEPAD_START
-        if (down != s_down[i] && s_lines++ < 200)
-        {
-            if (down)
-                std::fprintf(stderr, "[pad] port 7633: controller %u START down at %.2f s\n", i, now);
-            else
-                std::fprintf(stderr, "[pad] port 7633: controller %u START up at %.2f s (held %.0f ms)\n", i, now, (now - s_at[i]) * 1000.0);
-        }
-        if (down && !s_down[i])
-        {
-            s_at[i] = now;
-            g_ps2xPadStartAt7634.store(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(),
-                                       std::memory_order_relaxed);
-        }
-        s_down[i] = down;
-    }
-#endif
-}
 // main loop (window thread), each window frame: the game's pause count
 void ps2xPause7629(const uint8_t *rdram)
 {
@@ -11637,37 +14595,12 @@ void ps2xPause7629(const uint8_t *rdram)
         s_first = false, s_count = c;
         return;
     }
-    { // port 7630: every START press the game read, with the game's pause-allowed word 0x339D98 then (log only)
-        static uint32_t s_presses = 0;
-        static int s_lines = 0;
-        const uint32_t presses = g_ps2xStartPresses7630.load(std::memory_order_relaxed);
-        if (presses != s_presses && !std::getenv("PS2X_7630_OFF"))
-        {
-            uint32_t allowed = 0;
-            std::memcpy(&allowed, rdram + 0x339D98u, 4);
-            if (s_lines++ < 200)
-                std::fprintf(stderr, "[pad] port 7630: START read by the game at %.2f s (press %u): pausing allowed (0x339D98) = %u, pause count (0x339D9C) %u\n",
-                             app::GetTime(), presses, allowed, c);
-            s_presses = presses;
-        }
-    }
     if (c == s_count)
         return;
     s_count = c;
-    const int64_t now = ns7629();
-    int64_t start = g_ps2xStartAt7629.load(std::memory_order_relaxed);
-    { // port 7630: time from the FIRST START press since the last pause (a press the game ignored counts), up to 60 s
-        const int64_t first = g_ps2xStartFirst7630.exchange(0, std::memory_order_relaxed);
-        if (first != 0 && now - first <= 60000000000ll && !std::getenv("PS2X_7630_OFF"))
-        {
-            if (now - first > 300000000ll)
-                std::fprintf(stderr, "[pad] port 7630: SLOW PAUSE: the game's pause count moved %.0f ms after the first START press (last press %.0f ms before)\n",
-                             static_cast<double>(now - first) / 1e6, start ? static_cast<double>(now - start) / 1e6 : -1.0);
-            start = first;
-        }
-    }
-    if (start == 0 || now - start > 60000000000ll || g_pausedAt7629.load(std::memory_order_relaxed) != 0)
-        return; // (no START before: the count moved for something else, or already timing one)
+    const int64_t now = ns7629(), start = g_ps2xStartAt7629.load(std::memory_order_relaxed);
+    if (start == 0 || now - start > 5000000000ll || g_pausedAt7629.load(std::memory_order_relaxed) != 0)
+        return; // (no START just before: the count moved for something else, or already timing one)
     g_ps2xStartAt7629.store(0, std::memory_order_relaxed);
     g_pausedFlip7629.store(g_ps2xGsDisplayFlips.load(std::memory_order_relaxed), std::memory_order_relaxed);
     g_pausedStart7629.store(start, std::memory_order_relaxed);
@@ -11843,155 +14776,6 @@ namespace
             ++curN;
         }
     }
-}
-// port 7639 (12-09: the full call sequence from START to the pause screen): in the 4:53 PM run the game read
-// START at 71.20 s but the pause screen opened at 74.66 s, the game running normally meanwhile. LOG ONLY: the game
-// thread remembers when it last called each function (a 64K-slot table by address). From each START the game reads
-// until the pause/inventory screen opens (7636) or 6 s pass, every call of a function the game had NOT called in the
-// 2 s before that START is logged once: "[pad] port 7639: +N ms after START: 0xADDR name (from 0xCALLER)", 80 lines a
-// press at most, then "[pad] port 7639: window closed after N ms (pause screen opened / 6 s)". PS2X_7639_OFF=1: nothing.
-namespace
-{
-    // port 7640: was 64K slots by (pc >> 2) & 0xFFFF, so functions 256 KB apart shared a slot and kept "first calling"
-    // each other every frame (the 80 lines ran out in 140 ms). Now one slot per word address below 4 MB (all EE code):
-    // the ms since boot + 1 of the last call, 0 = never.
-    uint32_t g_seen7639[1u << 20];
-    int64_t g_winFrom7639 = 0; // the START read's time while a window is open, else 0
-    int g_winLines7639 = 0;
-    int64_t g_lastStart7639 = 0; // the last START read a window was opened for
-}
-bool ps2xOn7639()
-{
-    static const bool v = [] { const char *e = std::getenv("PS2X_7639_OFF"); return !(e && e[0] && e[0] != '0'); }();
-    return v;
-}
-extern std::atomic<int64_t> g_ps2xGameStartAt7634;
-void ps2xCall7639(uint32_t pc, uint32_t from) // game thread only
-{
-    const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    static const int64_t s_boot = now;
-    uint32_t &slot = g_seen7639[(pc >> 2) & 0xFFFFFu];
-    const bool same = slot != 0u && pc < 0x400000u;
-    const int64_t last = same ? s_boot + (static_cast<int64_t>(slot) - 1) * 1000000ll : 0;
-    slot = static_cast<uint32_t>((now - s_boot) / 1000000ll) + 1u;
-    const int64_t start = g_ps2xGameStartAt7634.load(std::memory_order_relaxed);
-    if (start != 0 && start != g_lastStart7639 && now - start < 6000000000ll)
-    {
-        g_lastStart7639 = start;
-        if (g_winFrom7639 > 0)
-            std::fprintf(stderr, "[pad] port 7639: window closed (another START read)\n");
-        g_winFrom7639 = start, g_winLines7639 = 0;
-        std::fprintf(stderr, "[pad] port 7639: START read at %.2f s: functions first called after it follow\n", app::GetTime() - static_cast<double>(now - start) / 1e9);
-    }
-    if (g_winFrom7639 <= 0)
-        return;
-    if (now - g_winFrom7639 >= 6000000000ll)
-    {
-        std::fprintf(stderr, "[pad] port 7639: window closed after 6 s (no pause screen)\n");
-        g_winFrom7639 = -1;
-        return;
-    }
-    if ((!same || last < g_winFrom7639 - 2000000000ll) && g_winLines7639++ < 80)
-        std::fprintf(stderr, "[pad] port 7639: +%.0f ms after START: 0x%X%s (from 0x%X)\n", static_cast<double>(now - g_winFrom7639) / 1e6, pc,
-                     ps2xGuestNameText(pc).c_str(), from);
-}
-void ps2xPauseOpened7639()
-{
-    if (g_winFrom7639 > 0)
-    {
-        const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-        std::fprintf(stderr, "[pad] port 7639: window closed after %.0f ms (pause screen opened)\n", static_cast<double>(now - g_winFrom7639) / 1e6);
-        g_winFrom7639 = -1;
-    }
-}
-// port 7641 (12-09, first pause outdoors takes 3.5-5 s): 7639's run showed each START press reached the menu
-// code (HandleMenuInput_1B0540 > Close_1AFA18 / EndAction_1AFB78, logic paused / resumed through SelectSet 0x1D6B40 /
-// 0x1D6A78) within 33-36 ms, except the first (532 ms), and the screen came only after the 4th press. LOG ONLY: for 8 s
-// after each START the game read, "[pad] port 7641:" lines with the time since that START for
-//   - HandleMenuInput_1B0540(menu, input, allowed) calls with input != 0, or where the menu's state (+0x150) changed:
-//     state before -> after, input, allowed, +0x248 (busy: returns at once), +0x240, +0x244;
-//   - calls of Close_1AFA18 (pause starts), EndAction_1AFB78 (menu ends), Start_1B2808 (screen window opens / closes),
-//     SelectSet 0x1D6B40 (game logic paused) / 0x1D6A78 (game logic runs), OpenWindow_1EFC50 / 0x1EFD78, and the
-//     pause screen still (7636);
-//   - once a second while the window is open, the menu state, so a wait with nothing happening shows too.
-// 300 lines per START at most. PS2X_7641_OFF=1: nothing.
-bool ps2xOn7641()
-{
-    static const bool v = [] { const char *e = std::getenv("PS2X_7641_OFF"); return !(e && e[0] && e[0] != '0'); }();
-    return v;
-}
-namespace
-{
-    int64_t g_win7641 = 0;   // the START read the window is for, 0 = none
-    int g_lines7641 = 0;
-    int64_t g_tick7641 = 0;  // the last once-a-second line
-    uint32_t g_menu7641 = 0; // the last menu HandleMenuInput_1B0540 got
-    uint32_t rd7641(uint8_t *rdram, uint32_t a)
-    {
-        uint32_t v = 0u;
-        if (a != 0u && (ps2xRamOff9711(a)) + 4u <= g_ps2xRamBytes9711)
-            std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4u);
-        return v;
-    }
-    int64_t now7641()
-    {
-        return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    }
-    // true (ms = time since that START) while a window is open
-    bool win7641(double &ms)
-    {
-        const int64_t now = now7641();
-        const int64_t start = g_ps2xGameStartAt7634.load(std::memory_order_relaxed);
-        if (start != 0 && start != g_win7641 && now - start < 8000000000ll)
-        {
-            g_win7641 = start, g_lines7641 = 0, g_tick7641 = now;
-            std::fprintf(stderr, "[pad] port 7641: START read at %.2f s\n", app::GetTime() - static_cast<double>(now - start) / 1e9);
-        }
-        if (g_win7641 == 0 || now - g_win7641 >= 8000000000ll || g_lines7641 >= 300)
-            return false;
-        ms = static_cast<double>(now - g_win7641) / 1e6;
-        return true;
-    }
-}
-// game thread, from dispatchGuestBranch: before (after == false) and after (HandleMenuInput only) a call of one of the
-// functions above
-void ps2xMenu7641(uint8_t *rdram, uint32_t pc, bool after, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t stateBefore)
-{
-    double ms = 0.0;
-    if (!win7641(ms))
-        return;
-    const int64_t now = now7641();
-    if (now - g_tick7641 >= 1000000000ll)
-    {
-        g_tick7641 = now;
-        ++g_lines7641;
-        std::fprintf(stderr, "[pad] port 7641: +%.0f ms: menu 0x%X state %u (+0x248 %u)\n", ms, g_menu7641,
-                     g_menu7641 ? rd7641(rdram, g_menu7641 + 0x150u) : 0u, g_menu7641 ? rd7641(rdram, g_menu7641 + 0x248u) : 0u);
-    }
-    if (pc == 0x1B0540u)
-    {
-        g_menu7641 = a0;
-        if (!after)
-            return;
-        const uint32_t state = rd7641(rdram, a0 + 0x150u);
-        if (a1 == 0u && state == stateBefore)
-            return;
-        ++g_lines7641;
-        // port 7644: a1 is the queued command (a pointer): print its words {key, data} and how many wait in the ring +0x18
-        const uint32_t ring7644 = rd7641(rdram, a0 + 0x18u);
-        std::fprintf(stderr, "[pad] port 7641: +%.0f ms: HandleMenuInput(menu 0x%X, command 0x%X {%u, 0x%X, 0x%X}, allowed %u): state %u -> %u, +0x248 %u, +0x240 %u, +0x244 %u, ring %u queued\n",
-                     ms, a0, a1, rd7641(rdram, a1), rd7641(rdram, a1 + 4u), rd7641(rdram, a1 + 8u), a2, stateBefore, state, rd7641(rdram, a0 + 0x248u),
-                     rd7641(rdram, a0 + 0x240u), rd7641(rdram, a0 + 0x244u), ring7644 ? rd7641(rdram, ring7644 + 8u) : 0u);
-        return;
-    }
-    if (after)
-        return;
-    const char *what = pc == 0x1AFA18u ? "Close_1AFA18 (pause starts)" : pc == 0x1AFB78u ? "EndAction_1AFB78 (menu ends)"
-                     : pc == 0x1B2808u ? "Start_1B2808 (screen window)" : pc == 0x1D6B40u ? "SelectSet 0x1D6B40 (game logic paused)"
-                     : pc == 0x1D6A78u ? "SelectSet 0x1D6A78 (game logic runs)" : pc == 0x1EFC50u ? "OpenWindow_1EFC50"
-                     : pc == 0x1EFD78u ? "CloseWindow 0x1EFD78" : "?";
-    ++g_lines7641;
-    std::fprintf(stderr, "[pad] port 7641: +%.0f ms: %s (a0 0x%X, a1 %u, a2 %u)\n", ms, what, a0, a1, a2);
 }
 // port 7647 (12-09/10, slow first pause and lost START presses): FeedPadToHud_194018 hands the HUD menu both
 // sticks through the SAME two inputs (0xD = x, 0xC = y): first the left stick (pad bytes +0x4C/+0x4D), then the
@@ -12451,44 +15235,6 @@ void ps2xSaveText7900(uint8_t *rdram)
                          "(%d moved into free room, %d left as the disc has them; table 0x%X)\n",
                  done, kLang[lang], moved, kept, table);
 }
-// port 7645 (12-09, slow first pause): 7644's run showed START's command waited behind 22 queued menu commands
-// {7, 1.0} (OnMenuButton_1B14E8's stick "new push" events), taken one per frame (~0.75 s). LOG ONLY: after each
-// OnMenuButton_1B14E8(menu, button, f12 value) call that left more commands in the menu's ring (+0x18) than before,
-// "[pad] port 7645: +T s: menu ring N queued after button B value V" (time since start), at most 200 lines; and once
-// a second while the ring is not empty, its count. PS2X_7641_OFF=1: nothing.
-void ps2xMenuButton7645(uint8_t *rdram, uint32_t menu, uint32_t button, float value, uint32_t before)
-{
-    static int s_lines = 0;
-    static int64_t s_tick = 0;
-    const uint32_t ring = rd7641(rdram, menu + 0x18u);
-    const uint32_t after = ring ? rd7641(rdram, ring + 8u) : 0u;
-    const int64_t now = now7641();
-    if (after > before && s_lines < 200)
-    {
-        ++s_lines;
-        std::fprintf(stderr, "[pad] port 7645: %.2f s: menu 0x%X ring %u queued after button %u value %.2f\n", app::GetTime(), menu, after, button,
-                     static_cast<double>(value));
-    }
-    else if (after > 0u && now - s_tick >= 1000000000ll && s_lines < 400)
-    {
-        s_tick = now;
-        ++s_lines;
-        std::fprintf(stderr, "[pad] port 7645: %.2f s: menu 0x%X ring still %u queued\n", app::GetTime(), menu, after);
-    }
-}
-uint32_t ps2xMenuRing7645(uint8_t *rdram, uint32_t menu)
-{
-    const uint32_t ring = rd7641(rdram, menu + 0x18u);
-    return ring ? rd7641(rdram, ring + 8u) : 0u;
-}
-void ps2xPauseOpened7641()
-{
-    double ms = 0.0;
-    if (!win7641(ms))
-        return;
-    ++g_lines7641;
-    std::fprintf(stderr, "[pad] port 7641: +%.0f ms: pause screen still made (7636)\n", ms);
-}
 // port 7637 (12-09: full call chains, tied to the 67 ms frames): 7631/7632 charged each sample to the LAST guest
 // address branched to, so time spent after a function returned landed on it (the "0x22D460 50%" was that, 7635 showed
 // the GS transfer itself costs 1-2 ms). Now the game thread keeps a shadow call stack: dispatchGuestBranch pushes each
@@ -12509,6 +15255,16 @@ bool ps2xStackOn7637()
 {
     static const bool v = [] { const char *e = std::getenv("PS2X_7637_OFF"); return !(e && e[0] && e[0] != '0'); }();
     return v;
+}
+// port 12414: PS2X_12410_OFF=1 puts back what port 12410 changed (for checking)
+static bool ps2xOn12414()
+{
+    static const bool on = []
+    {
+        const char *e = std::getenv("PS2X_12410_OFF");
+        return !(e && e[0] == '1');
+    }();
+    return on;
 }
 namespace
 {
@@ -12585,6 +15341,11 @@ namespace
             std::fprintf(stderr, "[frame] port 7637:   chain %.0f%%: %s\n", 100.0 * static_cast<double>(c[k].second) / n, out.c_str());
         }
     }
+    bool off11022() // port 11022
+    {
+        static const bool v = [] { const char *e = std::getenv("PS2X_11022_OFF"); return e && *e == '1'; }();
+        return v;
+    }
     void sampler7637()
     {
         using clk = std::chrono::steady_clock;
@@ -12594,6 +15355,9 @@ namespace
         auto start = clk::now(), minute = clk::now(), printed = clk::now();
         int lines = 0;
         uint32_t stack[128];
+        // port 11400: PS2X_11400_OFF=1: no STUCK game frame lines
+        const bool stuckOn11400 = [] { const char *e = std::getenv("PS2X_11400_OFF"); return !(e && e[0] && e[0] != '0'); }();
+        int stuckPrinted11400 = 0, stuckLines11400 = 0;
         for (;;)
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -12620,6 +15384,20 @@ namespace
                     else if (ms < 40.0)
                         normal.add(cur);
                 }
+                else if (frame != 0u && cur.n > 0u && !g_ps2xFastForward.load(std::memory_order_relaxed) && ms >= 300.0 && !off11022())
+                {
+                    // port 11022 (test runs 013 / 015: motel_butcher's 0.8 s gap while its room loads had no LONG frame
+                    // line, since frames without 3D weren't looked at): a frame without 3D (a load) over 300 ms also
+                    // gets its call chains, at most 20 a run. PS2X_11022_OFF=1: not logged
+                    static int s_lines11022 = 0;
+                    if (s_lines11022++ < 20)
+                    {
+                        cur.ms = ms, cur.frames = 1;
+                        char what[96];
+                        std::snprintf(what, sizeof what, "port 11022: LONG frame without 3D (a load?) at %.2f s:", app::GetTime());
+                        print7637(what, cur);
+                    }
+                }
                 prev3D = with3D;
                 if (now - printed >= std::chrono::seconds(30) && normal.frames > 0u)
                 {
@@ -12628,7 +15406,24 @@ namespace
                     printed = now;
                 }
                 cur.clear();
-                frame = f, start = now;
+                frame = f, start = now, stuckPrinted11400 = 0;
+            }
+            else if (stuckOn11400 && frame != 0u && stuckLines11400 < 12)
+            {
+                // port 11400: a game frame that never ends (the game thread spinning in its own code, as the PSP
+                // Level Select start into DARK STREETS did in autotest run 011): what it is running, 5 s in and then
+                // every 30 s, from the samples since the last such line. At most 12 lines a run.
+                const double stuck = std::chrono::duration<double>(now - start).count();
+                if (stuck >= 5.0 + 30.0 * static_cast<double>(stuckPrinted11400))
+                {
+                    char what[128];
+                    std::snprintf(what, sizeof what, "port 11400: STUCK game frame %llu, not finished for %.0f s, at %.2f s:",
+                                  static_cast<unsigned long long>(frame), stuck, app::GetTime());
+                    cur.ms = stuck * 1000.0, cur.frames = 1;
+                    print7637(what, cur);
+                    cur.clear();
+                    ++stuckPrinted11400, ++stuckLines11400;
+                }
             }
             int d = g_ps2xDepth7637.load(std::memory_order_acquire);
             d = d < 0 ? 0 : d > 128 ? 128 : d;
@@ -12652,9 +15447,19 @@ namespace
                     ++cur.incl[stack[i]];
             }
             const int from = d > 6 ? d - 6 : 0;
-            std::vector<uint32_t> chain(stack + from, stack + d);
-            if (cur.chains.size() < 8192u || cur.chains.count(chain))
-                ++cur.chains[chain];
+            if (!ps2xOn12414())
+            { // port 12414: PS2X_12410_OFF=1 = the key made each time, as before 12410
+                std::vector<uint32_t> chainOld(stack + from, stack + d);
+                if (cur.chains.size() < 8192u || cur.chains.count(chainOld))
+                    ++cur.chains[chainOld];
+                continue;
+            }
+            static std::vector<uint32_t> chain; // port 12410: one key kept for the lookups (a copy only for a new chain)
+            chain.assign(stack + from, stack + d);
+            if (auto it = cur.chains.find(chain); it != cur.chains.end())
+                ++it->second;
+            else if (cur.chains.size() < 8192u)
+                cur.chains.emplace(chain, 1u);
         }
     }
 }
@@ -12688,146 +15493,9 @@ void ps2xStartSampler7631()
 // could show it). LOG ONLY: each game frame with 3D that took 3 or more vsyncs, with what was loading in it (disc
 // sectors, file requests to the IOP, RenderWare stream bytes) and its PC time; a count every 30 s. Called by
 // ps2x_ui2d_calls.cpp when the game shows a frame (RwCameraShowRaster). At most 30 lines a minute.
-// port 7634 (12-09: the slow first pause "did happen this run", yet 7629's PAUSE lines all said ~0.1 s): 0x339D9C
-// is not a pause count -- Pause_1D8458 (named so in old notes) runs every frame and counts frames, so 7629's "game
-// paused" was just the next frame. What the player sees as the pause is the game's frames turning to frames without
-// 3D (the pause screen). LOG ONLY: each time the game's shown frames go from 3D to no 3D, or back, one line with the
-// time and how long after the controller's last START press (7633's XInput) and the last START the game read (7630):
-// "[frame] port 7634: game frames now WITHOUT 3D at T s (START pressed N ms before, read by the game M ms before)".
-// At most 100 lines. PS2X_7634_OFF=1: nothing.
-extern std::atomic<int64_t> g_ps2xPadStartAt7634, g_ps2xGameStartAt7634;
-static void frames3D7634(bool with3D)
-{
-    static const bool s_on = [] { const char *e = std::getenv("PS2X_7634_OFF"); return !(e && e[0] && e[0] != '0'); }();
-    static int s_state = -1, s_lines = 0;
-    if (!s_on || s_state == (with3D ? 1 : 0))
-        return;
-    const bool first = s_state < 0;
-    s_state = with3D ? 1 : 0;
-    if (first || s_lines++ >= 100)
-        return;
-    const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    const int64_t pad = g_ps2xPadStartAt7634.load(std::memory_order_relaxed), read = g_ps2xGameStartAt7634.load(std::memory_order_relaxed);
-    std::fprintf(stderr, "[frame] port 7634: game frames now %s at %.2f s (START pressed %.0f ms before, read by the game %.0f ms before)\n",
-                 with3D ? "WITH 3D" : "WITHOUT 3D", app::GetTime(), pad ? static_cast<double>(now - pad) / 1e6 : -1.0,
-                 read ? static_cast<double>(now - read) / 1e6 : -1.0);
-}
-// port 7635 (12-09, "do we need the game spin anymore?" / "it should be instant"): in the 7632 run the long game
-// frames (67 ms) spent about half their samples in RunGsCommandList_22D460, normal frames ~1%. That function both starts
-// the graphics DMA (its CHCR writes run our whole transfer on the spot: processPendingTransfers) and polls the DMA / GIF /
-// VIF1 registers until they say idle. LOG ONLY, to tell which one the time is: PS2Runtime::Load32/Store32/Store128 on
-// the DMA/GIF/VIF registers (0x10000000-0x1000FFFF) add up
-// - the time inside each CHCR write (VIF1 0x10009000, GIF 0x1000A000 incl. kickGifDmaChainFromMMIO, other channels),
-// - the time inside FIFO writes (0x10004000-0x10007FFF),
-// - "polling": the gaps between back-to-back reads of the same register less than 1 ms apart (a spin loop), per register
-//   (VIF1 CHCR, GIF CHCR, VIF1_STAT 0x10003C00, GIF_STAT 0x10003020, any other).
-// Each game frame with 3D after a 3D frame that took 50 ms or more: one line "[frame] port 7635: LONG game frame N ms:
-// DMA start VIF1 a ms (n) GIF b ms (n) other c ms, FIFO d ms, polling: VIF1_CHCR e GIF_CHCR f VIF1_STAT g GIF_STAT h
-// other i ms (reads r)" (30 a minute); every 30 s the same for an average normal frame. PS2X_7635_OFF=1: nothing.
-std::atomic<uint64_t> g_ps2xIo7635[16]; // 0-2 CHCR write ns (VIF1, GIF, other), 3 FIFO ns, 4-8 polling ns, 9 reads, 10-12 CHCR write counts
-bool ps2xIoOn7635()
-{
-    static const bool v = [] { const char *e = std::getenv("PS2X_7635_OFF"); return !(e && e[0] && e[0] != '0'); }();
-    return v;
-}
-static int64_t ns7635()
-{
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
-void ps2xIoRead7635(uint32_t vaddr)
-{
-    thread_local uint32_t t_addr = 0;
-    thread_local int64_t t_at = 0;
-    const uint32_t a = vaddr & 0x1FFFFFFFu;
-    const int64_t now = ns7635();
-    if (a == t_addr && now - t_at < 1000000)
-    {
-        const int slot = a == 0x10009000u ? 4 : a == 0x1000A000u ? 5 : a == 0x10003C00u ? 6 : a == 0x10003020u ? 7 : 8;
-        g_ps2xIo7635[slot].fetch_add(static_cast<uint64_t>(now - t_at), std::memory_order_relaxed);
-    }
-    g_ps2xIo7635[9].fetch_add(1u, std::memory_order_relaxed);
-    t_addr = a, t_at = now;
-}
-void ps2xIoWrite7635(uint32_t vaddr, int64_t from)
-{
-    const uint32_t a = vaddr & 0x1FFFFFFFu;
-    const uint64_t d = static_cast<uint64_t>(ns7635() - from);
-    if (a >= 0x10004000u && a < 0x10008000u)
-        g_ps2xIo7635[3].fetch_add(d, std::memory_order_relaxed);
-    else
-    {
-        const int i = a == 0x10009000u ? 0 : a == 0x1000A000u ? 1 : 2;
-        g_ps2xIo7635[i].fetch_add(d, std::memory_order_relaxed);
-        g_ps2xIo7635[10 + i].fetch_add(1u, std::memory_order_relaxed);
-    }
-}
-static void gsWait7635(bool with3D)
-{
-    if (!ps2xIoOn7635())
-        return;
-    static uint64_t s_prev[16] = {}, s_sum[16] = {}, s_frames = 0;
-    static double s_sumMs = 0.0;
-    static int64_t s_at = 0, s_minute = 0, s_print = 0;
-    static int s_lines = 0;
-    static bool s_prev3D = false;
-    const int64_t now = ns7635();
-    uint64_t d[16];
-    for (int i = 0; i < 16; ++i)
-    {
-        const uint64_t v = g_ps2xIo7635[i].load(std::memory_order_relaxed);
-        d[i] = v - s_prev[i];
-        s_prev[i] = v;
-    }
-    const double ms = s_at ? static_cast<double>(now - s_at) / 1e6 : 0.0;
-    auto line = [&](const char *what, double frameMs, const double *v, double n) {
-        std::fprintf(stderr, "[frame] port 7635: %s %.1f ms: DMA start VIF1 %.1f ms (%.0f) GIF %.1f ms (%.0f) other %.1f ms (%.0f), FIFO %.1f ms, "
-                             "polling: VIF1_CHCR %.1f GIF_CHCR %.1f VIF1_STAT %.1f GIF_STAT %.1f other %.1f ms (reads %.0f)%s\n",
-                     what, frameMs, v[0] / 1e6 / n, v[10] / n, v[1] / 1e6 / n, v[11] / n, v[2] / 1e6 / n, v[12] / n, v[3] / 1e6 / n,
-                     v[4] / 1e6 / n, v[5] / 1e6 / n, v[6] / 1e6 / n, v[7] / 1e6 / n, v[8] / 1e6 / n, v[9] / n,
-                     n > 1.0 ? " (average per frame)" : "");
-    };
-    if (s_at && with3D && s_prev3D)
-    {
-        if (ms >= 50.0)
-        {
-            if (now - s_minute >= 60000000000ll)
-                s_minute = now, s_lines = 0;
-            if (s_lines++ < 30)
-            {
-                double v[16];
-                for (int i = 0; i < 16; ++i)
-                    v[i] = static_cast<double>(d[i]);
-                char what[64];
-                std::snprintf(what, sizeof what, "LONG game frame at %.2f s,", app::GetTime());
-                line(what, ms, v, 1.0);
-            }
-        }
-        else if (ms < 40.0)
-        {
-            for (int i = 0; i < 16; ++i)
-                s_sum[i] += d[i];
-            s_sumMs += ms, ++s_frames;
-        }
-    }
-    if (s_print == 0)
-        s_print = now;
-    if (now - s_print >= 30000000000ll && s_frames)
-    {
-        double v[16];
-        for (int i = 0; i < 16; ++i)
-            v[i] = static_cast<double>(s_sum[i]), s_sum[i] = 0;
-        line("last 30 s, normal game frame", s_sumMs / static_cast<double>(s_frames), v, static_cast<double>(s_frames));
-        s_sumMs = 0.0, s_frames = 0, s_print = now;
-    }
-    s_at = now, s_prev3D = with3D;
-}
-static void frame7638(bool with3D); // port 7638 (below)
 void ps2xGameFrameShown7613(uint64_t flip, bool with3D)
 {
     t_ps2xGame7637 = true; // port 7637: this is the game thread (its calls keep the shadow stack)
-    frames3D7634(with3D); // port 7634
-    gsWait7635(with3D); // port 7635
-    frame7638(with3D); // port 7638
     g_ps2xGameFrame3D7632.store(with3D, std::memory_order_relaxed); // port 7632: the 7631 sampler's frames
     g_ps2xGameFrames7632.fetch_add(1u, std::memory_order_release);
     static uint64_t s_flip = 0, s_sec = 0, s_rtfs = 0, s_rw = 0;
@@ -12845,14 +15513,13 @@ void ps2xGameFrameShown7613(uint64_t flip, bool with3D)
     {
         const uint64_t v = flip - s_flip;
         ++s_count[std::min<uint64_t>(v, 4u)];
-        static const bool s_two7630 = !std::getenv("PS2X_7630_OFF"); // port 7630: 2-vsync frames too (the small hitches)
-        if (v >= 3u || (v == 2u && s_two7630))
+        if (v >= 3u)
         {
             if (now - s_minute >= std::chrono::seconds(60))
                 s_minute = now, s_lines = 0;
             if (s_lines++ < 30)
-                std::fprintf(stderr, "[frame] port 7613: a game frame took %llu vsyncs (%.1f ms PC, at %.2f s): %llu disc sectors, %llu file requests, %llu KB RenderWare streams in it\n",
-                             static_cast<unsigned long long>(v), std::chrono::duration<double, std::milli>(now - s_at).count(), app::GetTime(),
+                std::fprintf(stderr, "[frame] port 7613: a game frame took %llu vsyncs (%.1f ms PC): %llu disc sectors, %llu file requests, %llu KB RenderWare streams in it\n",
+                             static_cast<unsigned long long>(v), std::chrono::duration<double, std::milli>(now - s_at).count(),
                              static_cast<unsigned long long>(sec - s_sec), static_cast<unsigned long long>(rtfs - s_rtfs),
                              static_cast<unsigned long long>((rw - s_rw) / 1024u));
         }
@@ -13009,241 +15676,6 @@ static void door7621Window(bool game3D, int64_t start)
                          "helper %s; loading screen %s; first 3D frame drawn %s\n",
                  d.wipe.load() ? "wipe" : "no wipe", load, static_cast<double>(d.longNs.load()) / 1e6,
                  static_cast<unsigned long long>(d.longVsyncs.load()), ms(d.longAt.load()), helper, screen, draw);
-}
-// port 7638 (12-09: which signal makes the 67 ms frames): 7637 showed the game thread spends most of every frame
-// in SwapPacketBuffers_22E120 ("let the GS drain": waits until the GS list it handed over (0x6B3F00) is the one reached
-// (0x6B3F04) and no DMA-end handler runs (0x6B3EF8)), and in the 67 ms frames that wait lasts one more refresh. Those
-// values move only when the DMA-end handler runs RunGsCommandList_22D460 (mode 1/2) or the vblank lets a list pause
-// (0x6B415C set, count 0x6B415D) go. LOG ONLY: a timeline of each game frame, in ms from the frame's start:
-//   S+ / S-  SwapPacketBuffers entered / left (the wait's length on S-),
-//   R+ / R-  RunGsCommandList entered / left, with its mode (-1 = the game, 0/1/2 = from the DMA-end handler),
-//   H+ / H-  the vblank handler 0x1F0B90 entered / left,
-//   V        a vsync tick delivered by the runtime (its number),
-// each with 0x6B3F00 / 0x6B3F04 (given / reached), 0x6B3EF8 (handlers in flight), 0x6B415C/D (list paused / count).
-// For each 3D game frame after a 3D frame of 50 ms or more: "[frame] port 7638: LONG frame ..." with its timeline and
-// the normal frame before it, 64 events each at most; 20 LONG frames a minute. PS2X_7638_OFF=1: nothing.
-namespace
-{
-    struct Ev7638
-    {
-        int64_t ns;
-        char kind[3];
-        int32_t mode;
-        uint32_t given, reached;
-        uint8_t inFlight, paused, count;
-        uint8_t vbl = 0, vblLimit = 0; // port 7642: vblanks since the last swap (0x6B3F09) and the minimum (gp - 0x7BFC)
-        // port 7644: at S+ the pause commands (kind 0x40/0x41) still ahead in the list the frame turn waits for:
-        // {address, word0, word1} up to 4, how many commands are ahead, and the last 2 commands before the end
-        uint32_t pauses[4][3] = {}, nPauses = 0, ahead = 0, tail[2][3] = {};
-        uint64_t tick;
-        uint32_t chain[6]; // port 7640: "Q" events: the callers (outer .. inner), from 7637's stack
-    };
-    std::mutex g_m7638;
-    std::vector<Ev7638> g_cur7638, g_prev7638;
-    int64_t g_curStart7638 = 0, g_prevStart7638 = 0;
-    double g_prevMs7638 = 0.0;
-    uint8_t *g_rdram7638 = nullptr;
-    int64_t ns7638()
-    {
-        return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    }
-}
-bool ps2xOn7638()
-{
-    static const bool v = [] { const char *e = std::getenv("PS2X_7638_OFF"); return !(e && e[0] && e[0] != '0'); }();
-    return v;
-}
-extern std::atomic<uint32_t> g_ps2xStack7637[128];
-extern std::atomic<int> g_ps2xDepth7637;
-void ps2xEvent7638(const char *kind, uint8_t *rdram, int32_t mode, uint64_t tick, uint32_t address = 0u);
-// port 7640 (12-09): 7638 showed the 67 ms frames' GS list has a second "pause until vblank" command (kind
-// 0x40/0x41) near its end, normal frames not: the game's own list asks for the extra refresh. LOG ONLY: every
-// QueueDisplayList_22E3E0(address, tag) the game makes with a list command kind 0x40-0x4F (tag & 0xFF: pause /
-// counter / callback) goes into 7638's timeline as "Q<kind>" with the address (where the list entry points) and the
-// 6 innermost callers from 7637's stack, printed with 7638's LONG frame and the normal frame before it.
-// port 7645 (12-09): 7644's run showed every 67 ms frame's list has commands AFTER its flip pause (kind 0x40/0x41,
-// queued by RwCameraShowRaster): a 0x122 transfer and a 0x1042 counter; normal lists end with the pause, so the frame
-// turn (0x22E120, which waits until the GS reached the END) is done as soon as the pause is reached, but with commands
-// behind it waits until the pause is released 2 vblanks later. LOG ONLY: every QueueDisplayList_22E3E0 after a flip
-// pause and before the next frame turn goes into 7638's timeline as "A<kind>" (any tag), with its address, the
-// caller chain when on the game thread ("Ag") or no chain from another thread ("Ao"). PS2X_7638_OFF: nothing.
-std::atomic<bool> g_afterPause7645{false};
-extern thread_local bool t_ps2xGame7637;
-void ps2xQueueDone7646(uint32_t tag) // port 7646: after QueueDisplayList_22E3E0 returned
-{
-    if ((tag & 0xFFu) == 0x40u || (tag & 0xFFu) == 0x41u)
-    {
-        extern std::atomic<int> g_packets7648;
-        g_packets7648.store(0, std::memory_order_relaxed); // port 7648
-        g_afterPause7645.store(true, std::memory_order_relaxed);
-    }
-}
-// port 7648 (12-10, 67 ms frames): 7646's run had no "Ag" at all, yet each 67 ms frame's list still ends with a
-// 0x122 transfer + 0x1042 counter AFTER its flip pause. Game code: SwapPacketBuffers22E120 first sends the open GS
-// packet (FlushPacketBuffer 0x22DCE8) and closes the open DMA chain (0x6B3EB8) with {0x1121, 0x122} - into the list
-// that already holds the flip pause. So something OPENED A PACKET (drew) after ShowRaster queued the pause and before
-// the frame turn; normal frames draw nothing there. LOG ONLY: in that window, calls (game thread) to the packet /
-// camera functions go into 7638's timeline as "Ap" with their caller chain (24 per window), and S+ prints what was
-// open ("open" bits: 1 packet state 0x6B3EF4, 2 chain 0x6B3EB8, 4 packet end 0x6B412C, 8 end tag 0x6B4160).
-// PS2X_7638_OFF: nothing.
-// port 7649 (12-10, 67 ms frames): 7648's run: before EVERY 67 ms frame the game built a shadow renderer
-// (Construct_165EF0, chain 0x127718 > ConstructCharacter_11F768 > 0x165EF0 > ClaimQueueSlot247148 > UploadRaster245710
-// > OpenDirectPacket22FA28) right after the flip pause: its 128x128 shadow raster is sent to GS memory at once, and
-// that packet lands after the pause, so the frame turn waits for the pause release (+2 vblanks). 7 of them in 25 s
-// while walking = a character (class 0x127718, factory New127718_12B630) made over and over. LOG ONLY: who and why.
-// "[game] port 7649:" lines (first 60, then a 30 s count): character 0x127718 made (owner, class name at 0x68CED0)
-// / its shadow made / shadow destroyed (Destroy_167018) / any ConstructCharacter_11F768 (by caller), with time and
-// the game thread's 8-deep call chain. PS2X_7649_OFF=1: nothing.
-static bool on7649()
-{
-    static const bool v = [] {
-        const char *e = std::getenv("PS2X_7649_OFF");
-        return !(e && e[0] && e[0] != '0');
-    }();
-    return v;
-}
-void ps2xChar7649(uint8_t *rdram, uint32_t pc, uint32_t a0, uint32_t a1, uint32_t sourcePc)
-{
-    if (!on7649())
-        return;
-    static int s_lines = 0;
-    static int s_counts[4] = {0, 0, 0, 0};
-    static double s_last = 0.0;
-    // port 7650: + 4 removal asked (AddOnce_702CF8: the object goes on the list DestroyHolders_2043B0 tears down)
-    // and 5 spawn queued (AddRecord_1497A0 onto the queue FlushQueue_149500 empties); chains 12 deep
-    const int kind = pc == 0x127718u ? 0 : pc == 0x165EF0u ? 1 : pc == 0x167018u ? 2 : pc == 0x11F768u ? 3 : pc == 0x2042F0u ? 4 : 5;
-    static int s_more[2] = {0, 0};
-    static uint32_t s_enemies[16] = {}; // port 7650: the last 16 characters 0x127718 made (0x2D90 bytes each)
-    static int s_nextEnemy = 0;
-    auto w32 = [&](uint32_t a) { return *reinterpret_cast<const uint32_t *>(rdram + (ps2xRamOff9711(a) & ~3u)); };
-    if (kind == 0)
-        s_enemies[s_nextEnemy++ & 15] = a0;
-    static bool s_hit7651 = false;
-    s_hit7651 = false;
-    static double s_enemyAt = -100.0; // port 7651: when the last enemy was made
-    if (kind == 0)
-        s_enemyAt = app::GetTime();
-    if (kind == 4)
-    {
-        // port 7651: 7650's filter (holder vtable 0x6A3C48) caught none, though enemies were torn down by
-        // DestroyHolders_2043B0. Now every removal within 3 s of an enemy being made is logged (at most 100 lines),
-        // with the holder's object (a0), its first word and its +4 child (a1), and "ENEMY" when the child or the
-        // object lies inside one of the last 16 enemies
-        static int s_removals = 0;
-        const uint32_t item = w32(a0 + 4u);
-        const uint32_t child = item ? w32(item + 4u) : 0u;
-        bool hit = false;
-        for (uint32_t e : s_enemies)
-            hit = hit || (e && ((child >= e && child < e + 0x2D90u) || (item >= e && item < e + 0x2D90u)));
-        if (!hit && (app::GetTime() - s_enemyAt > 3.0 || ++s_removals > 100))
-            return;
-        a0 = item;
-        a1 = child;
-        s_hit7651 = hit;
-    }
-    if (kind >= 4)
-        ++s_more[kind - 4];
-    else
-        ++s_counts[kind];
-    const double t = app::GetTime();
-    if (s_last == 0.0)
-        s_last = t;
-    if (t - s_last >= 30.0)
-    {
-        std::fprintf(stderr, "[game] port 7649: last 30 s: %d made (0x127718), %d shadows made, %d shadows destroyed, %d characters made, %d removals asked, %d spawns queued\n",
-                     s_counts[0], s_counts[1], s_counts[2], s_counts[3], s_more[0], s_more[1]);
-        s_counts[0] = s_counts[1] = s_counts[2] = s_counts[3] = s_more[0] = s_more[1] = 0;
-        s_last = t;
-    }
-    static int s_queued = 0;
-    if (s_lines >= 150 || (kind == 5 && ++s_queued > 40)) // port 7650: 60 -> 150, spawn-queue lines at most 40
-        return;
-    ++s_lines;
-    char name[40] = "?";
-    if (kind == 0)
-    {
-        size_t n = 0;
-        for (; n + 1 < sizeof name; ++n)
-        {
-            const char c = static_cast<char>(rdram[ps2xRamOff9711(0x68CED0u + n)]);
-            if (c == 0 || c < 0x20 || c > 0x7E)
-                break;
-            name[n] = c;
-        }
-        name[n] = 0;
-    }
-    std::string chain;
-    int d = g_ps2xDepth7637.load(std::memory_order_relaxed);
-    d = d < 0 ? 0 : d > 128 ? 128 : d;
-    char b[24];
-    for (int i = d > 12 ? d - 12 : 0; i < d; ++i) // port 7650: 8 -> 12 deep
-    {
-        std::snprintf(b, sizeof b, " 0x%X", g_ps2xStack7637[i].load(std::memory_order_relaxed));
-        chain += b;
-    }
-    static const char *const kWhat[6] = {"character 0x127718 made", "shadow made (Construct_165EF0)", "shadow destroyed (Destroy_167018)", "ConstructCharacter_11F768",
-                                         "removal asked (AddOnce_702CF8)", "spawn queued (AddRecord_1497A0)"};
-    // port 7650: for a removal a1 = the character inside the holder
-    std::fprintf(stderr, "[game] port 7649: %.2f s: %s (a0 0x%X, a1 0x%X%s%s%s) from 0x%X, chain%s\n", t, kWhat[kind], a0, a1,
-                 kind == 0 ? ", class " : "", kind == 0 ? name : "", kind == 4 ? (s_hit7651 ? ", ENEMY" : ", other") : "", sourcePc, chain.c_str());
-}
-// port 7652 (12-10, 67 ms frames): 7651's run: every straitjacket removal is the spawner's own "disengage"
-// (CheckNearby_14B1E8 > ReleaseField68_14B760): an engaged spawner removes its enemy (+0x68) once the player's target
-// (*(0x6F8948 + 0x14)) is farther than reach + 8 (reach = (+0xC)->+0x100 + 2, squared compare) FROM THE ENEMY, and
-// engages (spawns) again when the target is between reach and reach + 6 from the spawner. Enemies lived 0.1-1.5 s.
-// LOG ONLY: "[game] port 7652:" lines with the spawner, its position, the enemy's position, the target's position,
-// reach and both distances: every 0.25 s per engaged spawner (first 1.5 s after it engaged) and at each disengage
-// (at most 200 lines). PS2X_7649_OFF=1: nothing.
-void ps2xSpawner7652(uint8_t *rdram, uint32_t obj, bool disengage)
-{
-    if (!on7649())
-        return;
-    static int s_lines = 0;
-    if (s_lines >= 200 || obj == 0u)
-        return;
-    auto w32 = [&](uint32_t a) { return *reinterpret_cast<const uint32_t *>(rdram + (ps2xRamOff9711(a) & ~3u)); };
-    auto f32 = [&](uint32_t a) { float f; std::memcpy(&f, rdram + (ps2xRamOff9711(a) & ~3u), 4); return f; };
-    struct Pos { float x, y, z; bool ok; };
-    auto posOf = [&](uint32_t o) -> Pos { // GetPart40Vec40: *(o + 0x40) + 0x40
-        if (o == 0u) return {0, 0, 0, false};
-        const uint32_t p = w32(o + 0x40u);
-        if (p == 0u) return {0, 0, 0, false};
-        return {f32(p + 0x40u), f32(p + 0x44u), f32(p + 0x48u), true};
-    };
-    const uint32_t enemy = w32(obj + 0x68u), engaged = w32(obj + 0x64u);
-    struct Seen { uint32_t obj; double since, last; };
-    static Seen s_seen[16] = {};
-    const double t = app::GetTime();
-    Seen *slot = nullptr;
-    for (Seen &e : s_seen)
-        if (e.obj == obj) slot = &e;
-    if (!slot)
-        for (Seen &e : s_seen)
-            if (e.obj == 0u) { slot = &e; slot->obj = obj; slot->since = -1.0; slot->last = -1.0; break; }
-    if (!slot)
-        return;
-    if (!engaged || enemy == 0u)
-    {
-        slot->since = -1.0;
-        if (!disengage)
-            return;
-    }
-    else if (slot->since < 0.0)
-        slot->since = t;
-    if (!disengage && (t - slot->since > 1.5 || t - slot->last < 0.25))
-        return;
-    slot->last = t;
-    ++s_lines;
-    const uint32_t target = w32(0x6F8948u + 0x14u);
-    // port 7653: the game takes the enemy's position as GetPart40(enemy + 0x40) = *(enemy + 0x80) + 0x40 (7652 read
-    // *(enemy + 0x40) + 0x40 and printed 0 0 0)
-    const Pos sp = posOf(obj), en = posOf(enemy ? enemy + 0x40u : 0u), tg = posOf(target);
-    const uint32_t c = w32(obj + 0xCu);
-    const float reach = c ? f32(c + 0x100u) + 2.0f : 0.0f;
-    auto dist = [](const Pos &a, const Pos &b) { return (a.ok && b.ok) ? std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z)) : -1.0f; };
-    std::fprintf(stderr, "[game] port 7652: %.2f s: spawner 0x%X %s enemy 0x%X: spawner (%.1f %.1f %.1f) enemy (%.1f %.1f %.1f) player (%.1f %.1f %.1f), reach %.1f (spawn ring %.1f..%.1f, removed past %.1f), player-enemy %.1f, player-spawner %.1f\n",
-                 t, obj, disengage ? "DISENGAGES" : "engaged", enemy, sp.x, sp.y, sp.z, en.x, en.y, en.z, tg.x, tg.y, tg.z, reach, reach, reach + 6.0f, reach + 6.0f,
-                 dist(tg, en), dist(tg, sp));
 }
 // port 7656 (12-10: "It feels like it is sped up slightly", wants an in-game switch to compare quickly).
 // 1) Home key (any build, no debug tools needed): picture pacing PSP (1 vblank, up to 60 fps) <-> PS2 (2 vblanks, 30 fps)
@@ -13472,6 +15904,20 @@ void ps2xIgcLine8146(const std::string &line)
     else if (line.find("Starting IGC") != std::string::npos || line.find("Received Trigger: playIGC") != std::string::npos)
         g_igc8146.store(1, std::memory_order_relaxed);
 }
+// port 11011 (12-20, automatic test runs: "It's not waiting out the cutscenes"): whether a cutscene or movie is
+// playing now, for the pad script's waitplay: an in-game cutscene between its "Starting IGC" and "IGC End" lines (8146),
+// or its camera moved in the last second (0256), or the PC's movie player shows a movie (4825)
+bool ps2xNativeMovieShowing4825(uint64_t &serial); // (Kernel/Stubs/MPEG.cpp)
+bool ps2xCutsceneNow11011()
+{
+    if (g_igc8146.load(std::memory_order_relaxed) != 0)
+        return true;
+    const int64_t cam = g_librwIgcCamNs.load(std::memory_order_relaxed);
+    if (cam != 0 && librwSteadyNs() - cam < 1000000000ll)
+        return true;
+    uint64_t serial = 0;
+    return ps2xNativeMovieShowing4825(serial);
+}
 void ps2xPauseLast7654(uint8_t *rdram)
 {
     static const bool s_on = [] {
@@ -13645,192 +16091,6 @@ void ps2xPauseLast7654(uint8_t *rdram)
                      t, slots[lastPause], n - 1 - lastPause, pos, end, n, kinds);
     }
 }
-std::atomic<int> g_packets7648{0};
-bool ps2xPacketCall7648(uint32_t pc)
-{
-    switch (pc)
-    {
-    case 0x22EF58u: case 0x22E958u: case 0x22FA28u: case 0x22F778u: case 0x22F4F8u: case 0x231788u: case 0x2324A0u:
-    case 0x232240u: case 0x232918u: case 0x1957F8u: case 0x1E7280u: case 0x1F2680u: case 0x2381E0u: case 0x22E6B8u:
-        break;
-    default:
-        return false;
-    }
-    extern thread_local bool t_ps2xGame7637;
-    return t_ps2xGame7637 && g_afterPause7645.load(std::memory_order_relaxed) &&
-           g_packets7648.fetch_add(1, std::memory_order_relaxed) < 24;
-}
-void ps2xQueue7640(uint8_t *rdram, uint32_t address, uint32_t tag)
-{
-    // port 7646: 7645 set the flag BEFORE the pause's own QueueDisplayList ran, and that call first flushes the open
-    // packets (0x22DCE8 > 0x22D380 > 0x22E3E0), so every frame's draws were logged as "after"; the flag is now set
-    // when the pause's call returns (ps2xQueueDone7646)
-    const bool pause7646 = (tag & 0xFFu) == 0x40u || (tag & 0xFFu) == 0x41u;
-    if (!pause7646 && g_afterPause7645.load(std::memory_order_relaxed)) // port 7645
-    {
-        ps2xEvent7638(t_ps2xGame7637 ? "Ag" : "Ao", rdram, static_cast<int32_t>(tag), 0, address);
-        return;
-    }
-    if ((tag & 0xF0u) != 0x40u)
-        return;
-    // port 7641: 7640's run showed 63+ "tag 1042" (kind 0x42, counter) per frame filling the 64 printed events, so
-    // the pause commands and vblanks after them were never printed; only the pause / callback kinds go in now
-    if ((tag & 0xFFu) == 0x42u)
-        return;
-    char k[3];
-    std::snprintf(k, sizeof k, "Q%X", tag & 0xFu);
-    ps2xEvent7638(k, rdram, static_cast<int32_t>(tag), 0, address);
-}
-void ps2xEvent7638(const char *kind, uint8_t *rdram, int32_t mode, uint64_t tick, uint32_t address)
-{
-    if (!ps2xOn7638())
-        return;
-    if (rdram)
-        g_rdram7638 = rdram;
-    uint8_t *r = g_rdram7638;
-    Ev7638 e{};
-    e.ns = ns7638();
-    std::snprintf(e.kind, sizeof e.kind, "%s", kind);
-    e.mode = mode, e.tick = tick;
-    if (kind[0] == 'A') // port 7645
-        e.tick = address;
-    if (kind[0] == 'Q' || (kind[0] == 'A' && (kind[1] == 'g' || kind[1] == 'p'))) // port 7648: + "Ap" // port 7640 / 7645: who queued it (the game thread's stack, outer .. inner)
-    {
-        e.tick = address;
-        int d = g_ps2xDepth7637.load(std::memory_order_relaxed);
-        d = d < 0 ? 0 : d > 128 ? 128 : d;
-        const int from = d > 6 ? d - 6 : 0;
-        for (int i = from; i < d; ++i)
-            e.chain[i - from] = g_ps2xStack7637[i].load(std::memory_order_relaxed);
-    }
-    if (r)
-    {
-        std::memcpy(&e.given, r + 0x6B3F00u, 4);
-        std::memcpy(&e.reached, r + 0x6B3F04u, 4);
-        e.inFlight = r[0x6B3EF8u], e.paused = r[0x6B415Cu], e.count = r[0x6B415Du];
-        e.vbl = r[0x6B3F09u]; // port 7642
-        if (kind[0] == 'S' && kind[1] == '+') // port 7644: walk the list from where the GS is to its end
-        {
-            g_afterPause7645.store(false, std::memory_order_relaxed); // port 7645: a new list starts after this turn
-            {
-                uint32_t st = 0, ch = 0, be = 0, et = 0; // port 7648: what this turn will still send
-                std::memcpy(&st, r + 0x6B3EF4u, 4), std::memcpy(&ch, r + 0x6B3EB8u, 4);
-                std::memcpy(&be, r + 0x6B412Cu, 4), std::memcpy(&et, r + 0x6B4160u, 4);
-                e.mode = (st ? 1 : 0) | (ch ? 2 : 0) | (be ? 4 : 0) | (et ? 8 : 0);
-            }
-            auto w32 = [&](uint32_t a) { uint32_t v = 0; if ((ps2xRamOff9711(a)) + 4u <= g_ps2xRamBytes9711) std::memcpy(&v, r + (ps2xRamOff9711(a)), 4); return v; };
-            uint32_t at = e.given;
-            for (int n = 0; n < 4096 && at != e.reached && at != 0u; ++n)
-            {
-                const uint32_t w0 = w32(at), w1 = w32(at + 4u), k = w0 & 0xFFu;
-                ++e.ahead;
-                std::memmove(e.tail[0], e.tail[1], sizeof e.tail[1]);
-                e.tail[1][0] = at, e.tail[1][1] = w0, e.tail[1][2] = w1;
-                if ((k == 0x40u || k == 0x41u) && e.nPauses < 4u)
-                {
-                    e.pauses[e.nPauses][0] = at, e.pauses[e.nPauses][1] = w0, e.pauses[e.nPauses][2] = w1;
-                    ++e.nPauses;
-                }
-                at = k == 0x7Fu ? w1 : at + 8u;
-            }
-        }
-        uint32_t gp = 0u;
-        std::memcpy(&gp, r + 0x6B3F14u, 4);
-        if (gp >= 0x7BFCu && (ps2xRamOff9711(gp - 0x7BFCu)) < g_ps2xRamBytes9711)
-            e.vblLimit = r[ps2xRamOff9711(gp - 0x7BFCu)];
-    }
-    std::lock_guard<std::mutex> lock(g_m7638);
-    if (g_cur7638.size() < 512u) // port 7641: 256 -> 512 (5 s load frames)
-        g_cur7638.push_back(e);
-}
-static void frame7638(bool with3D)
-{
-    if (!ps2xOn7638())
-        return;
-    static bool s_prev3D = false;
-    static int64_t s_minute = 0;
-    static int s_lines = 0;
-    const int64_t now = ns7638();
-    std::vector<Ev7638> cur;
-    int64_t start;
-    {
-        std::lock_guard<std::mutex> lock(g_m7638);
-        cur.swap(g_cur7638);
-        start = g_curStart7638;
-        g_curStart7638 = now;
-    }
-    const double ms = start ? static_cast<double>(now - start) / 1e6 : 0.0;
-    auto print = [](const char *what, double frameMs, int64_t from, const std::vector<Ev7638> &v) {
-        std::string out;
-        char b[160];
-        int64_t swapIn = 0;
-        for (size_t i = 0; i < v.size() && i < 128u; ++i) // port 7641: 64 -> 128
-        {
-            const Ev7638 &e = v[i];
-            const double t = static_cast<double>(e.ns - from) / 1e6;
-            if (e.kind[0] == 'S' && e.kind[1] == '+')
-                swapIn = e.ns;
-            if (e.kind[0] == 'Q' || e.kind[0] == 'A') // port 7640 / 7645
-            {
-                std::snprintf(b, sizeof b, " | %.1f %s tag %X at %X [%X/%X %u %u/%u v%u/%u] by", t, e.kind, static_cast<uint32_t>(e.mode),
-                              static_cast<uint32_t>(e.tick), e.given, e.reached, e.inFlight, e.paused, e.count, e.vbl, e.vblLimit);
-                out += b;
-                for (int c = 0; c < 6; ++c)
-                    if (e.chain[c])
-                    {
-                        std::snprintf(b, sizeof b, " %s0x%X", c ? "> " : "", e.chain[c]);
-                        out += b;
-                    }
-                continue;
-            }
-            if (e.kind[0] == 'V')
-                std::snprintf(b, sizeof b, " | %.1f V%llu [%X/%X %u %u/%u v%u/%u]", t, static_cast<unsigned long long>(e.tick), e.given, e.reached, e.inFlight, e.paused, e.count, e.vbl, e.vblLimit);
-            else if (e.kind[0] == 'R')
-                std::snprintf(b, sizeof b, " | %.1f %s(%d) [%X/%X %u %u/%u v%u/%u]", t, e.kind, e.mode, e.given, e.reached, e.inFlight, e.paused, e.count, e.vbl, e.vblLimit);
-            else if (e.kind[0] == 'S' && e.kind[1] == '-' && swapIn)
-                std::snprintf(b, sizeof b, " | %.1f S- waited %.1f [%X/%X %u %u/%u v%u/%u]", t, static_cast<double>(e.ns - swapIn) / 1e6, e.given, e.reached, e.inFlight, e.paused, e.count, e.vbl, e.vblLimit);
-            else
-                std::snprintf(b, sizeof b, " | %.1f %s [%X/%X %u %u/%u v%u/%u]", t, e.kind, e.given, e.reached, e.inFlight, e.paused, e.count, e.vbl, e.vblLimit);
-            out += b;
-            if (e.kind[0] == 'S' && e.kind[1] == '+') // port 7644
-            {
-                std::snprintf(b, sizeof b, " {open %X, %u ahead, pauses:", static_cast<uint32_t>(e.mode), e.ahead); // port 7648: open
-                out += b;
-                for (uint32_t p = 0; p < e.nPauses; ++p)
-                {
-                    std::snprintf(b, sizeof b, " %X=%X,%X", e.pauses[p][0], e.pauses[p][1], e.pauses[p][2]);
-                    out += b;
-                }
-                for (int q = 0; q < 2; ++q)
-                    if (e.tail[q][0])
-                    {
-                        std::snprintf(b, sizeof b, "%s %X=%X,%X", q == 0 ? "; last:" : "", e.tail[q][0], e.tail[q][1], e.tail[q][2]);
-                        out += b;
-                    }
-                out += "}";
-            }
-        }
-        if (v.size() > 128u)
-            out += " | ...";
-        std::fprintf(stderr, "[frame] port 7638: %s %.1f ms, %zu events:%s\n", what, frameMs, v.size(), out.c_str());
-    };
-    if (start && with3D && s_prev3D && ms >= 50.0)
-    {
-        if (now - s_minute >= 60000000000ll)
-            s_minute = now, s_lines = 0;
-        if (s_lines++ < 20)
-        {
-            char what[64];
-            std::snprintf(what, sizeof what, "LONG frame at %.2f s:", app::GetTime());
-            print(what, ms, start, cur);
-            if (g_prevMs7638 > 0.0 && g_prevMs7638 < 40.0)
-                print("  the normal frame before it:", g_prevMs7638, g_prevStart7638, g_prev7638);
-        }
-    }
-    s_prev3D = with3D;
-    g_prev7638.swap(cur);
-    g_prevStart7638 = start, g_prevMs7638 = ms;
-}
 bool ps2xCdStreamRunning();                          // Kernel/Stubs/CD.cpp
 std::atomic<bool> g_ps2xFastLoad{false};             // read by the main loop, which turns fast-forward on with it
 namespace
@@ -13856,7 +16116,6 @@ namespace
     // seen (at most 1500 lines), so a load it still misses can be found in the log.
     void ps2xFastLoadOnVSync(uint64_t tick)
     {
-        ps2xEvent7638("V", nullptr, 0, tick); // port 7638: a vsync tick, for the frame timeline
         static const bool s_envOff = []
         {
             const char *e = std::getenv("PS2X_FAST_LOADING");
@@ -14009,6 +16268,8 @@ namespace
         uint32_t inv = 0;
         int flagsSet = 0, flagsFailed = 0, itemsFailed = 0;
         uint32_t zone = 0, filter = 0;
+        bool rush13102 = false; // port 13102: a BOSS RUSH run starts here
+        bool surv13103 = false; // port 13103: a SURVIVAL run starts here
     };
     LsRun g_lsRun;
     constexpr uint32_t kLsItemReturn = 0x1D1038u; // in func_001D1018, just before its call to func_001CF978
@@ -14022,12 +16283,39 @@ bool ps2xLevelSelectOnNewGame(PS2Runtime *rt, uint8_t *rdram, R5900Context *ctx,
     {
         if (!g_pcLoaded)
             ps2xPcLoad();
-        const int at = std::clamp(g_pcLevel.load(), 0, kLsNumAreas - 1);
+        // port 13102: GAME MODE BOSS RUSH starts at its first boss (in place of LEVEL SELECT; an automatic test run's
+        // PS2X_LEVEL_SELECT still wins). Any other new game ends a run that was going
+        const bool rush13102 = ps2xLevelEnv11000() == nullptr && ps2xMode13102() == kMode13102BossRush;
+        // port 13103: SURVIVAL starts on the streets after the sanitarium (TO_SA: the most spawners), with the kit
+        const bool surv13103 = ps2xLevelEnv11000() == nullptr && ps2xMode13102() == kMode13102Survival;
+        if (ps2xSurv13103Active())
+        {
+            ps2xSurv13103End();
+            std::fprintf(stderr, "[extras] port 13103: SURVIVAL given up (a new game)\n");
+        }
+        if (!rush13102 && ps2xRush13102Active())
+        {
+            ps2xRush13102End();
+            std::fprintf(stderr, "[extras] port 13102: BOSS RUSH given up (a new game)\n");
+        }
+        int at = std::clamp(lsChosen11000(), 0, kLsNumAreas - 1);
+        if (rush13102)
+        {
+            const LsArea *first = lsArea13102(ps2xRush13102Area(0));
+            at = first != nullptr ? static_cast<int>(first - kLsAreas.data()) : 0;
+        }
+        if (surv13103)
+        {
+            const LsArea *streets = lsArea13102("streets_after_sanitarium");
+            at = streets != nullptr ? static_cast<int>(streets - kLsAreas.data()) : 0;
+        }
         const LsArea &area = kLsAreas[at];
         if (at == 0 || area.zone == nullptr || getRegU32(ctx, 4) != 0u)
             return false;
         run = LsRun{};
         run.area = at;
+        run.rush13102 = rush13102;
+        run.surv13103 = surv13103;
         // the strings the game is handed, in the runtime's scratch memory (0xFF400 .. 0xFFE00: nothing else uses
         // it); all written now, they stay while the items are made
         uint32_t heap = 0xFF400u;
@@ -14081,11 +16369,16 @@ bool ps2xLevelSelectOnNewGame(PS2Runtime *rt, uint8_t *rdram, R5900Context *ctx,
         // the items: func_0018DBA8(inventory, item kind, the item's name, 1 = no "picked up" message, 0), as the
         // cleared-game new game gives its extras. Keys keep their pickup's name: doors check them by it
         run.inv = rd32(rdram, 0x338B2Cu);
-        if (g_pcLevelItems.load() && run.inv != 0u)
+        if ((g_pcLevelItems.load() || run.rush13102 || run.surv13103) && run.inv != 0u)
         {
             int made = 0;
-            for (int p = 0; p <= area.pack && p < kLsNumPacks; ++p)
-                for (const LsItem &it : kLsPacks[p].items)
+            std::vector<LsItem> give; // port 13102: a boss rush gets its kit in place of the story's items
+            if (run.rush13102 || run.surv13103)
+                give = kRushKit13102;
+            else
+                for (int p = 0; p <= area.pack && p < kLsNumPacks; ++p)
+                    give.insert(give.end(), kLsPacks[p].items.begin(), kLsPacks[p].items.end());
+            for (const LsItem &it : give)
                     for (int n = 0; n < it.count; ++n)
                     {
                         char madeUp[24];
@@ -14128,7 +16421,20 @@ bool ps2xLevelSelectOnNewGame(PS2Runtime *rt, uint8_t *rdram, R5900Context *ctx,
                  "%zu items given (%d failed)%s\n",
                  area.name, area.zone, area.filter ? area.filter : "(the zone's own start)", run.flagsSet,
                  run.flagsFailed, run.items.size(), run.itemsFailed,
-                 !g_pcLevelItems.load() ? ", STARTING ITEMS off" : run.inv == 0u ? ", no inventory yet (0x338B2C = 0)" : "");
+                 !g_pcLevelItems.load() && !run.rush13102 && !run.surv13103 ? ", STARTING ITEMS off" : run.inv == 0u ? ", no inventory yet (0x338B2C = 0)" : "");
+    if (run.surv13103) // port 13103
+    {
+        float k[3] = {};
+        std::memcpy(k, rdram + 0x6BF9A0u, sizeof k); // the melee, gun and fist kill counts
+        ps2xSurv13103Begin(static_cast<double>(k[0]) + k[1] + k[2]);
+        std::fprintf(stderr, "[extras] port 13103: SURVIVAL started (monsters at a time: %d, 1 more every 2 minutes up to %d)\n",
+                     SURV13103_GAME_CAP, SURV13103_MAX_CAP);
+    }
+    if (run.rush13102) // port 13102
+    {
+        ps2xRush13102Begin();
+        std::fprintf(stderr, "[extras] port 13102: BOSS RUSH started: 1/%d %s\n", ps2xRush13102Count(), ps2xRush13102Name(0));
+    }
     run.active = false;
     return false;
 }
@@ -14153,7 +16459,184 @@ bool ps2xLevelSelectStep5544(PS2Runtime *rt, uint8_t *rdram, R5900Context *ctx, 
     return item;
 }
 
+// port 13102: BOSS RUSH: every zone change (Setup_179FF8(world, zone a1, entrance a2, ...), from the glue's hook in
+// ps2x_extras_glue_13100.cpp, before the game's own). Going into the current boss's zone marks Travis as in its room;
+// leaving it alive (health +0xBDC of *0x6F895C above 0), other than back through the door he came in, is a win:
+// the next boss's story switches are set (Level Select's packs up to its own, as its jump does) and the zone and
+// entrance asked for become the next boss's. After the last fight the game's own destination (its ending) is kept.
+void ps2xBossRushOnSetup13102(PS2Runtime *rt, uint8_t *rdram, R5900Context *ctx)
+{
+    if (!ps2xRush13102Active())
+        return;
+    const uint32_t name = getRegU32(ctx, 5);
+    if (name == 0u)
+        return;
+    const LsArea *boss = lsArea13102(ps2xRush13102Area(ps2xRush13102Stage()));
+    if (boss == nullptr)
+        return;
+    const std::string want = readGuestPrintableString(rdram, name, 64);
+    auto same = [](const std::string &a, const char *b)
+    {
+        if (b == nullptr || a.size() != std::strlen(b))
+            return false;
+        for (size_t i = 0; i < a.size(); ++i)
+            if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i])))
+                return false;
+        return true;
+    };
+    if (same(want, boss->zone))
+    {
+        ps2xRush13102SetInBoss(1);
+        return;
+    }
+    if (!ps2xRush13102InBoss())
+        return;
+    const uint32_t player = rd32(rdram, 0x6F895Cu);
+    float health = 0.0f;
+    if (player != 0u)
+        std::memcpy(&health, rdram + ps2xRamOff9711(player + 0xBDCu), sizeof health);
+    if (player == 0u) // port 13106: no Travis yet (a zone still being set up) is not a death
+        return;
+    if (!(health > 0.0f))
+    {
+        std::fprintf(stderr, "[extras] port 13102: BOSS RUSH over: Travis died at %s (%.0f s)\n", ps2xRush13102Name(ps2xRush13102Stage()),
+                     ps2xRush13102Seconds());
+        ps2xRush13102End();
+        return;
+    }
+    if (same(want, boss->filter) && !(ps2xRush13107On() && std::strcmp(boss->id, "motel_butcher") == 0)) // (port 13107: the kitchen's doors stay locked until the butcher is dead, so either door is a win)
+    {
+        ps2xRush13102SetInBoss(0);
+        std::fprintf(stderr, "[extras] port 13102: BOSS RUSH: back out of %s's room through its door (not a win)\n",
+                     ps2xRush13102Name(ps2xRush13102Stage()));
+        return;
+    }
+    const int was = ps2xRush13102Stage();
+    double took = 0.0;
+    const int next = ps2xRush13102Advance(&took);
+    if (next < 0)
+    {
+        const std::string best = ps2xExtrasSavePath13100("bossrush_best.txt");
+        const int isBest = ps2xRush13102KeepBest(best.c_str(), took);
+        std::fprintf(stderr, "[extras] port 13102: BOSS RUSH done in %.1f s%s (the game goes on to %s)\n", took,
+                     isBest ? ", a new best" : "", want.c_str());
+        return;
+    }
+    const LsArea *nb = lsArea13102(ps2xRush13102Area(next));
+    if (nb == nullptr || nb->zone == nullptr)
+    {
+        ps2xRush13102End();
+        return;
+    }
+    // the strings, in the runtime's scratch memory just above Level Select's (0xFFE00 .. 0xFFF00; 12502 uses 0xFFF00+).
+    // Setup_179FF8 copies the names and the switch store hashes its key, so they are only needed during the calls
+    constexpr uint32_t kZone = 0xFFE00u, kEntrance = 0xFFE40u, kKey = 0xFFE80u;
+    auto put = [&](uint32_t at, const char *s, size_t room)
+    {
+        const size_t n = std::min(std::strlen(s), room - 1u);
+        std::memcpy(rdram + at, s, n);
+        rdram[at + n] = 0;
+    };
+    const uint32_t back = getRegU32(ctx, 31);
+    bool ok = false;
+    int set = 0, failed = 0;
+    const uint32_t db = ps2xLsCall(rt, rdram, ctx, 0x1F48D0u, back, {}, ok);
+    const uint32_t section = db != 0u ? ps2xLsCall(rt, rdram, ctx, 0x1F4F58u, back, {db, 0x6944C0u, 1u}, ok) : 0u;
+    std::map<std::string, int> flags;
+    std::vector<std::string> order;
+    if (const std::vector<LsFlag> *init = ps2xRush13107On() && std::strcmp(nb->id, "motel_butcher") == 0 ? lsInit4863(nb->id) : nullptr) // port 13107: the kitchen's switches first
+        for (const LsFlag &f : *init)
+        {
+            if (!flags.count(f.key))
+                order.push_back(f.key);
+            flags[f.key] = f.value;
+        }
+    for (int p = 0; p <= nb->pack && p < kLsNumPacks; ++p)
+        for (const LsFlag &f : kLsPacks[p].flags)
+        {
+            if (!flags.count(f.key))
+                order.push_back(f.key);
+            flags[f.key] = f.value;
+        }
+    for (const std::string &key : order)
+    {
+        if (section == 0u || key.size() >= 0x80u)
+        {
+            ++failed;
+            continue;
+        }
+        put(kKey, key.c_str(), 0x80u);
+        ps2xLsCall(rt, rdram, ctx, 0x1F4BB8u, back, {section, kKey, static_cast<uint32_t>(flags[key])}, ok);
+        ++(ok ? set : failed);
+    }
+    put(kZone, nb->zone, 0x40u);
+    put(kEntrance, nb->filter != nullptr ? nb->filter : "", 0x40u);
+    ctx->r[5] = _mm_set_epi64x(0, static_cast<int64_t>(static_cast<int32_t>(kZone)));
+    ctx->r[6] = _mm_set_epi64x(0, static_cast<int64_t>(static_cast<int32_t>(nb->filter != nullptr ? kEntrance : 0u)));
+    std::fprintf(stderr, "[extras] port 13102: BOSS RUSH: %s beaten at %.0f s; on to %d/%d %s (zone %s, entrance %s, in place of %s); "
+                         "%d story switches set (%d failed)\n",
+                 ps2xRush13102Name(was), ps2xRush13102Seconds(), next + 1, ps2xRush13102Count(), ps2xRush13102Name(next), nb->zone,
+                 nb->filter ? nb->filter : "-", want.c_str(), set, failed);
+}
+
 // The text lookup and the ACCEPT event (from ps2xMenuOnCall). True = answered here, skip the call.
+// port 14506: a volume SLIDERBUTTON's level and knob from 12501's percent: +0x2D0 = the level 0 .. 1, the knob picture's
+// x (the float whose address the slider keeps at +0x2E4) = +0x2EC + level * (+0x2F0 - +0x2EC), as Lerp_1C43E8 sets it
+void ps2xOptKnob14506(uint8_t *rdram, uint32_t el, int pct)
+{
+    if (ps2xRamOff9711(el) + 0x300u > g_ps2xRamBytes9711)
+        return;
+    const float t = static_cast<float>(std::clamp(pct, 0, 100)) / 100.0f;
+    std::memcpy(rdram + ps2xRamOff9711(el + 0x2D0u), &t, 4u);
+    const uint32_t out = rd32(rdram, el + 0x2E4u);
+    if (out == 0u || ps2xRamOff9711(out) + 4u > g_ps2xRamBytes9711)
+        return;
+    float a, b;
+    std::memcpy(&a, rdram + ps2xRamOff9711(el + 0x2ECu), 4u);
+    std::memcpy(&b, rdram + ps2xRamOff9711(el + 0x2F0u), 4u);
+    if (!(a > 0.0f && a < 2000.0f && b > a && b < 2000.0f)) // (not a slider laid out as ours: left alone)
+        return;
+    const float x = a + t * (b - a);
+    std::memcpy(rdram + ps2xRamOff9711(out), &x, 4u);
+}
+// port 14506: HandleFadeInput (0x1C4058, a SLIDERBUTTON's input: a0 = the slider, a1 = the button): left / right on
+// one of the Options screen's three volumes step 12501's level by 1% (held: 14401 repeats the press; after 1 s 2%,
+// after 2 s 3%) and move the knob, instead of the game's 10% step of its own volume. True = answered (1), call skipped
+bool ps2xOptFade14506(uint8_t *rdram, R5900Context *ctx)
+{
+    if (!ps2xMenuEditEnabled() || !ps2xOpt14506Live())
+        return false;
+    const uint32_t el = getRegU32(ctx, 4), ev = getRegU32(ctx, 5);
+    if ((ev != 6u && ev != 7u) || ps2xRamOff9711(el) + 0x300u > g_ps2xRamBytes9711)
+        return false;
+    const uint32_t id = rd32(rdram, el + 0x4Cu);
+    int row = -1;
+    for (int i = 0; i < 3; ++i)
+        if (id == ps2xIdHash(kOptIds14502[i]))
+            row = i;
+    if (row < 0)
+        return false;
+    static int s_dir = 0, s_row = -1;
+    static int64_t s_first = 0, s_last = 0;
+    const int64_t now = ps2xPcSteadyNs();
+    const int dir = ev == 6u ? -1 : 1;
+    if (dir != s_dir || row != s_row || now - s_last > 250'000'000ll) // a new press (not 14401's repeat of one held)
+        s_first = now;
+    s_dir = dir;
+    s_row = row;
+    s_last = now;
+    const int kind = ps2xOpt14502VolKind(row);
+    const int pct = std::clamp(ps2xVol12501Pct(kind) + dir * ps2xOpt14506Step(now - s_first), 0, 100);
+    ps2xVol12501SetPct(kind, pct);
+    ps2xOptKnob14506(rdram, el, pct);
+    g_optSaveAt14502 = now + 600'000'000ll;
+    static std::atomic<int> s_logs{0};
+    if (s_logs.fetch_add(1) < 3)
+        std::fprintf(stderr, "[pc] port 14506: Options %s slider: %d%% (the game's own slider, 1%% steps)\n", kOptIds14502[row], pct);
+    setReturnU32(ctx, 1u);
+    return true;
+}
+
 bool ps2xPcSettingsOnCall(uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, uint32_t sourcePc)
 {
     if (targetPc == 0x1F3040u && sourcePc == 0x1AFF04u) // a UI screen file is looked up by name (a0)
@@ -14204,13 +16687,73 @@ bool ps2xPcSettingsOnCall(uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, 
                 m[ps2xTextHash(kPcTextKeys[i])] = i;
             m[ps2xTextHash("ps2x_txt_menu_options")] = kPcNumTexts; // sho patch 0186: the main menu outside English
             m[ps2xTextHash("ps2x_txt_menu_exit")] = kPcNumTexts + 1;
+            m[ps2xTextHash("ps2x_txt_nghelp")] = kNgHelpSlot13113; // port 13113
             return m;
         }();
+        if (ps2xOpt14502Live()) // port 14502: CUTSCENE VOLUME, PLAY SOUND IN BACKGROUND and its ON / OFF
+        {
+            static const uint32_t kKeys14502[3] = {ps2xTextHash("ps2x_txt_14502_cut"), ps2xTextHash("ps2x_txt_14502_bg"), ps2xTextHash("ps2x_txt_14502_bgval")};
+            for (int k = 0; k < 3; ++k)
+                if (getRegU32(ctx, 4) == kKeys14502[k])
+                {
+                    setReturnU32(ctx, ps2xOptWriteText14502(rdram, k));
+                    return true;
+                }
+        }
         const auto it = slots.find(getRegU32(ctx, 4));
         if (it == slots.end())
             return false;
         setReturnU32(ctx, ps2xPcWriteText(rdram, it->second));
         return true;
+    }
+    if (targetPc == 0x1AE9B0u && ps2xOpt14502Live()) // port 14502: the Options screen's four new lines
+    {
+        static const std::array<uint32_t, kOpt14502Rows> kIds = []
+        {
+            std::array<uint32_t, kOpt14502Rows> r{};
+            for (int i = 0; i < kOpt14502Rows; ++i)
+                r[static_cast<size_t>(i)] = ps2xIdHash(kOptIds14502[i]);
+            return r;
+        }();
+        const uint32_t el = getRegU32(ctx, 4);
+        const uint32_t id = ps2xRamOff9711(el) + 0x50u <= g_ps2xRamBytes9711 ? rd32(rdram, el + 0x4Cu) : 0u;
+        int row = -1;
+        for (int i = 0; i < kOpt14502Rows; ++i)
+            if (id == kIds[static_cast<size_t>(i)])
+                row = i;
+        const uint32_t ev = getRegU32(ctx, 5);
+        if (row >= 0 && (ev == 6u || ev == 7u || ev == rd32(rdram, 0x339230u)))
+        {
+            const int kind = ps2xOpt14502VolKind(row);
+            if (kind >= 0 && ev != rd32(rdram, 0x339230u)) // left / right: 1% (held: 14401 repeats the press)
+            {
+                ps2xVol12501SetPct(kind, std::clamp(ps2xVol12501Pct(kind) + (ev == 6u ? -1 : 1), 0, 100));
+                g_optSaveAt14502 = ps2xPcSteadyNs() + 600'000'000ll;
+            }
+            else if (kind < 0) // PLAY SOUND IN BACKGROUND: cross, left or right turns it over
+            {
+                // port 14506 (laptop 793's log: OFF then ON at once, press after press): the same press seen twice within
+                // 150 ms turns it over only once
+                static int64_t s_at14506 = 0;
+                const int64_t now14506 = ps2xPcSteadyNs();
+                const bool twice14506 = ps2xOpt14506On() && now14506 - s_at14506 < 150'000'000ll;
+                s_at14506 = now14506;
+                if (!twice14506)
+                {
+                    ps2xVol12501SetMuteBg(!ps2xVol12501MuteBg());
+                    ps2xOptWriteText14502(rdram, 2);
+                    ps2xPcSave();
+                    if (ps2xOptMute14508()) // port 14508
+                        std::fprintf(stderr, "[pc] port 14508: MUTE IN BACKGROUND %s (Options)\n", ps2xVol12501MuteBg() ? "ON" : "OFF");
+                    else
+                        std::fprintf(stderr, "[pc] port 14502: %s %s\n", ps2xOpt14506On() ? "SOUND IN BACKGROUND" : "PLAY SOUND IN BACKGROUND", ps2xVol12501MuteBg() ? "OFF" : "ON");
+                }
+                else
+                    std::fprintf(stderr, "[pc] port 14506: SOUND IN BACKGROUND: the same press came twice: taken once\n");
+            }
+            setReturnU32(ctx, 1u);
+            return true;
+        }
     }
     if (targetPc == 0x1AE9B0u)
     {
@@ -14240,6 +16783,40 @@ bool ps2xPcSettingsOnCall(uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, 
             }
         }
         static const uint32_t kCtlFocus7942 = ps2xIdHash("pc_controls_focus");
+        if (id == kFocus && g_ngStep13113.load() != 0) // port 13113: the DIFFICULTY step (the start itself: ps2xNgGo13113)
+        {
+            const uint32_t ev = getRegU32(ctx, 5);
+            if (ev == 3u)
+                return false; // circle: the screen's cancel (back to the new game screen)
+            if (ps2xNgPage14505On() && ev >= 4u && ev <= 7u) // port 14505: the list
+            {
+                const int64_t now = ps2xPcSteadyNs();
+                const bool twice = ev == g_ngEvLast14505 && now - g_ngEvAt14505 < 50'000'000ll;
+                g_ngEvLast14505 = ev;
+                g_ngEvAt14505 = now;
+                const int top = std::clamp(ps2xSysExtreme13113(), 0, 10);
+                int line = g_ngDiff13113 <= 0 ? 0 : g_ngDiff13113 == 1 ? 1 : 2;
+                if (g_ngDiff13113 >= 2)
+                    g_ngExt14505 = g_ngDiff13113 - 1;
+                g_ngExt14505 = std::clamp(g_ngExt14505, 1, std::max(1, top));
+                if (!twice)
+                {
+                    if (ev == 4u || ev == 5u)
+                        line = std::clamp(line + (ev == 4u ? -1 : 1), 0, top >= 1 ? 2 : 1);
+                    else if (line == 2)
+                        g_ngExt14505 = std::clamp(g_ngExt14505 + (ev == 6u ? -1 : 1), 1, std::max(1, top));
+                }
+                g_ngDiff13113 = line == 2 ? 1 + g_ngExt14505 : line;
+                ps2xNgWrite13113(rdram);
+                setReturnU32(ctx, 1u);
+                return true;
+            }
+            if (ev == 6u || ev == 7u)
+                g_ngDiff13113 = std::clamp(g_ngDiff13113 + (ev == 6u ? -1 : 1), 0, 1 + std::clamp(ps2xSysExtreme13113(), 0, 10));
+            ps2xNgWrite13113(rdram);
+            setReturnU32(ctx, 1u);
+            return true;
+        }
         if (id != kPage && row < 0 && id != kFocus && id != kCtlFocus7942)
             return false;
         if (id == kCtlFocus7942 && !g_ctl7940.load())
@@ -14485,18 +17062,15 @@ bool ps2xPcSettingsOnCall(uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, 
             g_pcGrain8007 = g_pcGrain8007.load() ? 0 : 1;
             std::fprintf(stderr, "[pc] FILM GRAIN %s\n", g_pcGrain8007.load() ? "ON" : "OFF");
         }
-        else if (opt == kOptSubtitles14503 || opt == kOptMapZoom14503) // port 14503: the game's own words (written as it draws the next button)
+        else if (opt == kOptAo11700) // port 11700 (at once: from the next frame; stays OFF where it can't be drawn)
         {
-            const int w = opt == kOptSubtitles14503 ? 0 : 2;
-            ps2xGameOptSet14501(w, !ps2xGameOpt14501(w));
-            std::fprintf(stderr, "[pc] %s %s\n", w == 0 ? "SUBTITLES" : "MAP ZOOM", w == 0 ? (ps2xGameOpt14501(0) ? "ON" : "OFF") : (ps2xGameOpt14501(2) ? "IN" : "OUT"));
+            ps2xAo11700SetLevel(ps2xAo11700Available() ? cycle(ps2xAo11700Level(), 3) : 0);
+            std::fprintf(stderr, "[pc] AMBIENT OCCLUSION %s\n", ps2xAo11700MenuName(ps2xAo11700Level()));
         }
-        else if (opt == kOptAsh11791) // port 12312: WEATHER: falling ash and blood rain on or off together (11791's HIGH when on)
+        else if (opt == kOptSsr11720) // port 11720 (at once: from the next frame; stays OFF where it can't be drawn)
         {
-            const int lv = ps2xWeather11791Available() && ps2xAsh11791Level() <= 0 && ps2xRain11791Level() <= 0 ? 2 : 0;
-            ps2xAsh11791SetLevel(lv);
-            ps2xRain11791SetLevel(lv);
-            std::fprintf(stderr, "[pc] WEATHER %s (port 12312)\n", lv > 0 ? "ON" : "OFF");
+            ps2xSsr11720SetLevel(ps2xSsr11720Available() ? cycle(ps2xSsr11720Level(), 3) : 0);
+            std::fprintf(stderr, "[pc] REFLECTIONS %s\n", ps2xSsr11720MenuName(ps2xSsr11720Level()));
         }
         else if (opt == kOptGrade11730) // port 11730 (at once: from the next frame; stays OFF where it can't be drawn)
         {
@@ -14506,10 +17080,201 @@ bool ps2xPcSettingsOnCall(uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, 
             ps2xGrade11730SetLevel(ps2xGrade11730Available() ? cycle(ps2xGrade11730Level(), 5) : 0);
             std::fprintf(stderr, "[pc] COLOR GRADING %s\n", ps2xGrade11730MenuName(ps2xGrade11730Level()));
         }
+        else if (opt == kOptAniso11740) // port 11740 (at once: from the next frame; stays OFF where it can't be drawn)
+        {
+            ps2xAniso11740SetLevel(ps2xAniso11740Available() ? cycle(ps2xAniso11740Level(), 5) : 0);
+            std::fprintf(stderr, "[pc] TEXTURE FILTERING %s\n", ps2xAniso11740MenuName(ps2xAniso11740Level()));
+        }
+        else if (opt == kOptSharpen11750) // port 11750 (at once: from the next frame; stays OFF where it can't be drawn)
+        {
+            if (ps2xPreset14400Is(opt)) // port 14400: OFF / LOW / MEDIUM / HIGH (port 14402: going round, like the other lists)
+                ps2xPreset14400Set(opt, ps2xPreset14400Step(ps2xPreset14400Level(opt), step, ps2xVol14402Fine() || event == rd32(rdram, 0x339230u)));
+            else
+            ps2xSharpen11750SetLevel(!ps2xSharpen11750Available() ? 0 : ps2xSlider13413On() && event != rd32(rdram, 0x339230u) ? std::clamp(ps2xSharpen11750Level() + step, 0, 10) : cycle(ps2xSharpen11750Level(), 11)); // (port 13413: left / right stop at the ends)
+            std::fprintf(stderr, "[pc] %s %s\n", ps2xClarity12306On() ? "CLARITY" : "SHARPENING", ps2xSharpen11750MenuName(ps2xSharpen11750Level())); // (port 12306)
+        }
+        else if (opt == kOptTexQ11760) // port 11760 (at once: from the next frame; stays OFF where it can't be drawn)
+        {
+            ps2xTexQ11760SetLevel(ps2xTexQ11760Available() ? cycle(ps2xTexQ11760Level(), 2) : 0);
+            std::fprintf(stderr, "[pc] TEXTURE QUALITY %s\n", ps2xTexQ11760MenuName(ps2xTexQ11760Level()));
+        }
+        else if (opt == kOptDetail11770) // port 11770 (at once: from the next frame; stays OFF where it can't be drawn)
+        {
+            ps2xDetail11770SetLevel(ps2xDetail11770Available() ? cycle(ps2xDetail11770Level(), 3) : 0);
+            std::fprintf(stderr, "[pc] SURFACE DETAIL %s\n", ps2xDetail11770MenuName(ps2xDetail11770Level()));
+        }
+        else if (opt == kOptRound11780) // port 11780 (at once: from the next frame; stays OFF where it can't be drawn)
+        {
+            ps2xRound11780SetLevel(ps2xRound11780Available() ? cycle(ps2xRound11780Level(), 3) : 0);
+            std::fprintf(stderr, "[pc] MODEL ROUNDING %s\n", ps2xRound11780MenuName(ps2xRound11780Level()));
+        }
+        else if (opt == kOptVol11790) // port 11790 (at once: from the next frame; stays OFF where it can't be drawn)
+        {
+            ps2xVol11790SetLevel(ps2xVol11790Available() ? cycle(ps2xVol11790Level(), 3) : 0);
+            std::fprintf(stderr, "[pc] VOLUMETRIC FOG %s\n", ps2xVol11790MenuName(ps2xVol11790Level()));
+        }
+        else if (opt == kOptFogStyle11790) // port 11790 (at once: from the next frame; stays OFF where it can't be drawn)
+        {
+            ps2xFogStyle11790SetLevel(ps2xVol11790Available() ? cycle(ps2xFogStyle11790Level(), ps2xFogStyle14405Count()) : 0); // (port 14405: + MODERN)
+            std::fprintf(stderr, "[pc] FOG STYLE %s\n", ps2xFogStyle11790MenuName(ps2xFogStyle11790Level()));
+        }
+        else if (opt == kOptFogAmount12309) // port 12309 (at once: the fog objects change over the next frames)
+        {
+            ps2xFogAmount12309SetLevel(cycle(ps2xFogAmount12309Level(), 3));
+            std::fprintf(stderr, "[pc] FOG AMOUNT %s\n", ps2xFogAmount12309MenuName(ps2xFogAmount12309Level()));
+        }
+        else if (opt == kOptFogQ11790) // port 11790 (at once: from the next frame; stays OFF where it can't be drawn)
+        {
+            ps2xFogQ11790SetLevel(ps2xVol11790Available() ? cycle(ps2xFogQ11790Level(), ps2xFogQ12303Count()) : 0); // (port 12303: 4)
+            std::fprintf(stderr, "[pc] DISTANCE FOG %s\n", ps2xFogQ11790MenuName(ps2xFogQ11790Level())); // (port 12303)
+        }
+        else if (opt == kOptAsh11791) // port 11791 (at once: from the next frame; stays OFF where it can't be drawn)
+        {
+            if (ps2xLayout12312On()) // port 12312: WEATHER: falling ash and blood rain on or off together
+            {
+                const int lv = ps2xWeather11791Available() && ps2xAsh11791Level() <= 0 && ps2xRain11791Level() <= 0 ? PS2X_WEATHER_ON_LEVEL_12312 : 0;
+                ps2xAsh11791SetLevel(lv);
+                ps2xRain11791SetLevel(lv);
+                std::fprintf(stderr, "[pc] WEATHER %s (port 12312)\n", lv > 0 ? "ON" : "OFF");
+            }
+            else
+                ps2xAsh11791SetLevel(ps2xWeather11791Available() ? cycle(ps2xAsh11791Level(), 3) : 0);
+            std::fprintf(stderr, "[pc] FALLING ASH %s\n", ps2xAsh11791MenuName(ps2xAsh11791Level()));
+        }
+        else if (opt == kOptRain11791) // port 11791 (at once: from the next frame; stays OFF where it can't be drawn)
+        {
+            ps2xRain11791SetLevel(ps2xWeather11791Available() ? cycle(ps2xRain11791Level(), 3) : 0);
+            std::fprintf(stderr, "[pc] BLOOD RAIN %s\n", ps2xRain11791MenuName(ps2xRain11791Level()));
+        }
+        else if (opt == kOptRainColour13409) // port 13409 (at once: from the next frame)
+        {
+            ps2xRainColour13409SetLevel((ps2xRainColour13409Level() + 1) % 3);
+            std::fprintf(stderr, "[pc] RAIN COLOUR %s\n", ps2xRainColour13409MenuName(ps2xRainColour13409Level()));
+        }
+        else if (opt == kOptRainStyle13402) // port 13402 (at once: from the next frame)
+        {
+            ps2xRainStyle13402SetLevel(ps2xRainStyle13402Level() == 0 ? 1 : 0);
+            std::fprintf(stderr, "[pc] RAIN STYLE %s\n", ps2xRainStyle13402MenuName(ps2xRainStyle13402Level()));
+        }
         else if (opt == kOptHdr11792) // port 11792 (at once: from the next frame; stays OFF where it can't be drawn)
         {
             ps2xHdr11792SetLevel(ps2xHdr11792Available() ? cycle(ps2xHdr11792Level(), 3) : 0);
             std::fprintf(stderr, "[pc] HDR OUTPUT %s\n", ps2xHdr11792MenuName(ps2xHdr11792Level()));
+        }
+        else if (opt == kOptDof11793) // port 11793 (at once: from the next frame; stays OFF where it can't be drawn)
+        {
+            ps2xDof11793SetLevel(ps2xDof11793Available() ? cycle(ps2xDof11793Level(), 3) : 0);
+            std::fprintf(stderr, "[pc] CUTSCENE DEPTH OF FIELD %s\n", ps2xDof11793MenuName(ps2xDof11793Level()));
+        }
+        else if (opt == kOptFov11794) // port 11794 (at once: from the next frame; stays OFF where it can't be drawn)
+        {
+            ps2xFov11794SetLevel(ps2xFov11794Available() ? cycle(ps2xFov11794Level(), 7) : 0);
+            std::fprintf(stderr, "[pc] FIELD OF VIEW %s\n", ps2xFov11794MenuName(ps2xFov11794Level()));
+        }
+        else if (opt == kOptGroundFog12304) // port 12304 (at once: from the next frame; stays OFF where it can't be drawn)
+        {
+            ps2xGroundFog12304SetLevel(ps2xGroundFog12304Available() ? cycle(ps2xGroundFog12304Level(), 3) : 0);
+            std::fprintf(stderr, "[pc] GROUND FOG %s\n", ps2xGroundFog12304MenuName(ps2xGroundFog12304Level()));
+        }
+        else if (opt == kOptFogLights12305) // port 12305 (at once: from the next frame; stays OFF where it can't be drawn)
+        {
+            ps2xFogLights12305SetLevel(ps2xFogLights12305Available() ? cycle(ps2xFogLights12305Level(), 2) : 0);
+            std::fprintf(stderr, "[pc] LIGHTS IN FOG %s\n", ps2xFogLights12305MenuName(ps2xFogLights12305Level()));
+        }
+        else if (opt == kOptModel13116) // port 13116: the item (cross opens it: ps2xModel13116Go)
+        {
+            if (ps2xModel13116On())
+                ps2xModel13116Step(step);
+            std::fprintf(stderr, "[pc] MODEL VIEWER %s\n", ps2xModel13116Label(ps2xModel13116Pick()));
+        }
+        else if (opt == kOptMusic13104) // port 13104: OFF, then the tracks
+        {
+            ps2xMusic13104Pick(ps2xMusic13104Available() ? cycle(ps2xMusic13104Track() + 1, ps2xMusic13104Count() + 1) - 1 : -1);
+            char t[48];
+            std::fprintf(stderr, "[pc] MUSIC PLAYER %s\n", ps2xMusic13104MenuText(t, static_cast<int>(sizeof t)));
+        }
+        else if (opt == kOptMode13102) // port 13102
+        {
+            ps2xMode13102Set(ps2xMode13102Available() ? cycle(ps2xMode13102(), kMode13102Count) : 0);
+            std::fprintf(stderr, "[pc] GAME MODE %s\n", ps2xMode13102MenuName(ps2xMode13102()));
+        }
+        else if (opt == kOptDiff13101) // port 13101
+        {
+            ps2xDiff13101SetLevel(ps2xDiff13101Available() ? cycle(ps2xDiff13101Level(), kDiff13101Count) : 0);
+            std::fprintf(stderr, "[pc] DIFFICULTY %s\n", ps2xDiff13101MenuName(ps2xDiff13101Level()));
+        }
+        else if (opt == kOptNgp13100) // port 13100
+        {
+            ps2xNgp13100SetEnabled(ps2xNgp13100Available() ? cycle(ps2xNgp13100Enabled(), 2) : 0);
+            std::fprintf(stderr, "[pc] UNLOCKABLES %s\n", ps2xNgp13100Enabled() ? "ON" : "OFF"); // port 13105
+        }
+        else if (opt == kOptPerf12503) // port 12503
+        {
+            ps2xPerf12503SetLevel(ps2xPreset12503Available() ? cycle(ps2xPerf12503Level(), kPerf12503Count) : 0);
+            std::fprintf(stderr, "[pc] PERFORMANCE OVERLAY %s\n", ps2xPerf12503MenuName(ps2xPerf12503Level()));
+        }
+        else if (opt == kOptPreset12503) // port 12503
+        {
+            const int now = ps2xPreset12503NowMatch();
+            if (ps2xPreset12503Available())
+                ps2xPreset12503Apply(cycle(now < 0 ? (step > 0 ? -1 : 0) : now, kPreset12503Count));
+            std::fprintf(stderr, "[pc] PRESET %s\n", ps2xPreset12503MenuName(ps2xPreset12503NowMatch()));
+        }
+        else if (opt == kOptSubSize12502) // port 12502
+        {
+            ps2xText12502SetLevel(kText12502Size, ps2xText12502Available() ? cycle(ps2xText12502Level(kText12502Size), ps2xText12502Count(kText12502Size)) : 0);
+            std::fprintf(stderr, "[pc] SUBTITLE SIZE %s\n", ps2xText12502MenuName(kText12502Size, ps2xText12502Level(kText12502Size)));
+        }
+        else if (opt == kOptSubBack12502) // port 12502
+        {
+            ps2xText12502SetLevel(kText12502Back, ps2xText12502Available() ? cycle(ps2xText12502Level(kText12502Back), ps2xText12502Count(kText12502Back)) : 0);
+            std::fprintf(stderr, "[pc] SUBTITLE BACKGROUND %s\n", ps2xText12502MenuName(kText12502Back, ps2xText12502Level(kText12502Back)));
+        }
+        else if (opt == kOptColHelp12502) // port 12502
+        {
+            ps2xText12502SetLevel(kText12502Colour, ps2xText12502Available() ? cycle(ps2xText12502Level(kText12502Colour), ps2xText12502Count(kText12502Colour)) : 0);
+            std::fprintf(stderr, "[pc] COLOUR HELP %s\n", ps2xText12502MenuName(kText12502Colour, ps2xText12502Level(kText12502Colour)));
+        }
+        else if (opt == kOptMuteBg12501) // port 12501
+        {
+            ps2xVol12501SetMuteBg(ps2xVol12501Available() ? cycle(ps2xVol12501MuteBg(), 2) : 0);
+            std::fprintf(stderr, "[pc] MUTE IN BACKGROUND %s\n", ps2xVol12501MuteBg() ? "ON" : "OFF");
+        }
+        else if (ps2xVol14402Is(opt)) // port 14402: 0% .. 100% in steps of 1 (no wrap)
+        {
+            ps2xVol14402Set(opt, ps2xVol14402Pct(opt) + step);
+            std::fprintf(stderr, "[pc] %s %d%%\n", ps2xPcOptLabel(opt).c_str(), ps2xVol14402Pct(opt));
+        }
+        else if (ps2xPreset14400Is(opt) && (opt == kOptCutVol12501 || opt == kOptFxVol12501 || opt == kOptMusicVol12501)) // port 14400: OFF / LOW / MEDIUM / HIGH
+        {
+            ps2xPreset14400Set(opt, ps2xPreset14400Step(ps2xPreset14400Level(opt), step, event == rd32(rdram, 0x339230u)));
+            std::fprintf(stderr, "[pc] %s %s\n", ps2xPcOptLabel(opt).c_str(), ps2xPreset14400Name(ps2xPreset14400Level(opt)));
+        }
+        else if (opt == kOptCutVol12501) // port 12501
+        {
+            ps2xVol12501SetLevel(kVol12501Cutscene, ps2xVol12501Available() ? std::clamp(ps2xVol12501Level(kVol12501Cutscene) + step, 0, 10) : 10); // (no wrap: 0% .. 100%)
+            std::fprintf(stderr, "[pc] CUTSCENE VOLUME %s\n", ps2xVol12501MenuName(ps2xVol12501Level(kVol12501Cutscene)));
+        }
+        else if (opt == kOptFxVol12501) // port 12501
+        {
+            ps2xVol12501SetLevel(kVol12501Effects, ps2xVol12501Available() ? std::clamp(ps2xVol12501Level(kVol12501Effects) + step, 0, 10) : 10); // (no wrap: 0% .. 100%)
+            std::fprintf(stderr, "[pc] EFFECTS VOLUME %s\n", ps2xVol12501MenuName(ps2xVol12501Level(kVol12501Effects)));
+        }
+        else if (opt == kOptMusicVol12501) // port 12501
+        {
+            ps2xVol12501SetLevel(kVol12501Music, ps2xVol12501Available() ? std::clamp(ps2xVol12501Level(kVol12501Music) + step, 0, 10) : 10); // (no wrap: 0% .. 100%)
+            std::fprintf(stderr, "[pc] MUSIC VOLUME %s\n", ps2xVol12501MenuName(ps2xVol12501Level(kVol12501Music)));
+        }
+        else if (opt == kOptSubtitles14503 || opt == kOptMapZoom14503) // port 14503: the game's own words (written as it draws the next button)
+        {
+            const int w = opt == kOptSubtitles14503 ? 0 : 2;
+            ps2xGameOptSet14501(w, !ps2xGameOpt14501(w));
+            std::fprintf(stderr, "[pc] %s %s\n", w == 0 ? "SUBTITLES" : "MAP ZOOM", w == 0 ? (ps2xGameOpt14501(0) ? "ON" : "OFF") : (ps2xGameOpt14501(2) ? "IN" : "OUT"));
+        }
+        else if (opt == kOptSaveBak12500) // port 12500
+        {
+            ps2xSaveBak12500SetLevel(ps2xSaveBak12500Available() ? cycle(ps2xSaveBak12500Level(), kSaveBak12500Count) : 0);
+            std::fprintf(stderr, "[pc] SAVE BACKUPS %s\n", ps2xSaveBak12500MenuName(ps2xSaveBak12500Level()));
         }
         else if (opt == kOptFsrSharp8002) // port 8002 (at once)
         {
@@ -14553,6 +17318,11 @@ bool ps2xPcSettingsOnCall(uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, 
             static const char *const kAa[] = {"OFF", "FXAA", "SSAA 1.5X", "SSAA 2X"};
             static const char *const kUp[] = {"OFF", "FSR QUALITY", "FSR BALANCED", "FSR PERFORMANCE"};
             std::fprintf(stderr, "[pc] %s %s\n", opt == kOptAa8000 ? "ANTI-ALIASING" : "UPSCALING", (opt == kOptAa8000 ? kAa : kUp)[v.load()]);
+        }
+        else if (opt == kOptRenderDist && ps2xFogEdge15001On()) // port 15001: FOG EDGE (at once: the next frame drawn)
+        {
+            ps2xFogEdge15001SetLevel(ps2xVol11790Available() ? 1 - ps2xFogEdge15001Level() : 0);
+            std::fprintf(stderr, "[pc] FOG EDGE %s\n", ps2xFogEdge15001MenuName(ps2xFogEdge15001Level()));
         }
         else if (opt == kOptRenderDist) // port 6700 (at once: the next frame drawn)
         {
@@ -14605,11 +17375,22 @@ bool ps2xPcSettingsOnCall(uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, 
                 setReturnU32(ctx, 1u); // greyed out: no other mode to go to (the PSP files aren't imported)
                 return true;
             }
+            if (ps2xMerge14403On()) // port 14403: PS2, PSP, HANDHELD, BALANCED, HIGH (left / right both ways)
+            {
+                const int nowM = ps2xMerged14403Now();
+                int next = nowM < 0 ? (step < 0 ? kMerge14403Count - 1 : 0) : cycle(nowM, kMerge14403Count);
+                for (int tries = 0; tries < kMerge14403Count && !ps2xMerged14403Available(next); ++tries)
+                    next = ((next + (step < 0 ? -1 : 1)) % kMerge14403Count + kMerge14403Count) % kMerge14403Count;
+                ps2xMerged14403Apply(next);
+            }
+            else
+            {
             const int now = ps2xGfxModeNow();
             int next = now < 0 ? 0 : (now + 1) % kGfxNumPresets;
             for (int tries = 0; tries < kGfxNumPresets && !ps2xGfxModeAvailable(next); ++tries)
                 next = (next + 1) % kGfxNumPresets;
             ps2xGfxModeApply(next);
+            }
             std::fprintf(stderr, "[pc] GRAPHICS MODE %s\n", ps2xPcOptValue(kOptGfxMode).c_str());
         }
         else if (opt == kOptPs2Fixes) // sho patch 0156 (applies at the next start)
@@ -14678,14 +17459,14 @@ bool ps2xPcSettingsOnCall(uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, 
             g_pcPspAnims = !g_pcPspAnims.load();
             std::fprintf(stderr, "[pc] CHARACTER MODELS %s\n", ps2xPcOptValue(kOptPspAnims).c_str());
         }
-        else if (opt == kOptPspTravis || opt == kOptPspMonsters || opt == kOptPspCharAnims) // port 3307 (applies at the next start)
+        else if (opt == kOptPspTravis || opt == kOptPspMonsters || opt == kOptPspCharAnims || opt == kOptPspMonAnims) // port 3307 (applies at the next start); port 11607
         {
             if (!ps2xPcOptEnabled(opt))
             {
                 setReturnU32(ctx, 1u); // greyed out: the PSP files aren't imported
                 return true;
             }
-            std::atomic<bool> &sw = opt == kOptPspTravis ? g_pcPspTravis : opt == kOptPspMonsters ? g_pcPspMonsters : g_pcPspCharAnims;
+            std::atomic<bool> &sw = opt == kOptPspTravis ? g_pcPspTravis : opt == kOptPspMonsters ? g_pcPspMonsters : opt == kOptPspMonAnims ? g_pcPspMonAnims : g_pcPspCharAnims;
             sw = !sw.load();
             std::fprintf(stderr, "[pc] %s %s\n", ps2xPcOptLabel(opt).c_str(), ps2xPcOptValue(opt).c_str());
         }
@@ -14780,6 +17561,23 @@ bool ps2xPcSettingsOnCall(uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, 
         }
         ps2xPcWriteAllTexts(rdram); // sho patch 0147: a change can show on other lines (aspect ratio -> resolution)
         ps2xPcSave();
+        if (ps2xPcPspLiveOpt12700(opt)) // port 12700: the PSP files the settings now want, put in while playing
+        {
+            const int done = ps2IsoPspApplyNow12700(rdram, g_ps2xRamBytes9711);
+            if (done > 0)
+            {
+                if (ps2xRoomLoadCount5908() != g_pcNextRoomLoads12700.load())
+                    g_pcNextRoomMask12700 = 0u;
+                g_pcNextRoomLoads12700 = ps2xRoomLoadCount5908();
+                if (static_cast<int>(opt) < 64)
+                    g_pcNextRoomMask12700 |= 1ull << static_cast<int>(opt);
+                ps2xLibrwPrescanAgain12700(); // the new mix's models converted ahead too (never while playing)
+            }
+            if (done != 0)
+                ps2xPcWriteAllTexts(rdram); // ("(RESTART)" gone, or kept when it couldn't be done now)
+            std::fprintf(stderr, "[pc] port 12700: %s %s\n", ps2xPcOptLabel(opt).c_str(),
+                         done > 0 ? "put in now: from the next room" : done == 0 ? "(no PSP file changes)" : "waits for the next start");
+        }
         g_pcDirty = true;
         setReturnU32(ctx, 1u);
         return true;
@@ -14967,6 +17765,21 @@ void ps2xMenuOnXmlParse(uint8_t *rdram, R5900Context *ctx)
             std::memcpy(rdram + kPs2xOptionsXml, opt.c_str(), opt.size() + 1u);
             ps2xSetA1(ctx, kPs2xOptionsXml);
             std::fprintf(stderr, "[pc] options screen: added PC SETTINGS (%zu-byte XML at 0x%x)\n", opt.size(), kPs2xOptionsXml);
+            return;
+        }
+    }
+    { // port 13113: newgame.xml: its start opens the DIFFICULTY step first (copy at 0xEE000, after 7942's screen)
+        std::string ng = xml;
+        constexpr uint32_t kNgXml13113 = 0x000EE000u, kNgXmlMax13113 = 0x2000u;
+        if (ps2xNgEditXml13113(ng, rdram))
+        {
+            if (ng.size() + 1u > kNgXmlMax13113)
+            {
+                std::fprintf(stderr, "[extras] port 13113: new game XML too big for the scratch area (%zu bytes): not changed\n", ng.size());
+                return;
+            }
+            std::memcpy(rdram + kNgXml13113, ng.c_str(), ng.size() + 1u);
+            ps2xSetA1(ctx, kNgXml13113);
             return;
         }
     }
@@ -15406,6 +18219,125 @@ static bool ps2xLanguageSwitchNow(uint8_t *rdram)
 // so its cancel and CONFIRM go to "inventory_screen" -- while that flag is set they go to "main_menu_screen"
 // instead. The options sub-screens come back to "game_options_screen" and keep the flag.
 // Also: drawing the letters (see above). Returns true when the call was answered here and must be skipped.
+// port 13113: the DIFFICULTY step (ps2xNgText13113). The new game's start handler (0x1D0F78: the start button's cross
+// hook, CallHook_1AF4F0 from UseSlot_1AE9B0; it answers 0, so the event stops there) is held while they show (true =
+// skip the call and answer 1, so the event goes on to the button's onaccept, "ps2x_ng_choice": the steps' screen); the step that starts the game turns its cross (the focus button's event call, 0x1AE9B0) into
+// that handler's call (true = call 0x1D0F78 in its place). If the steps never opened (a second start while step 1
+// should show), the start goes on as before
+bool ps2xNgHold13113(uint8_t *rdram, R5900Context *ctx)
+{
+    if (!ps2xMenuEditEnabled() || !ps2xNgWanted13113() || (!g_ngXml13113 && !ps2xNg13117On()))
+        return false;
+    if (g_ngStep13113.load() == 0)
+    {
+        if (ps2xNg13117On()) // port 13117: the start's own link goes to the steps' screen
+        {
+            const uint32_t ev = getRegU32(ctx, 4), el = getRegU32(ctx, 5);
+            if (ev >= 14u || el == 0u || ps2xRamOff9711(el) + 0x120u > g_ps2xRamBytes9711)
+            {
+                std::fprintf(stderr, "[extras] port 13117: the New Game start came with no usable element (0x%X, event %u): a plain New Game\n", el, ev);
+                return false;
+            }
+            if (!g_ngXml13113) // newgame.xml wasn't seen: the screen's name from the game's own log (port 8603)
+            {
+                static const char kNg[] = "new_game_menu_screen";
+                std::memcpy(rdram + kNgNames13113, kNg, sizeof kNg);
+            }
+            static const char kPc[] = "pc_settings_screen";
+            std::memcpy(rdram + kNgNames13113 + 0x40u, kPc, sizeof kPc);
+            const uint32_t link = ps2xRamOff9711(el + 0x54u + ev * 12u);
+            if (g_ngLinkAt13117 == 0u)
+            {
+                g_ngLinkAt13117 = link;
+                g_ngLinkWas13117 = rd32(rdram, link);
+            }
+            wr32(rdram, link, kNgNames13113 + 0x40u);
+            std::fprintf(stderr, "[extras] port 13117: New Game start held (element 0x%X, event %u, list 0x%X): it opens the DIFFICULTY screen\n",
+                         el, ev, rd32(rdram, ps2xRamOff9711(el + 0x44u)));
+        }
+        ps2xNgOpen13113(rdram);
+        g_ngTries13113 = 1;
+        return true;
+    }
+    if (++g_ngTries13113 >= 2)
+    {
+        ps2xNgClose13113(rdram);
+        std::fprintf(stderr, "[extras] port 13113: the DIFFICULTY step didn't open: a plain New Game\n");
+        return false;
+    }
+    return true;
+}
+bool ps2xNgGo13113(uint8_t *rdram, R5900Context *ctx)
+{
+    const int step = g_ngStep13113.load();
+    if (step == 0 || !ps2xMenuEditEnabled())
+        return false;
+    static const uint32_t kFocus = ps2xIdHash("pc_settings_focus");
+    const uint32_t el = getRegU32(ctx, 4);
+    if (ps2xRamOff9711(el) + 0x50u > g_ps2xRamBytes9711 || rd32(rdram, el + 0x4Cu) != kFocus || getRegU32(ctx, 5) != rd32(rdram, 0x339230u))
+        return false;
+    ps2xDiff13101SetLevel(g_ngDiff13113 >= 1 ? kDiff13101Nightmare : kDiff13101Normal); // HARD and every EXTREME: 13101's NIGHTMARE
+    ps2xDiff13113SetPick(g_ngDiff13113);
+    ps2xPcSave();
+    std::fprintf(stderr, "[extras] port 13113: New Game starts on %s\n", ps2xNgName13113(g_ngDiff13113).c_str());
+    ps2xNgClose13113(rdram);
+    return true;
+}
+
+// port 13116 (12-24, the on-hold list: "Model Viewer"): MODEL VIEWER's cross (PC SETTINGS' button, its ACCEPT
+// event, while the line is being changed) does what the inventory's EXAMINE does (Open_1BBEC0): the element
+// "examine_item" (SendToNamed_1B2650; class 0x69CC48) gets its method 0xC8, StartStream_1B75B8(self, the item's
+// file name: FindOrAddNamed_18D538 loads CInventoryItemDef.<name> into the inventory's table), and the screen
+// holding it (element +0x40, its name +0x48) is opened by the button's own event: its ACCEPT link (element + 0x54)
+// is pointed at that name for this event (true = let the call go on). Leaving that screen comes back to PC SETTINGS
+// (the name lookup, above) and puts the link back. Needs the inventory (*0x338B2C).
+bool ps2xModel13116Go(PS2Runtime *rt, uint8_t *rdram, R5900Context *ctx, uint32_t back)
+{
+    if (!ps2xModel13116On() || !ps2xMenuEditEnabled() || g_ngStep13113.load() != 0 || g_ctl7940.load())
+        return false;
+    static const uint32_t kFocus = ps2xIdHash("pc_settings_focus");
+    const uint32_t el = getRegU32(ctx, 4);
+    if (ps2xRamOff9711(el) + 0x120u > g_ps2xRamBytes9711 || rd32(rdram, el + 0x4Cu) != kFocus || getRegU32(ctx, 5) != rd32(rdram, 0x339230u) ||
+        !g_pcEditing.load() || ps2xPcBookSelected() != static_cast<int>(kOptModel13116))
+        return false;
+    if (g_modelLinkAt13116 != 0u) // (an earlier viewer's link, if it was left)
+    {
+        wr32(rdram, g_modelLinkAt13116, g_modelLinkWas13116);
+        g_modelLinkAt13116 = 0;
+    }
+    const char *file = ps2xModel13116File(ps2xModel13116Pick());
+    auto fail = [&](const char *why) {
+        std::fprintf(stderr, "[extras] port 13116: MODEL VIEWER can't open %s: %s\n", file, why);
+        return false;
+    };
+    if (rd32(rdram, 0x338B2Cu) == 0u)
+        return fail("no inventory yet (start or load a game first)");
+    std::snprintf(reinterpret_cast<char *>(rdram + kModelNames13116), 0x40u, "%s", file);
+    static const char kItem[] = "examine_item";
+    std::memcpy(rdram + kModelNames13116 + 0x40u, kItem, sizeof kItem);
+    bool ok = false;
+    const uint32_t w = ps2xLsCall(rt, rdram, ctx, 0x1B2650u, back, {rd32(rdram, el + 0x44u), kModelNames13116 + 0x40u}, ok);
+    if (!ok || w == 0u || ps2xRamOff9711(w) + 0x300u > g_ps2xRamBytes9711 || rd32(rdram, w + 0x258u) != 0x69CC48u)
+        return fail("the examine screen's item wasn't found");
+    const uint32_t screen = rd32(rdram, w + 0x40u);
+    const uint32_t screenName = screen != 0u && ps2xRamOff9711(screen) + 0x50u <= g_ps2xRamBytes9711 ? rd32(rdram, screen + 0x48u) : 0u;
+    if (screenName == 0u || ps2xRamOff9711(screenName) + 0x40u > g_ps2xRamBytes9711)
+        return fail("its screen has no name");
+    const uint32_t vt = rd32(rdram, w + 0x258u);
+    const uint32_t self = w + static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(rd32(rdram, vt + 0xC8u) & 0xFFFFu)));
+    ps2xLsCall(rt, rdram, ctx, rd32(rdram, vt + 0xCCu), back, {self, kModelNames13116}, ok);
+    if (!ok)
+        return fail("its model didn't load at once");
+    g_modelScreen13116.assign(reinterpret_cast<const char *>(rdram + ps2xRamOff9711(screenName)),
+                              strnlen(reinterpret_cast<const char *>(rdram + ps2xRamOff9711(screenName)), 0x3Fu));
+    g_modelLinkAt13116 = ps2xRamOff9711(el + 0x54u);
+    g_modelLinkWas13116 = rd32(rdram, g_modelLinkAt13116);
+    wr32(rdram, g_modelLinkAt13116, screenName);
+    g_pcEditing = false;
+    std::fprintf(stderr, "[extras] port 13116: MODEL VIEWER: %s (%s) on %s\n", ps2xModel13116Label(ps2xModel13116Pick()), file, g_modelScreen13116.c_str());
+    return true;
+}
+
 // port 14500: a screen opens by name (UseSlot's lookup, a1 as the menu hooks left it): leaving PC SETTINGS' or the
 // CONTROLS page's screen turns the overlay off at once; opening one of them lets it draw again
 void ps2xScreenOpens14500(uint8_t *rdram, uint32_t name)
@@ -15444,6 +18376,49 @@ bool ps2xMenuOnCall(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint
             static const uint32_t kCtlFocus7942 = ps2xIdHash("pc_controls_focus"); // port 7942: the CONTROLS page's screen
             const uint32_t drawn7942 = rd32(rdram, el + 0x4Cu);
             ps2xGameOptSync14501(rdram); // port 14501: the game's SUBTITLES / VIBRATION / MAP ZOOM words
+            if (ps2xOpt14502Live()) // port 14502: the Options screen's four lines: up, and which has the focus
+            {
+                static const std::array<uint32_t, kOpt14502Rows> kIds = []
+                {
+                    std::array<uint32_t, kOpt14502Rows> r{};
+                    for (int i = 0; i < kOpt14502Rows; ++i)
+                        r[static_cast<size_t>(i)] = ps2xIdHash(kOptIds14502[i]);
+                    return r;
+                }();
+                for (int i = 0; i < kOpt14502Rows; ++i)
+                    if (drawn7942 == kIds[static_cast<size_t>(i)] && !g_optGone14502.load())
+                    {
+                        g_optSeenNs14502 = ps2xPcSteadyNs();
+                        if (rd32(rdram, el + 0x10u) != 0u)
+                            g_optFocus14502 = i;
+                        else if (g_optFocus14502.load() == i)
+                            g_optFocus14502 = -1;
+                    }
+                // port 14506: when SOUND IN BACKGROUND is drawn, the screen's list (its holder +0x44, the list at +0xC:
+                // +0 item, +4 next) is walked: each volume slider's level and knob set from 12501's percent (a level
+                // changed elsewhere, the mouse, or the screen just opened), and which of the four lines has the focus
+                if (ps2xOpt14506Live() && drawn7942 == kIds[kOpt14502Background] && !g_optGone14502.load())
+                {
+                    const uint32_t holder = rd32(rdram, el + 0x44u);
+                    int focus = rd32(rdram, el + 0x10u) != 0u ? static_cast<int>(kOpt14502Background) : -1;
+                    uint32_t node = holder != 0u && ps2xRamOff9711(holder) + 0x10u <= g_ps2xRamBytes9711 ? rd32(rdram, holder + 0xCu) : 0u;
+                    for (int n = 0; node != 0u && n < 256 && ps2xRamOff9711(node) + 8u <= g_ps2xRamBytes9711; ++n, node = rd32(rdram, node + 4u))
+                    {
+                        const uint32_t item = rd32(rdram, node);
+                        if (item == 0u || ps2xRamOff9711(item) + 0x300u > g_ps2xRamBytes9711)
+                            continue;
+                        const uint32_t itemId = rd32(rdram, item + 0x4Cu);
+                        for (int i = 0; i < 3; ++i)
+                            if (itemId == kIds[static_cast<size_t>(i)])
+                            {
+                                ps2xOptKnob14506(rdram, item, ps2xVol12501Pct(ps2xOpt14502VolKind(i)));
+                                if (rd32(rdram, item + 0x10u) != 0u)
+                                    focus = i;
+                            }
+                    }
+                    g_optFocus14502 = focus;
+                }
+            }
             if (drawn7942 == kCtlFocus7942 || drawn7942 == kFocus)
             {
                 g_ctl7940 = drawn7942 == kCtlFocus7942; // port 7942: which page is up
@@ -15462,6 +18437,16 @@ bool ps2xMenuOnCall(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint
             {
                 g_pcScreenSeenNs = ps2xPcSteadyNs();
                 ps2xfont::LoadFromRam(rdram, g_ps2xRamBytes9711); // 9713
+                return false;
+            }
+            if (rd32(rdram, el + 0x4Cu) == kFocus && g_ngStep13113.load() != 0) // port 13113: the DIFFICULTY step: the game's own words, no overlay
+            {
+                if (ps2xNgPage14505On()) // port 14505: drawn on PC SETTINGS' page (ps2xPcSettingsOverlay's DIFFICULTY list)
+                {
+                    g_pcEditing = false;
+                    g_pcScreenSeenNs = ps2xPcSteadyNs();
+                    ps2xfont::LoadFromRam(rdram, g_ps2xRamBytes9711); // 9713
+                }
                 return false;
             }
             if (rd32(rdram, el + 0x4Cu) == kFocus)
@@ -15604,6 +18589,97 @@ bool ps2xMenuOnCall(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint
         return false;
     ps2xPcRedirectNav(rdram, ctx); // sho patch 0147
     const uint32_t name = getRegU32(ctx, 5);
+    if (name != 0u && ps2xLock13119On() && ps2xGuestStringIs(rdram, name, "accolades_screen") && ps2xSysBeaten13112() == 0) // port 13119: locked
+    {
+        static const char kLocked[] = "ps2x_locked_13119"; // (no such screen: the game refuses, as for any missing one)
+        std::memcpy(rdram + 0x000FF3C0u, kLocked, sizeof kLocked);
+        ps2xSetA1(ctx, 0x000FF3C0u);
+        std::fprintf(stderr, "[extras] port 13119: ACCOLADES are locked until the game is finished once\n");
+        return false;
+    }
+    if (!g_modelScreen13116.empty() && name != 0u && !ps2xGuestStringIs(rdram, name, g_modelScreen13116.c_str())) // port 13116: leaving the examine screen: back to PC SETTINGS
+    {
+        if (g_modelLinkAt13116 != 0u)
+        {
+            wr32(rdram, g_modelLinkAt13116, g_modelLinkWas13116);
+            g_modelLinkAt13116 = 0;
+        }
+        g_modelScreen13116.clear();
+        static const char kPc[] = "pc_settings_screen";
+        std::memcpy(rdram + kModelNames13116 + 0x80u, kPc, sizeof kPc);
+        ps2xSetA1(ctx, kModelNames13116 + 0x80u);
+        std::fprintf(stderr, "[extras] port 13116: MODEL VIEWER closed: back to PC SETTINGS\n");
+        return false;
+    }
+    // port 14504 (12-25: "replace the subtitles on/off and vibration on/off with the difficulties when pressing new
+    // game"): New Game opens the DIFFICULTY screen straight away, in place of the game's new game screen with its
+    // SUBTITLES / VIBRATION choices (those are on PC SETTINGS > Game and the CONTROLS page now, 14501 / 14503). Cross
+    // starts the game as before (13113); circle goes back to the main menu. Test runs and LEVEL SELECT (no DIFFICULTY
+    // step, 13113) keep the new game screen. PS2X_14504_OFF=1: the new game screen first, as 13117
+    {
+        static const bool on14504 = []
+        {
+            const char *e = std::getenv("PS2X_14504_OFF");
+            const bool o = !(e && e[0] == '1');
+            std::fprintf(stderr, "[extras] port 14504: New Game goes straight to DIFFICULTY (no SUBTITLES / VIBRATION screen): %s\n",
+                         o ? "on (PS2X_14504_OFF=1: as before)" : "off (PS2X_14504_OFF=1)");
+            return o;
+        }();
+        static bool s_skipped14504 = false;
+        if (on14504 && name != 0u && g_ngStep13113.load() == 0 && ps2xNgWanted13113())
+        {
+            if (!g_ngXml13113) // newgame.xml wasn't seen: the screen's name from the game's own log (port 8603, as 13117)
+            {
+                static const char kNg[] = "new_game_menu_screen";
+                std::memcpy(rdram + kNgNames13113, kNg, sizeof kNg);
+            }
+            if (ps2xGuestStringIs(rdram, name, reinterpret_cast<const char *>(rdram + kNgNames13113)))
+            {
+                static const char kPc[] = "pc_settings_screen";
+                std::memcpy(rdram + kNgNames13113 + 0x40u, kPc, sizeof kPc);
+                ps2xNgOpen13113(rdram);
+                ps2xSetA1(ctx, kNgNames13113 + 0x40u);
+                s_skipped14504 = true;
+                std::fprintf(stderr, "[extras] port 14504: New Game: the DIFFICULTY screen in place of %s\n", reinterpret_cast<const char *>(rdram + kNgNames13113));
+                return false;
+            }
+        }
+        if (on14504 && s_skipped14504 && g_ngStep13113.load() != 0 && ps2xGuestStringIs(rdram, name, "game_options_screen")) // circle on DIFFICULTY
+        {
+            ps2xNgClose13113(rdram);
+            s_skipped14504 = false;
+            static const char kMain[] = "main_menu_screen";
+            std::memcpy(rdram + kPs2xMainMenuName, kMain, sizeof kMain);
+            ps2xSetA1(ctx, kPs2xMainMenuName);
+            std::fprintf(stderr, "[extras] port 14504: DIFFICULTY left: back to the main menu\n");
+            return false;
+        }
+        if (g_ngStep13113.load() == 0)
+            s_skipped14504 = false;
+    }
+    if (ps2xGuestStringIs(rdram, name, "ps2x_ng_choice")) // port 13113: the new game screen's start: the DIFFICULTY step
+    {
+        if (ps2xNgWanted13113())
+        {
+            ps2xNgOpen13113(rdram);
+            ps2xSetA1(ctx, kNgNames13113 + 0x40u);
+        }
+        else if (!g_ngBack13113.empty())
+        {
+            std::memcpy(rdram + kNgNames13113 + 0x80u, g_ngBack13113.c_str(), g_ngBack13113.size() + 1u);
+            ps2xSetA1(ctx, kNgNames13113 + 0x80u);
+        }
+        else
+            ps2xSetA1(ctx, kNgNames13113); // stays on the new game screen (its start goes on)
+        return false;
+    }
+    if (g_ngStep13113.load() != 0 && ps2xGuestStringIs(rdram, name, "game_options_screen")) // port 13113: circle on DIFFICULTY: back to the new game screen
+    {
+        ps2xNgClose13113(rdram);
+        ps2xSetA1(ctx, kNgNames13113);
+        std::fprintf(stderr, "[extras] port 13113: DIFFICULTY step left (back to the new game screen)\n");
+        return false;
+    }
     if (ps2xGuestStringIs(rdram, name, "ps2x_exit_game"))
     {
         std::fprintf(stderr, "[menu] Exit game chosen -- closing\n");
@@ -15686,7 +18762,7 @@ bool PS2Runtime::syncCoreSubsystems()
         auto word = [&](uint32_t a) -> uint32_t
         {
             uint32_t w;
-            std::memcpy(&w, ram + (a & (PS2_RAM_SIZE - 1u) & ~3u), 4);
+            std::memcpy(&w, ram + (ps2xGuestOff12100(a) & ~3u), 4); // port 12100 (was & (PS2_RAM_SIZE - 1))
             return w;
         };
         auto isReturn = [&](uint32_t a) -> bool
@@ -15739,6 +18815,7 @@ bool PS2Runtime::syncCoreSubsystems()
                                      PerfScope perf(&g_ps2xStatVu1Ns, 1);
                                      t_ps2xInVu1 = true;
                                      if (!noVu14889()) // port 4889 test: PS2X_4889_NO_VU1=1 runs no VU1 programs (no GS packets from them)
+                                         ps2xUse12400Vu1Run(), // port 12400 (log)
                                          m_vu1.execute(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
                                                    m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
                                                    m_gs, &m_memory, startPC, top, itop, 65536);
@@ -15805,7 +18882,7 @@ bool PS2Runtime::syncCoreSubsystems()
             if (packed)
                 app::MemFree(packed);
         }
-        if (uint8_t *spr = m_memory.getScratchpad())
+        if (uint8_t *spr = ps2GetScratchpadHostPtr()) // port 12415: only when it was made (a capture doesn't make it)
             ps2xCaptureRecord(21, spr, 16u * 1024u);
     };
     resetIop();
@@ -15821,6 +18898,7 @@ bool PS2Runtime::syncCoreSubsystems()
 bool ps2xLibrwOpenOnWindow(void *window); // sho-decomp-clean port 2100 (ps2x_librw_bridge.cpp)
 void ps2xLibrwOff6622(); // port 6622 (ps2x_librw_bridge.cpp)
 #include "native/ps2x_render.h" // port 8503: pxrOff8503()
+#include "native/ps2x_rec_12600.h" // port 12600: the frame recorder
 void ps2xBeforeWindow5549(); // port 5549 (Kernel/ps2x_before_window_5549.cpp)
 
 namespace
@@ -15972,7 +19050,19 @@ bool PS2Runtime::initialize(const char *title)
         // port 6622: on VULKAN / DIRECTX 12 (no OpenGL context) the GS draws on the CPU. Port 6625: librw is started
         // there too (its OpenGL answered on SDL_GPU) and draws as with the GPU GS, unless RENDERER is CPU or
         // PS2X_6625_OFF=1 (then the whole picture is the CPU GS's, as 6622)
-        if (std::strcmp(app::graphicsDriver(), "opengl") != 0)
+        // port 10515 (12-19, laptop: OPENGL "rendering at low quality and it doesn't change" since 10510): with OPENGL
+        // through the shared base (10510) the GS's own OpenGL 4.5 helper context isn't made (the base's OpenGL is the window
+        // thread's alone), so the GS fell back to the CPU and LIBRW ALONE was refused: the whole picture was the CPU GS's at
+        // the PS2's size. OPENGL through the base now starts librw as VULKAN and DIRECTX 9 do (GS memory on the CPU, librw
+        // draws the picture). PS2X_10515_OFF=1: as before
+        static const bool base10515 = [] {
+            const char *e = std::getenv("PS2X_10515_OFF");
+            const bool on = !(e && e[0] == '1') && std::strcmp(app::graphicsDriver(), "opengl") == 0 && pxrGlBaseOn10510();
+            if (on)
+                std::fprintf(stderr, "[gpu] port 10515: OPENGL through the shared base: librw started as on VULKAN, the GS keeps GS memory on the CPU (PS2X_10515_OFF=1: as before)\n");
+            return on;
+        }();
+        if (std::strcmp(app::graphicsDriver(), "opengl") != 0 || base10515)
         {
             const char *off6625 = std::getenv("PS2X_6625_OFF");
             // port 6650: DIRECTX 9: librw off for now (its 3D shaders don't fit shader model 3 yet: a later 6650s port);
@@ -16201,7 +19291,7 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
             return false;
         }
 
-        uint8_t *destBase = scratch ? m_memory.getScratchpad() : m_memory.getRDRAM();
+        uint8_t *destBase = scratch ? m_memory.getScratchpad("ELF loader (scratchpad segment)") : m_memory.getRDRAM(); // port 12428: named
         if (!destBase)
         {
             std::cerr << "ELF segment " << i << " has no destination memory backing." << std::endl;
@@ -16556,6 +19646,13 @@ float levelDiag6700(const uint8_t *rdram, uint32_t zone)
 // port 11790: 1 = the zone the camera was last set for is an outdoor one (its kind, +0xC0, is 3), for FOG STYLE
 std::atomic<int> g_outdoor11790{0};
 // sets the main camera for `zone` and the current RENDER DISTANCE; `back` = a return address for the call
+// port 12000: while a spawner check runs with the camera's far written into its room (+0x100), the room's own far
+uint32_t g_zone12000 = 0u;
+float g_trueFar12000 = 0.0f;
+float zoneFar12000(const uint8_t *rdram, uint32_t zone)
+{
+    return (g_zone12000 != 0u && zone == g_zone12000) ? g_trueFar12000 : ldf_6700(rdram, zone + 0x100u);
+}
 void apply6700(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, uint32_t zone, uint32_t back, const char *why)
 {
     if (!okAddr6700(zone))
@@ -16563,7 +19660,7 @@ void apply6700(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, uint32_t zone,
     const uint32_t camera = ld32_6700(rdram, 0x6F8948u + 0xCu);
     if (!okAddr6700(camera))
         return;
-    const float baseFar = ldf_6700(rdram, zone + 0x100u), baseFog = ldf_6700(rdram, zone + 0xFCu);
+    const float baseFar = zoneFar12000(rdram, zone), baseFog = ldf_6700(rdram, zone + 0xFCu); // port 12000: the room's own far even inside a spawner check
     if (!(baseFar > 0.0f) || baseFar > 100000.0f)
         return;
     const int mode = off6700() ? 0 : ps2xRenderDistance();
@@ -16636,6 +19733,44 @@ void renderAllHook6700(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     }
     g_prevRenderAll6700(rdram, ctx, runtime);
 }
+// port 12000 (12-23: "Have render distance also increase enemy spawn range, so we don't have enemy popups"):
+// CheckNearby_14B1E8 (a0 = the CRecyclerSpawner) reads its room's far (spawner +0xC, then +0x100) once and makes an
+// enemy at far + 2 .. far + 8, takes it away past far + 8 (why and numbers: native/ps2x_spawnreach_12000.h). While
+// 6700 has the camera's far pushed out in an outdoor room, the camera's far is written into the room for the length
+// of that one call and the room's own value put back right after; 6700 reads the room's own (zoneFar12000) if it runs
+// meanwhile. PS2X_12000_OFF=1 (or PS2X_6700_OFF=1): the game's ring.
+PS2Runtime::GameFunction g_prevNearby12000 = nullptr;
+void nearbyHook12000(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    const uint32_t spawner = getRegU32(ctx, 4);
+    uint32_t zone = 0u;
+    float useFar = 0.0f, zoneFar = 0.0f;
+    if (ps2xSpawnReach12000On() && !off6700() && g_zone12000 == 0u && okAddr6700(spawner))
+    {
+        zone = ld32_6700(rdram, spawner + 0xCu);
+        const uint32_t camera = ld32_6700(rdram, 0x6F8948u + 0xCu);
+        if (okAddr6700(zone) && okAddr6700(camera) && (ld32_6700(rdram, zone + 0xC0u) == 3u || allRooms6700()))
+        {
+            zoneFar = ldf_6700(rdram, zone + 0x100u);
+            const float camFar = ldf_6700(rdram, camera + 0x84u);
+            const int ours = (g_setFar6700 > 0.0f && std::fabs(camFar - g_setFar6700) < 1e-3f) ? 1 : 0;
+            useFar = ps2xSpawnReach12000Far(zoneFar, camFar, ours);
+            ps2xSpawnReach12000Note(spawner, zone, zoneFar, useFar);
+        }
+    }
+    if (zone != 0u && useFar != zoneFar)
+    {
+        g_zone12000 = zone;
+        g_trueFar12000 = zoneFar;
+        stf_6700(rdram, zone + 0x100u, useFar);
+        g_prevNearby12000(rdram, ctx, runtime);
+        if (std::fabs(ldf_6700(rdram, zone + 0x100u) - useFar) < 1e-3f) // (unless the game set a new far meanwhile)
+            stf_6700(rdram, zone + 0x100u, zoneFar);
+        g_zone12000 = 0u;
+        return;
+    }
+    g_prevNearby12000(rdram, ctx, runtime);
+}
 } // namespace
 void ps2xRenderDistanceInstall6700(PS2Runtime &runtime)
 {
@@ -16645,6 +19780,11 @@ void ps2xRenderDistanceInstall6700(PS2Runtime &runtime)
                     runtime.replaceFunction(0x179C80u, &renderAllHook6700);
     std::fprintf(stderr, ok ? "[pc] port 6700: RENDER DISTANCE (outdoor rooms; PS2X_6700_OFF=1 off, PS2X_6700_ALL_ROOMS=1 every room)\n"
                             : "[pc] port 6700: could not hook ClampCameraRange_176D70 / RenderAll_179C80\n");
+    // port 12000: the enemy spawners' ring follows the camera's far
+    g_prevNearby12000 = runtime.lookupFunction(0x14B1E8u);
+    const bool ok12000 = g_prevNearby12000 && runtime.replaceFunction(0x14B1E8u, &nearbyHook12000);
+    std::fprintf(stderr, ok12000 ? "[pc] port 12000: enemy spawn ring follows RENDER DISTANCE (PS2X_12000_OFF=1 off)\n"
+                                 : "[pc] port 12000: could not hook CheckNearby_14B1E8\n");
 }
 // port 10300: the intro road's fog sheets made like the town's (12-18; the reasons and numbers are in
 // native/ps2x_introfog_10300.h, plain C). RenderSceneWithReflection_1792E8 (a0 = the room) says which room is drawn;
@@ -16679,8 +19819,44 @@ void fogDrawHook10300(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     g_prevFogDraw10300(rdram, ctx, runtime);
 }
 } // namespace
+// port 12309: FOG AMOUNT (12-24; native/ps2x_fogamount_12309.h, plain C): DrawAll_160468 (the fog sheets) first
+// brings at most one fog object to the chosen count and alpha, handing its old point array back the way 10300 does,
+// then runs as before (10300's hook inside it when that is on). PS2X_12309_OFF=1: not hooked
+namespace
+{
+PS2Runtime::GameFunction g_prevFogDraw12309 = nullptr;
+void fogDrawHook12309(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    const uint32_t handBack = ps2xFogAmount12309Step(rdram, ps2xIntroFog10300On());
+    if (handBack != 0u)
+    {
+        bool ok = false; // OperatorDeleteArray (ps2xLsCall keeps the registers as they were)
+        ps2xLsCall(runtime, rdram, ctx, 0x202350u, getRegU32(ctx, 31), {handBack}, ok);
+        if (!ok)
+        {
+            static int s_fail = 0;
+            if (s_fail++ < 3)
+                std::fprintf(stderr, "[fog] port 12309: OperatorDeleteArray didn't come back at once (0x%X left)\n", handBack);
+        }
+    }
+    g_prevFogDraw12309(rdram, ctx, runtime);
+}
+} // namespace
+void ps2xFogAmountInstall12309(PS2Runtime &runtime)
+{
+    if (ps2xFogAmount12309Off())
+        return;
+    g_prevFogDraw12309 = runtime.lookupFunction(0x160468u);
+    const bool ok = g_prevFogDraw12309 && runtime.replaceFunction(0x160468u, &fogDrawHook12309);
+    std::fprintf(stderr, ok ? "[fog] port 12309: FOG AMOUNT hooked DrawAll_160468\n" : "[fog] port 12309: could not hook DrawAll_160468: FOG AMOUNT off\n");
+}
 void ps2xIntroFogInstall10300(PS2Runtime &runtime)
 {
+    struct After12309 // port 12309: FOG AMOUNT hooked as this returns (after 10300's own hooks, on or off)
+    {
+        PS2Runtime &rt;
+        ~After12309() { ps2xFogAmountInstall12309(rt); }
+    } after12309{runtime};
     if (!ps2xIntroFog10300On())
         return;
     g_prevScene10300 = runtime.lookupFunction(0x1792E8u);
@@ -16740,6 +19916,41 @@ void ps2xMenuSoundInstall5104(PS2Runtime &runtime)
     const bool ok = g_prevOpen5104 && runtime.replaceFunction(0x1821A0u, &menuSoundOpen5104);
     std::fprintf(stderr, ok ? "[fixes] port 5104: BUG FIXES: menu cursor sounds after quitting to the main menu (PS2X_FIX_MENU_SOUND=0 off)\n"
                             : "[fixes] port 5104: could not hook StartMovie_1821A0\n");
+}
+// port 13111 (12-25: "after beating the game on boss rush mode the game caused a hang on clicking the options
+// screen on the main menu"). 701 log: opening OPTIONS after the ending decodes a JPEG whose JFIF header gives version
+// 0.02, so libjpeg warns (JWRN_JFIF_MAJOR: "Warning: unknown JFIF revision number 0.02", found formatted on the
+// stack): emit_message (0x20DAC0) runs output_message, JpegOutputMessage (0x20DA98), for the first warning; after its
+// format_message / sprintf the game went to address 0 ([guest-branch:jump-to-0] IndirectCall from 0x20da98, ra 0x8)
+// and skip-bad-call looped there for good (STUCK, 100% in emit_message). The game's output_message only formats the
+// text into its own stack buffer and throws it away (the printing was taken out of this game), so it does nothing
+// here: the warning is noted in the log once instead, and the picture is decoded as libjpeg does after a warning.
+// PS2X_13111_OFF=1: the game's own (the hang).
+namespace
+{
+PS2Runtime::GameFunction g_prevOut13111 = nullptr;
+void jpegOutput13111(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    (void)rdram;
+    (void)runtime;
+    static bool told = false;
+    if (!told)
+    {
+        told = true;
+        std::fprintf(stderr, "[fixes] port 13111: a JPEG warning (libjpeg output_message) skipped: the game throws its text away\n");
+    }
+    ctx->pc = getRegU32(ctx, 31);
+}
+} // namespace
+void ps2xJpegWarnInstall13111(PS2Runtime &runtime)
+{
+    const char *e = std::getenv("PS2X_13111_OFF");
+    if (e && *e == '1')
+        return;
+    g_prevOut13111 = runtime.lookupFunction(0x20DA98u);
+    const bool ok = g_prevOut13111 && runtime.replaceFunction(0x20DA98u, &jpegOutput13111);
+    std::fprintf(stderr, ok ? "[fixes] port 13111: JPEG warnings don't hang (JpegOutputMessage does nothing, as in the game)\n"
+                            : "[fixes] port 13111: could not hook JpegOutputMessage 0x20DA98\n");
 }
 // port 7202 (PS2 BUG FIXES): RELOADING IN THE INVENTORY MOVES THE CURSOR TO ANOTHER GUN (12-05 list: "reloading
 // a gun puts it on another gun and also makes it look like a different gun", a bug of the game itself).
@@ -17318,9 +20529,48 @@ bool ps2xScreen43Ish7309(float window)
     static const bool off = [] { const char *e = std::getenv("PS2X_7309_OFF"); return e && e[0] == '1'; }();
     if (off)
         return window > 0.5f && window < 1.55f;
-    if (g_pcFullscreen.load() == 1 && g_pcScreenW.load() > 0 && g_pcScreenH.load() > 0)
+    if ((g_pcFullscreen.load() == 1 || ps2x10700On()) && g_pcScreenW.load() > 0 && g_pcScreenH.load() > 0) // (port 10700: every mode)
         return static_cast<float>(g_pcScreenW.load()) / static_cast<float>(g_pcScreenH.load()) < 1.55f;
     return true;
+}
+// port 10701 (12-18: the picture always takes the window's own shape, even an odd one like 116:57 or the Vita's
+// 960x544): since 10700 every FULLSCREEN mode draws at the window's size, so the 4:3 look (7300 zoom, 7302 / 7303 places,
+// 7316 the game's own 4:3 layout) is decided by the window's shape alone, not by the ASPECT RATIO setting: a window
+// narrower than 1.55 wide gets the 4:3 look whatever ASPECT RATIO says, a wider one never does. Before the first frame
+// (window size not known yet) the ASPECT RATIO family decides, as before. Plain C. PS2X_10701_OFF=1: as 10700
+static int ps2x10701On(void)
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *e = getenv("PS2X_10701_OFF");
+        on = (e && e[0] == '1') ? 0 : 1;
+    }
+    return on;
+}
+// 1 = the setting's "wide" answer should be skipped (the window's shape decides through ps2xScreen43Ish7309)
+static int ps2xWindowDecides10701(void)
+{
+    if (!ps2x10701On() || !ps2x10700On())
+        return 0;
+    return g_pcScreenW.load() > 0 && g_pcScreenH.load() > 0;
+}
+static bool ps2xChosenWide10701(void)
+{
+    if (ps2xWindowDecides10701())
+    {
+        static int s_last = -1;
+        const int w = g_pcScreenW.load(), h = g_pcScreenH.load();
+        const int look43 = (float)w / (float)h < 1.55f ? 1 : 0;
+        if (look43 != s_last)
+        {
+            s_last = look43;
+            fprintf(stderr, "[aspect] port 10701: window %dx%d (shape %.3f): the 4:3 look %s (from the window's shape, not ASPECT RATIO)\n",
+                    w, h, (float)w / (float)h, look43 ? "on" : "off");
+        }
+        return false;
+    }
+    return ps2xPcChosenWide();
 }
 namespace { bool ps2xLook43On7302(); }
 float ps2xDisplayAspectZoom(bool *zoomed)
@@ -17334,7 +20584,7 @@ float ps2xDisplayAspectZoom(bool *zoomed)
     if (ps2x7316On()) // port 7316: a real 4:3 picture for every screen but gameplay's 3D (the window's shape)
         return t_ps2xGameplay7305 ? a : 4.0f / 3.0f;
     const bool all7314 = !ps2x7314Off() && ps2xLook43On7302();
-    if (ps2x7300Off() || (!menuShape && !all7314) || std::fabs(a - 16.0f / 9.0f) > 0.01f || ps2xPcChosenWide() || !ps2xPcRendererLibrwOnly())
+    if (ps2x7300Off() || (!menuShape && !all7314) || std::fabs(a - 16.0f / 9.0f) > 0.01f || ps2xChosenWide10701() /* port 10701 */ || !ps2xPcRendererLibrwOnly())
         return a;
     const float window = g_ps2xWindowAspect.load(std::memory_order_relaxed);
     if (!ps2xScreen43Ish7309(window)) // (BORDERLESS draws at the screen's own shape: a wide screen keeps 16:9; port 7309)
@@ -17709,7 +20959,7 @@ namespace
 {
 bool ps2xLook43On7302()
 {
-    if (ps2x7302Off() || ps2x7300Off() || ps2xPcChosenWide() || !ps2xPcRendererLibrwOnly())
+    if (ps2x7302Off() || ps2x7300Off() || ps2xChosenWide10701() /* port 10701 */ || !ps2xPcRendererLibrwOnly())
         return false;
     bool wide = false;
     if (!ps2xPcWidescreen(wide) || !wide)
@@ -18080,6 +21330,14 @@ static void ps2xSceneViewWindow(uint8_t *rdram, uint32_t camera)
         newX = s_baseX * (target / shape);
     else
         newY = s_baseY * (shape / target);
+    // port 11794: FIELD OF VIEW: gameplay's view (fitted to the window, no in-game cutscene camera in the last 0.3 s)
+    // made wider and taller by the option's factor, the shape kept; cutscenes, menus and backdrops keep the game's
+    if (fitted && librwSteadyNs() - g_librwIgcCamNs.load(std::memory_order_relaxed) >= 300000000ll)
+    {
+        const float k11794 = ps2xFov11794Scale();
+        newX *= k11794;
+        newY *= k11794;
+    }
     if (newX != cx || newY != cy)
     {
         putF(camera + 0x68u, newX);
@@ -18364,6 +21622,88 @@ namespace
         }();
         return on;
     }
+    // port 10111: the lit shader's uniforms whose values come only from start-up switches (environment), with the
+    // values the drawing code sends them (the same expressions, read once): written into its text as constants
+    int litBakeList10111(Ps2xBake10111 *v, int max)
+    {
+        int n = 0;
+        auto put = [&](const char *name, int i)
+        {
+            if (n < max)
+                v[n++] = Ps2xBake10111{name, 0, i, 0.0f};
+        };
+        auto env1 = [](const char *name) // "1"
+        {
+            const char *e = std::getenv(name);
+            return e && *e == '1';
+        };
+        auto envOn = [](const char *name) // set and not "0"
+        {
+            const char *e = std::getenv(name);
+            return e && *e && *e != '0';
+        };
+        {
+            const char *e = std::getenv("PS2X_LIBRW_TORCH_FACING"); // (sho patch 0238 / 0249)
+            put("uTorchFacing", e && (*e == '1' || *e == '2') ? *e - '0' : 0);
+        }
+        put("uTorchNormalFlip", env1("PS2X_LIBRW_TORCH_NORMAL_FLIP") ? 1 : 0); // (sho patch 0299)
+        put("uTorchFaceVertex", kTorchFaceVertex() ? 1 : 0);                   // (port 2114)
+        put("uTorchVOld", envOn("PS2X_LIBRW_TORCH_V_OLD") ? 1 : 0);            // (port 2121)
+        put("uShadowLevelOffsetOld", kTorchLevelOffsetOld() ? 1 : 0);          // (port 2131)
+        put("uShadowLevelMapBilinear", kTorchMapBilinear() ? 1 : 0);           // (port 2132)
+        put("uShadowGridExact", !ps2x2172Off() && !env1("PS2X_2172_GRID_FLOOR") ? 1 : 0); // (port 2172)
+        put("uTorchPspInPs2Pic", env1("PS2X_2169_OFF") ? 0 : 1);               // (port 2169)
+        put("uTorchPs2InPspPic", env1("PS2X_2170_OFF") ? 0 : 1);               // (port 2170)
+        put("uLightBaseOld", envOn("PS2X_LIBRW_LIGHT_BASE_OLD") ? 1 : 0);      // (port 2123)
+        put("uLightPicDebug", kLightPicDebug());                               // (port 2127)
+        if (!ps2xLightSmooth2167Off()) // (port 2167: LIGHT SMOOTHING gone, both always 0; with 2167 off they follow the option)
+        {
+            put("uGoboSmooth", 0);
+            put("uLightSmooth", 0);
+        }
+        if (n < max)
+            v[n++] = Ps2xBake10111{"uShadowPspGrace", 1, 0, env1("PS2X_2164_OFF") ? 0.0f : 0.5f}; // (port 2164)
+        if (n < max)
+            v[n++] = Ps2xBake10111{"uTorchPicGain", 1, 0, kTorchPicGain()}; // (port 2125)
+        return n;
+    }
+} // namespace (port 10111: one function outside it)
+// port 10111: the lit shader's text with its start-up switches as constants (malloc'd, the caller frees it; nullptr when
+// off or not the lit shader). With the shadow map read point-sampled (2132's default) and no debug picture, the level's
+// map texel loop reads the one texel it uses (PS2X_10111_ONE_TEXEL, a fixed count: see the shader)
+char *ps2xLitBake10111(const char *fs, int *count)
+{
+    if (count)
+        *count = 0;
+    if (!fs || !ps2xBake10111On() || !std::strstr(fs, "uniform int uTorchVOld;"))
+        return nullptr;
+    Ps2xBake10111 v[24];
+    const int n = litBakeList10111(v, 24);
+    char *b = ps2xShaderBake10111(fs, v, n, count);
+    if (!b)
+        return nullptr;
+    if (!kTorchMapBilinear() && kLightPicDebug() == 0)
+    {
+        const char *def = "#define PS2X_10111_ONE_TEXEL\n";
+        const size_t bl = std::strlen(b), dl = std::strlen(def);
+        size_t at = 0;
+        if (std::strncmp(b, "#version", 8) == 0)
+            if (const char *nl = std::strchr(b, '\n'))
+                at = static_cast<size_t>(nl - b) + 1;
+        char *c = static_cast<char *>(std::malloc(bl + dl + 1));
+        if (c)
+        {
+            std::memcpy(c, b, at);
+            std::memcpy(c + at, def, dl);
+            std::memcpy(c + at + dl, b + at, bl - at + 1);
+            std::free(b);
+            b = c;
+        }
+    }
+    return b;
+}
+namespace
+{
     // sho patch 0262: librw's last picture of each frame buffer the game shows (two: the list before, the list now),
     // for frames without 3D drawn over what the buffer still holds (ps2x_ui2d's keepBuffer)
     struct LibrwKeptBuffer
@@ -18588,6 +21928,7 @@ namespace
         int locLightPicDim9603 = -1; // port 9603
         uint64_t dim9603Key[2] = {};  // port 9603: the normal level's and the dark copy's serials the dim was worked out for
         float dim9603 = 0.0f;
+        int locLightPicTorch9611 = -1; // port 9611
         int locLightPicPart = -1; // sho patch 0273
         int groundShadowsInPic = 0; // sho patch 0273 (F9: ground shadows subtracted from the light picture this frame)
         int lightPicCutMeshes = 0; // sho patch 0263 (F9: meshes drawn cut in the last light picture)
@@ -19340,7 +22681,16 @@ void main()
                         continue;
                     vl += max(dot(n, toL / dl), 0.0) / (1.0 + 0.05 * dl * dl);
                 }
+#if defined(PS2X_SM3) && !defined(PS2X_10524_OFF)
+                // port 10524: DIRECTX 9 can't write a vector's part by a loop counter (FXC X3550 unrolls the loop and
+                // the indoor torch shadow shaders failed on the laptop): each part written by name instead
+                if (t == 0)
+                    psp.x = min(vl * uTorchScale, 1.0);
+                else
+                    psp.y = min(vl * uTorchScale, 1.0);
+#else
                 psp[t] = min(vl * uTorchScale, 1.0);
+#endif
             }
         }
         vPspTorch4420 = psp;
@@ -19451,7 +22801,23 @@ uniform int uLightSmooth; // port 2158: LIGHT SMOOTHING: a half-step dither on t
 // light and the game's ambient lights, fogged as the pixel is), so the occlusion pass darkens only that share; the
 // light picture's alpha says how much of it is the dark copy's own light (not the torch). 0: alpha 1, as before
 uniform int uAo11700;
+// port 11720: REFLECTIONS on: a solid level pixel (uGloss11720, set per mesh) is marked in the alpha (port 11710's layout)
+uniform int uSsr11720;
+uniform int uGloss11720;
+// port 11760: TEXTURE QUALITY SHARP: close up (a texel bigger than a screen pixel), the texture read "sharp bilinear":
+// each texel crisp, a one-pixel soft edge between texels; further away (and with 0) the read as before
+uniform int uSharp11760;
 uniform int uFogPix11790; // port 11790: 1 = the fog per pixel (DISTANCE FOG QUALITY HIGH and the fog volume start from it)
+vec2 ps2xSharpUv11760(vec2 sz, vec2 uv)
+{
+    vec2 px = uv * sz;
+    vec2 w = fwidth(px);
+    if (uSharp11760 == 0 || max(w.x, w.y) >= 1.0 || min(sz.x, sz.y) < 1.0)
+        return uv;
+    vec2 c = floor(px + 0.5);
+    px = c + clamp((px - c) / max(w, vec2(1e-4)), -0.5, 0.5);
+    return px / sz;
+}
 uniform int uTorchSelf;   // the one holding it: not lit by it (sho patch 0210: 2 = the level)
 uniform vec3 uTorchPos;
 uniform vec3 uTorchDir;
@@ -19523,6 +22889,7 @@ uniform int uLightPicSoft;
 // sho patch 0263: the light picture's level cut where the game's level is cut (wires, grilles); < 0: none
 uniform float uLightPicCut;
 uniform float uLightPicDim9603; // port 9603: 0 = the colours as stored; else x (1 - this) (9202's extra props)
+uniform float uLightPicTorch9611; // port 9611: 0 = the torch as worked out; else its light x (1 - this) (9202's extra props)
 out vec4 finalColor;
 float unpackDepth(vec3 c) { return dot(c, vec3(1.0, 1.0 / 255.0, 1.0 / 65025.0)); }
 // port 2127: what the light picture's torch shadow test saw (PS2X_LIBRW_LIGHT_PICTURE_DEBUG=1 writes it as the picture)
@@ -19714,9 +23081,31 @@ float torchShadowAt(vec3 sp, vec3 apex) // sho patch 0206: (0170's, its own func
                             }
                             float hv[4] = float[4](hv4.x, hv4.y, hv4.z, hv4.w);
 #else
+#ifndef PS2X_10103_OFF
+                            // port 10103 (12-18: the flashlight costs ~0.2 ms more when it lights the room in a
+                            // mirror; "a cheaper soft shadow"): the map read point-sampled (2132, the default) takes f = 0,
+                            // so only hv[0] reaches held4 (mix(a, 256, 0) is a exactly), and a level texel at hv[1..3]
+                            // alone left the test lit anyway (held4 = 256 > any mine4): the other three texels are no
+                            // longer fetched. The same result. PS2X_10103_OFF=1: all four as before
+                            float hv[4] = float[4](256.0, 256.0, 256.0, 256.0);
+                            bool any = false;
+                            int n10103 = uShadowLevelMapBilinear == 0 ? 1 : 4;
+                            for (int k = 0; k < n10103; ++k)
+#else
+#ifdef PS2X_10111_ONE_TEXEL
+                            // port 10111: the map read point-sampled (uShadowLevelMapBilinear a constant 0 now): f = 0, so
+                            // only hv[0] reaches held4, and a level texel at hv[1..3] alone left the test lit anyway (held4
+                            // = 256 > any mine4): one texel, in a loop of fixed length 1 (not 10103's changing one). The
+                            // same result
+                            float hv[4] = float[4](256.0, 256.0, 256.0, 256.0);
+                            bool any = false;
+                            for (int k = 0; k < 1; ++k)
+#else
                             float hv[4];
                             bool any = false;
                             for (int k = 0; k < 4; ++k)
+#endif
+#endif
                             {
                                 vec2 gk = g0 + vec2(float(k & 1), float(k >> 1));
                                 ivec2 tc = clamp(ivec2((clamp(gk, vec2(0.0), vec2(gn - 1.0)) + 0.5) / gn * vec2(ms)), ivec2(0), ms - 1);
@@ -19767,7 +23156,19 @@ float torchShadowAt(vec3 sp, vec3 apex) // sho patch 0206: (0170's, its own func
                                 gDbgMine4 = mine4;
                             }
                         }
+#ifndef PS2X_10103_OFF
+                        // port 10103: the level already shades this point (levelLit 0): 0 x the casters' 3 x 3 is 0
+                        // whatever they hold, so their 9 lookups are skipped. The same result
+                        if (levelLit == 0.0)
+                            return 0.0;
+#endif
                         float lit = 0.0;
+#ifndef PS2X_10107_OFF
+                        // port 10107 (12-19: the mirror room's torch, "all 3"): 10103's way again without what made it
+                        // slower (a loop of changing length and a return from inside it): the casters' fixed 3 x 3 loop
+                        // only where the level leaves the point lit (levelLit 0: 0 x anything is 0, the same result)
+                        if (levelLit != 0.0)
+#endif
                         for (int dy = -1; dy <= 1; ++dy)
                             for (int dx = -1; dx <= 1; ++dx)
                             {
@@ -19977,6 +23378,7 @@ uniform vec2 uTorch2Proj;
 vec3 torchLight(vec3 n)
 {
     bool faceV = gTorchFaceIdx >= 0; // port 2114: which torch's per-vertex facing
+#ifdef PS2X_9324_OFF
     if (uTorch2On == 0)
     {
         if (faceV) gTorchFaceIdx = 0;
@@ -19991,6 +23393,22 @@ vec3 torchLight(vec3 n)
     }
     if (faceV) gTorchFaceIdx = 1;
     return torchLightOne(n, uTorch2Pos, uTorch2Dir, uTorch2Proj, false);
+#else
+    // port 9324 (12-24, "Why so big?"): torchLightOne once. The three calls above (the torch, the torch on its
+    // own side of the mirror plane, the second torch) were each pasted in whole by the driver, at each of the shader's
+    // six torchLight calls: 18 copies of the cone, facing and shadow taps, about 900 KB built, 1-3.6 s per program for
+    // AMD's OpenGL driver even from the saved binary. The torch is picked first now; the same light, the same shadow
+    bool second9324 = false;
+    if (uTorch2On != 0)
+    {
+        vec3 mid = 0.5 * (uTorchPos + uTorch2Pos);
+        vec3 pn = uTorchPos - uTorch2Pos;
+        second9324 = dot(wpos - mid, pn) < 0.0;
+    }
+    if (faceV) gTorchFaceIdx = second9324 ? 1 : 0;
+    return torchLightOne(n, second9324 ? uTorch2Pos : uTorchPos, second9324 ? uTorch2Dir : uTorchDir,
+                         second9324 ? uTorch2Proj : uTorchProj, !second9324);
+#endif
 }
 // sho patch 0275: the TorchLight texture thrown from the torch, nothing else (no facing, no shadow): 0 outside it
 vec3 torchGoboOnly()
@@ -20016,10 +23434,46 @@ vec3 torchGoboOnly()
     int i0 = min(int(fi), 7);
     return mix(kGobo[i0], kGobo[i0 + 1], fi - float(i0));
 }
+// port 11770: SURFACE DETAIL: the level texture's brightness as a small height (bright = raised), its slope taken on
+// the screen (dFdx / dFdy, before any branch) and turned into a facing change for the flashlight's light only. Off
+// (uDetail11770 0), not the level, or a texel smaller than a screen pixel: 1 (the light as it was)
+uniform float uDetail11770;
+float gDetK11770 = 0.0, gDetHx11770 = 0.0, gDetHy11770 = 0.0;
+void ps2xDetailSetup11770()
+{
+    vec2 sz = vec2(textureSize(texture0, 0));
+    vec2 w = fwidth(uv) * sz;
+    float h = dot(texture(texture0, uv).rgb, vec3(0.299, 0.587, 0.114));
+    float hx = dFdx(h), hy = dFdy(h);
+    hx = sign(hx) * max(abs(hx) - 2.0 / 255.0, 0.0); // (dither and grain: no bumps)
+    hy = sign(hy) * max(abs(hy) - 2.0 / 255.0, 0.0);
+    float area = length(cross(gDWx, gDWy)); // the pixel's size on the surface
+    float texel = sqrt(area / max(w.x * w.y, 1e-8)); // a texel's size on the surface
+    float k = min(sz.x, sz.y) < 2.0 ? 0.0 : 1.0 - smoothstep(0.6, 1.6, max(w.x, w.y));
+    gDetK11770 = k * clamp(uDetail11770, 0.0, 1.0);
+    gDetHx11770 = hx * texel * 3.0; // (full black to white: 3 texels high)
+    gDetHy11770 = hy * texel * 3.0;
+}
+float ps2xDetail11770(vec3 n, vec3 lightPos)
+{
+    if (gDetK11770 <= 0.0)
+        return 1.0;
+    vec3 r1 = cross(gDWy, n), r2 = cross(n, gDWx);
+    float det = dot(gDWx, r1);
+    if (abs(det) < 1e-30)
+        return 1.0;
+    vec3 b = normalize(abs(det) * n - sign(det) * (gDetHx11770 * r1 + gDetHy11770 * r2));
+    vec3 L = normalize(lightPos - wpos);
+    float d0 = dot(n, L);
+    if (d0 <= 0.02)
+        return 1.0;
+    return mix(1.0, clamp(dot(b, L) / d0, 0.35, 1.65), gDetK11770);
+}
 void main()
 {
     gDWx = dFdx(wpos); // (port 2156)
     gDWy = dFdy(wpos);
+    if (uDetail11770 > 0.0 && (uTorchSelf == 2 || uLightPic == 1)) ps2xDetailSetup11770(); // port 11770: the level only
     if (uGlassTorch == 2) // sho patch 0275: the torch's spot on a mirror's glass, added (GS colour 0x40: half the texture)
     {
         finalColor = vec4(0.5 * torchGoboOnly(), 1.0);
@@ -20043,7 +23497,7 @@ void main()
                 if (dot(n, uCamPos - wpos) < 0.0)
                     n = -n;
                 // port 2170: the PS2's torch at the PS2 picture's strength (there it is read x 255 / 128, here x 1)
-                lp += torchLight(n) * (uTorchMode == 1 && uTorchPs2InPspPic != 0 ? (255.0 / 128.0) * (127.0 / 128.0) * uTorchPicGain : 1.0);
+                lp += torchLight(n) * (uTorchMode == 1 && uTorchPs2InPspPic != 0 ? (255.0 / 128.0) * (127.0 / 128.0) * uTorchPicGain : 1.0) * ps2xDetail11770(n, uTorchPos); // (port 11770)
             }
             float share11700 = dot(col.rgb, vec3(0.299, 0.587, 0.114)) / max(dot(lp, vec3(0.299, 0.587, 0.114)), 1e-4); // (port 11700)
             finalColor = vec4(min(lp, vec3(1.0)), uAo11700 != 0 ? clamp(share11700, 0.0, 1.0) : 1.0);
@@ -20054,8 +23508,8 @@ void main()
         // corridor floor by the save point: dark copy 78 on the PS2, librw's picture 39 there (the "small shadow in
         // front of the save location"), the same half wherever the torch doesn't reach. PS2X_LIBRW_LIGHT_BASE_OLD=1: half
         float light = uLightPicPart == 2 ? 0.0 : col.g * (uLightBaseOld != 0 ? 128.0 : 255.0);
-        float base11700 = light; // port 11700 (copy: 9611's base, the picture before the torch)
         light *= 1.0 - uLightPicDim9603; // port 9603
+        float base9611 = light; // port 9611: the picture before the torch
         if (uTorchMode == 1 && uLightPicPart != 1)
         {
             vec3 n0 = length(wnrm) > 1e-6 ? normalize(wnrm) : vec3(0.0, 0.0, 1.0);
@@ -20086,7 +23540,7 @@ void main()
             // port 2125: x uTorchPicGain. 11-22 1:35 PM: "reduce the brightness of the flashlight" and 1:38 PM: "there
             // wasn't a light reflection from the floor it's just that it was too bright" (F9s of 13:15 and 13:32, the
             // stairway floor both light: librw 1.3-1.9 x the PS2's with the same facing and texel)
-            light += km * torchLight(nTorch).g * 255.0 * (127.0 / 128.0) * uTorchPicGain;
+            light += km * torchLight(nTorch).g * 255.0 * (127.0 / 128.0) * uTorchPicGain * ps2xDetail11770(n, uTorchPos); // (port 11770)
             gTorchFaceIdx = -1;
             if (uTorchEnhance > 0.0) // sho patch 0206's ENHANCED / BRIGHT, added to the picture the same way
                 light += km * 2.4 * 0.96 * torchEnhanced(n).g * uTorchEnhance * 128.0;
@@ -20101,10 +23555,11 @@ void main()
             vec3 np = length(wnrm) > 1e-6 ? normalize(wnrm) : vec3(0.0, 0.0, 1.0);
             if (dot(np, uCamPos - wpos) < 0.0)
                 np = -np;
-            light += torchLight(np).g * 128.0;
+            light += torchLight(np).g * 128.0 * ps2xDetail11770(np, uTorchPos); // (port 11770)
         }
+        light = base9611 + (light - base9611) * (1.0 - uLightPicTorch9611); // port 9611
         float v = min(light, 255.0) / 255.0;
-        finalColor = vec4(v, v, v, uAo11700 != 0 ? clamp(min(base11700, 255.0) / max(light, 1e-3), 0.0, 1.0) : 1.0); // (port 11700: the dark copy's share)
+        finalColor = vec4(v, v, v, uAo11700 != 0 ? clamp(min(base9611, 255.0) / max(light, 1e-3), 0.0, 1.0) : 1.0); // (port 11700: the dark copy's share)
         // port 2127: PS2X_LIBRW_LIGHT_PICTURE_DEBUG=1: the picture holds the torch shadow test instead (r = flags: 1 map on,
         // 2 in front, 4 inside the map, 8 the PS2 kind, 16 level steps on, 32 a level texel tested, 64 cut by it, 128 the
         // torch asked for its shadow; g = the map's 4 x step, b = the receiver's), to see on the GPU what F9's
@@ -20115,7 +23570,7 @@ void main()
             finalColor = vec4(clamp((wpos + 16.0) / 32.0, 0.0, 1.0), 1.0);
         return;
     }
-    vec4 t = texture(texture0, uv);
+    vec4 t = texture(texture0, ps2xSharpUv11760(vec2(textureSize(texture0, 0)), uv)); // (port 11760)
 #ifndef PS2X_4410_OFF
     vec4 col = vColAffine; // port 4410: the corners' colours blended straight across, as the GS's Gouraud
     vec3 base = uLit != 0 ? vLitBase : col.rgb;
@@ -20248,6 +23703,24 @@ void main()
     // 1). So the torch adds light under the texture (a lit wall shows its texture at full strength, a dark room
     // stays dark around the spot); it doesn't multiply the room's colour (0170: a dark room got only a dim spot,
     // and a bright one a white blob). Before the fog, as the game's level pass fogs it
+#ifndef PS2X_9325_OFF
+    // port 9325 (12-24, "Why so big?"): the three torchLight calls below (the level's torch under its texture,
+    // the torch on models and PSP, the torch through glass) all ask with the same normal (wnrm, turned to the side
+    // seen) and nothing they read changes between them, so the light is worked out once here and the three take it:
+    // the driver pastes the flashlight in once instead of three times. The same light; PS2X_9325_OFF=1: three calls
+    vec3 tl9325 = vec3(0.0);
+    if ((uTorchMode == 1 && uTorchSelf == 2 && uLightPic == 0 && uTorchPicOnly == 0) ||
+        (uLightPic == 0 && uTorchMode != 0 && uTorchPicOnly == 0 && (uTorchSelf == 0 || (uTorchSelf == 2 && uTorchMode != 1)) &&
+         !(uTorchPspModelsOff != 0 && uTorchMode == 2 && uTorchSelf == 0)) ||
+        (uGlassTorch != 0 && uSeeThrough != 0 && uTorchMode != 0 && uTorchPicOnly == 0))
+    {
+        vec3 n9325 = length(wnrm) > 1e-6 ? normalize(wnrm) : vec3(0.0, 0.0, 1.0);
+        if (dot(n9325, uCamPos - wpos) < 0.0)
+            n9325 = -n9325;
+        tl9325 = torchLight(n9325);
+    }
+#define torchLight(nn9325) tl9325
+#endif
     if (uTorchMode == 1 && uTorchSelf == 2 && uLightPic == 0)
     {
         vec3 n = length(wnrm) > 1e-6 ? normalize(wnrm) : vec3(0.0, 0.0, 1.0);
@@ -20256,7 +23729,7 @@ void main()
         // sho patch 0249: ORIGINAL: none. Outside a torch room (no dark copy: the road, the town, the burning house)
         // the PS2 throws no TorchLight on the level at all (capture 01 of 11-08 12:2x, the road: no ALPHA 0x58 pass;
         // the spot on the road is the beam effect, fx_light_beam added over it, 92 triangles at ALPHA 0x68 FIX 0x80)
-        vec3 light = uTorchPicOnly != 0 ? vec3(0.0) : 2.0 * torchLight(n); // (the texture's 0-255 is 0-2 in the game's 128 = 1)
+        vec3 light = uTorchPicOnly != 0 ? vec3(0.0) : 2.0 * torchLight(n) * ps2xDetail11770(n, uTorchPos); // (port 11770) // (the texture's 0-255 is 0-2 in the game's 128 = 1)
         if (uTorchEnhance > 0.0) // sho patch 0206's ENHANCED / BRIGHT: more light, added the same way
             light += 2.4 * torchEnhanced(n) * vec3(1.0, 0.96, 0.88) * uTorchEnhance;
         rgb += t.rgb * light * torchMatchGain(); // (sho patch 0290)
@@ -20304,7 +23777,7 @@ void main()
         if (dot(n, uCamPos - wpos) < 0.0)
             n = -n; // (drawn from both sides: the side seen)
         float km = uTorchMode == 1 ? torchMatchGain() : 1.0; // sho patch 0290
-        vec3 tl = torchLight(n) * km;
+        vec3 tl = torchLight(n) * km * ps2xDetail11770(n, uTorchPos); // (port 11770: 1 off the level)
         rgb = uTorchMode == 1 ? rgb * (1.0 + tl) : rgb + tl;
         if (uTorchMode == 1 && uTorchEnhance > 0.0) // sho patch 0206
         {
@@ -20323,6 +23796,9 @@ void main()
         rgb = mix(rgb, min(tl * 1.6, vec3(1.0)), w);
         c.a = max(c.a, w);
     }
+#ifndef PS2X_9325_OFF
+#undef torchLight
+#endif
     // sho patch 0293: FLASHLIGHT = ENHANCED as the GS renderer draws it (11-10 15:22: "enhanced flashlight not
     // working like how it was made in PS2Recomp version"). The GS renderer leaves the PS2's own torch as it is and,
     // once the opaque scene is in the frame (before the see-through and the effects), lights every pixel the cone
@@ -20354,7 +23830,7 @@ void main()
         float la = dot(amb11700 * fog11700 * pic11700, kLuma11700);
         keep11700 = lr > 1e-4 ? 1.0 - clamp(la / lr, 0.0, 1.0) : 1.0;
     }
-    finalColor = vec4(min(rgb, vec3(1.0)), (uSeeThrough != 0 || uCutPart4424 != 0) ? c.a : 0.5 + 0.5 * keep11700); // (4424: its part blended; port 11710: the scene effects' alpha layout)
+    finalColor = vec4(min(rgb, vec3(1.0)), (uSeeThrough != 0 || uCutPart4424 != 0) ? c.a : (uSsr11720 != 0 && uGloss11720 != 0 ? 0.49 * keep11700 : 0.5 + 0.5 * keep11700)); // (4424: its part blended; port 11710: the scene effects' alpha layout)
 }
 )GLSL";
     // sho patch 0170: the torch's depth map: each model's distance from the point the torch's texture is thrown
@@ -20470,12 +23946,38 @@ void main()
                     fs2174.insert(fs2174.find('\n') + 1, "#define PS2X_2174_OFF\n");
                 if (const char *off4409 = std::getenv("PS2X_4409_OFF"); off4409 && *off4409 == '1') // (port 4409)
                     fs2174.insert(fs2174.find('\n') + 1, "#define PS2X_4409_OFF\n");
+                if (const char *off9324 = std::getenv("PS2X_9324_OFF"); off9324 && *off9324 == '1') // (port 9324)
+                    fs2174.insert(fs2174.find('\n') + 1, "#define PS2X_9324_OFF\n");
+                if (const char *off9325 = std::getenv("PS2X_9325_OFF"); off9325 && *off9325 == '1') // (port 9325)
+                    fs2174.insert(fs2174.find('\n') + 1, "#define PS2X_9325_OFF\n");
                 if (const char *off4410 = std::getenv("PS2X_4410_OFF"); off4410 && *off4410 == '1') // (port 4410)
                     fs2174.insert(fs2174.find('\n') + 1, "#define PS2X_4410_OFF\n");
                 if (const char *off4420 = std::getenv("PS2X_4420_OFF"); off4420 && *off4420 == '1') // (port 4420)
                     fs2174.insert(fs2174.find('\n') + 1, "#define PS2X_4420_OFF\n");
                 if (const char *off8139 = std::getenv("PS2X_8139_OFF"); off8139 && *off8139 == '1') // (port 8139)
                     fs2174.insert(fs2174.find('\n') + 1, "#define PS2X_8139_OFF\n");
+                // port 10104 (12-18: with 10103 the mirror room ran WORSE): 10103 off unless PS2X_10103_ON=1
+                // (its variable loop and early return likely cost the GPU more than the lookups it skipped)
+                const bool on10104 = std::getenv("PS2X_10103_ON") && *std::getenv("PS2X_10103_ON") == '1' &&
+                                     !(std::getenv("PS2X_10103_OFF") && *std::getenv("PS2X_10103_OFF") == '1');
+                if (!on10104) // (port 10103)
+                    fs2174.insert(fs2174.find('\n') + 1, "#define PS2X_10103_OFF\n");
+                if (const char *off10107 = std::getenv("PS2X_10107_OFF"); off10107 && *off10107 == '1') // (port 10107)
+                    fs2174.insert(fs2174.find('\n') + 1, "#define PS2X_10107_OFF\n");
+                { // port 10111: the start-up switches written in as constants (the librw copy does the same, progReady)
+                    int c10111 = 0;
+                    if (char *b10111 = ps2xLitBake10111(fs2174.c_str(), &c10111))
+                    {
+                        fs2174 = b10111;
+                        std::free(b10111);
+                    }
+                    std::fprintf(stderr, "[librw] port 10111: %d start-up switches written into the lit shader as constants %s\n", c10111,
+                                 ps2xBake10111On() ? "(on)" : "(off: PS2X_10111_OFF=1)");
+                }
+                std::fprintf(stderr, "[librw] port 10107: the torch shadow's casters looked up only where the level leaves light %s\n",
+                             std::getenv("PS2X_10107_OFF") && *std::getenv("PS2X_10107_OFF") == '1' ? "(off: PS2X_10107_OFF=1)" : "(on)");
+                std::fprintf(stderr, "[librw] port 10103: the torch shadow's unneeded lookups skipped (same result) %s\n",
+                             on10104 ? "(on: PS2X_10103_ON=1)" : "(off: port 10104, PS2X_10103_ON=1 to try it)");
                 std::fprintf(stderr, "[librw] port 8139: the torch's shadow lookups skipped where the torch adds nothing %s\n",
                              std::getenv("PS2X_8139_OFF") && *std::getenv("PS2X_8139_OFF") == '1' ? "(off: PS2X_8139_OFF=1)" : "(on)");
                 const auto t2174 = std::chrono::steady_clock::now();
@@ -20550,6 +24052,7 @@ void main()
             g.locLightPicSoft = gfx::GetShaderLocation(g.shader, "uLightPicSoft"); // sho patch 0236
             g.locLightPicCut = gfx::GetShaderLocation(g.shader, "uLightPicCut"); // sho patch 0263
             g.locLightPicDim9603 = gfx::GetShaderLocation(g.shader, "uLightPicDim9603"); // port 9603 (0 = off, GLSL's default)
+            g.locLightPicTorch9611 = gfx::GetShaderLocation(g.shader, "uLightPicTorch9611"); // port 9611 (0 = off)
             g.locLightPicPart = gfx::GetShaderLocation(g.shader, "uLightPicPart"); // sho patch 0273
             {
                 const float off = -1.0f;
@@ -20801,9 +24304,41 @@ void main()
         const float y = l0 * t[1] + l1 * t[4] + l2 * t[7];
         return y <= top ? y : -INFINITY;
     }
+    struct Count15039 // port 15039
+    {
+        unsigned long calls = 0, noLevel = 0, fixesOff = 0, props = 0, measured = 0, pickups = 0, moved = 0, handed = 0;
+    } g_count15039;
     void floating15019(std::vector<Ps2xLibrwPreviewModel> &models)
     {
         static const bool off = std::getenv("PS2X_15019_OFF") && *std::getenv("PS2X_15019_OFF") == '1';
+        // port 15039 (Ally build 850's log: 15031's start-up line, then no 15019 / 15024 / 15030 line in 197 s, so it
+        // can't tell whether nothing floated where the tester went or the measuring never ran): every 30 s one line of what
+        // it did: times called, levels-less frames, props seen still, measured, moved, pickups known (4405 / 15031),
+        // pickups handed to the game. PS2X_15039_OFF=1: no line
+        static const bool log15039 = !(std::getenv("PS2X_15039_OFF") && *std::getenv("PS2X_15039_OFF") == '1');
+        static uint64_t at15039 = 0;
+        {
+            const uint64_t now = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                           std::chrono::steady_clock::now().time_since_epoch()).count());
+            if (!at15039)
+                at15039 = now;
+            if (log15039 && now - at15039 >= 30000u)
+            {
+                size_t known = 0;
+                {
+                    std::lock_guard<std::mutex> lk(g_items15024Mu);
+                    known = g_items15024.size();
+                }
+                std::fprintf(stderr, "[librw] port 15039: last 30 s floating props (15019): called %lu, no level %lu, BUG FIXES off %lu, props %lu, measured %lu (pickups %lu), moved %lu, pickups known %zu, handed to the game %lu\n",
+                             g_count15039.calls, g_count15039.noLevel, g_count15039.fixesOff, g_count15039.props, g_count15039.measured,
+                             g_count15039.pickups, g_count15039.moved, known, g_count15039.handed);
+                g_count15039 = Count15039{};
+                at15039 = now;
+            }
+            ++g_count15039.calls;
+        }
+        if (!g_pcPs2Fixes.load())
+            ++g_count15039.fixesOff;
         if (off || !g_pcPs2Fixes.load())
             return;
         static Ground15019 gr;
@@ -20821,7 +24356,10 @@ void main()
         if (on15030)
         {
             if (drawn.empty())
+            {
+                ++g_count15039.noLevel; // (port 15039)
                 return;
+            }
             std::vector<std::shared_ptr<const Ps2xLibrwPreviewWorld>> all15030;
             ps2xLibrwPreviewWorlds(all15030);
             key = 1469598103934665603ull;
@@ -20876,7 +24414,6 @@ void main()
                 out[r] = v[0] * m.m[r] + v[1] * m.m[4 + r] + v[2] * m.m[8 + r] + m.m[12 + r];
         };
         static unsigned long logged = 0;
-        // (copy: from 15020/15027, only the still-props wait)
         // port 15020: a prop is measured only once it has stayed in one place for 3 seconds, and never again after it
         // has moved (more than 3 mm) since it was first seen: build 830's log had 157 of 15019's 200 lines for the
         // gauntlet in Travis's hand (its place followed his walk: 12.37 .. 12.43, y 0.62), drawn down out of his hand.
@@ -20902,10 +24439,32 @@ void main()
         }
         const uint64_t now15020 = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                                             std::chrono::steady_clock::now().time_since_epoch()).count());
+        // port 15038 (12-26: "Is the shadows updated to the new position of objects and items? Including
+        // flashlight shadows" / "Maybe updated them too early?"): the flashlight's shadows are drawn from the copies of
+        // the models the torch's own camera drew (offscreen, split off after this), and those were left out here
+        // (still() wants on-screen ones), so a prop drawn down kept its flashlight shadow at the old place. Now each
+        // such copy of a prop already moved (same model, same place as measured) gets the same move.
+        // PS2X_15038_OFF=1: on-screen copies only, as before
+        static const bool on15038 = !(std::getenv("PS2X_15038_OFF") && *std::getenv("PS2X_15038_OFF") == '1');
+        if (on15038)
+            for (Ps2xLibrwPreviewModel &m : models)
+            {
+                if (!m.offscreen || m.character || !m.posed.empty() || m.liveVerts || m.mirrored || !m.mesh || !m.atomic)
+                    continue;
+                auto it = done.find(m.atomic);
+                if (it != done.end() && it->second.mesh == m.mesh.get() && std::fabs(it->second.pos[0] - m.m[12]) < 0.005f &&
+                    std::fabs(it->second.pos[1] - m.m[13]) < 0.005f && std::fabs(it->second.pos[2] - m.m[14]) < 0.005f)
+                {
+                    m.m[13] -= it->second.drop;
+                    m.m[12] += it->second.dx;
+                    m.m[14] += it->second.dz;
+                }
+            }
         for (Ps2xLibrwPreviewModel &m : models)
         {
             if (!still(m))
                 continue;
+            ++g_count15039.props; // (port 15039)
             const uint32_t item15030 = on15030 ? ps2xItemFrameAt15030(m.m[12], m.m[13], m.m[14]) : 0u; // port 15030: a pickup: no wait
             if (on15020 && !item15030)
             {
@@ -21102,6 +24661,7 @@ void main()
                 const float from[3] = {m.m[12], m.m[13], m.m[14]};
                 const float to[3] = {m.m[12] + d.dx, m.m[13] - d.drop, m.m[14] + d.dz};
                 ps2xItemMove15030(item15030, from, to);
+                ++g_count15039.handed; // (port 15039)
                 if (on15046) // (port 15046: its one move)
                 {
                     moved15046.insert(item15030);
@@ -21111,6 +24671,9 @@ void main()
                                      item15030, from[0], from[1], from[2], to[0], to[1], to[2]);
                 }
             }
+            ++g_count15039.measured; // (port 15039)
+            g_count15039.pickups += item15030 ? 1u : 0u;
+            g_count15039.moved += d.drop > 0.0f ? 1u : 0u;
             done[m.atomic] = d;
             m.m[13] -= d.drop;
             m.m[12] += d.dx; // (port 15024)
@@ -21942,6 +25505,27 @@ void main()
         gfx::DrawTexturePro(texture, source, dest, origin, rotation, tint);
     }
 
+    // port 12311 (12-24: "Make the descriptions fit as well on screen and in the launcher ... explain ... when
+    // highlighted"): the graphics lines of ports 11700-12309 explain only the choice now showing, one short line that
+    // fits at full size. English only for now: the other languages keep their whole translated line.
+    int ps2xPcTrLang();
+    const char *ps2xPcOptHelp12311(PcOption o)
+    {
+        if (ps2xPcTrLang() != 0 || ps2xJapaneseNow7930())
+            return nullptr;
+        const char *key = o == kOptAo11700 ? "ambient_occlusion" : o == kOptSsr11720 ? "reflections" : o == kOptGrade11730 ? "color_grading"
+                        : o == kOptAniso11740 ? "texture_filtering" : o == kOptSharpen11750 && ps2xClarity12306On() ? "sharpening"
+                        : o == kOptDetail11770 ? "surface_detail" : o == kOptRound11780 ? "model_rounding" : o == kOptVol11790 ? "volumetric_fog"
+                        : o == kOptFogStyle11790 ? "fog_style" : o == kOptFogAmount12309 ? "fog_amount" : o == kOptFogQ11790 ? "distance_fog"
+                        : o == kOptAsh11791 ? (ps2xLayout12312On() ? "weather" : "falling_ash") : o == kOptPs2Soften ? "ps2_softening" : o == kOptRain11791 ? "blood_rain" : o == kOptHdr11792 ? "hdr_output"
+                        : o == kOptDof11793 ? "cutscene_dof" : o == kOptFov11794 ? "field_of_view" : o == kOptGroundFog12304 ? "ground_fog"
+                        : o == kOptFogLights12305 ? "fog_lights" : nullptr;
+        if (!key)
+            return nullptr;
+        const std::string shown = ps2xPcOptValue(o);
+        return ps2xHelp12311(key, shown.c_str()); // (the table's own strings, so the pointer outlives `shown`)
+    }
+
     // port 2700: the new PC SETTINGS screen, drawn by the PC port over the whole window (11-22: "Example 2 but
     // with the game's fonts"; the model is kPcBook, the input ps2xPcSettingsOnCall / ps2xPcSettingsOnPadRead). The
     // layout is made in 1280 x 800 units, scaled to fit the window and centred; the notepad is drawn from flat
@@ -21958,40 +25542,136 @@ void main()
     std::vector<PcHit> g_pcHits; // (main thread only)
 
     // the option's help line on the new screen
-    // port 12311 (12-24: "Make the descriptions fit as well on screen and in the launcher ... explain ... when
-    // highlighted"): the graphics lines explain only the choice now showing, one short line that fits at full size.
-    // English only for now: the other languages keep their whole translated line. (copy: the lines this tree has)
-    int ps2xPcTrLang();
-    const char *ps2xPcOptHelp12311(PcOption o)
+    // port 12505 (12-24: "make the descriptions fit as well on screen and in the launcher ... explain [each
+    // choice] when highlighted"): the 12500s lines' help says what the choice now shown does, in one short line
+    const char *ps2xPcOptHelp12505(PcOption o)
     {
-        if (ps2xPcTrLang() != 0 || ps2xJapaneseNow7930())
-            return nullptr;
-        const char *key = o == kOptGrade11730 ? "color_grading" : o == kOptAsh11791 ? "weather" : o == kOptHdr11792 ? "hdr_output" : nullptr;
-        if (!key)
-            return nullptr;
-        const std::string shown = ps2xPcOptValue(o);
-        return ps2xHelp12311(key, shown.c_str()); // (the table's own strings, so the pointer outlives `shown`)
+        switch (o)
+        {
+        case kOptSaveBak12500: { const int l = ps2xSaveBak12500Level(); return l == 1 ? "Keeps the last 3 copies of each save in saves\\backups, newest first." : l == 2 ? "Keeps the last 5 copies of each save in saves\\backups, newest first." : l == 3 ? "Keeps the last 10 copies of each save in saves\\backups, newest first." : "OFF: no copies are kept. Saving over a slot replaces it."; }
+        case kOptMusicVol12501: return "How loud the music is. 100% is the game's own level, 0% is off.";
+        case kOptFxVol12501: return "How loud footsteps, monsters, the radio, doors and menus are.";
+        case kOptCutVol12501: return "How loud cutscenes and movies are: voices, music and sounds together.";
+        case kOptMuteBg12501: return ps2xVol12501MuteBg() ? "ON: the game goes quiet while its window isn't the one in use." : "OFF: the sound keeps playing when you switch to another window.";
+        case kOptSubSize12502: return ps2xText12502Level(kText12502Size) ? "Bigger cutscene subtitles. They stay at the bottom of the screen." : "GAME: cutscene subtitles at the game's own size.";
+        case kOptSubBack12502: { const int l = ps2xText12502Level(kText12502Back); return l == 2 ? "DARK: a strong dark box behind each subtitle line, easiest to read." : l == 1 ? "LIGHT: a faint dark box behind each subtitle line." : "OFF: subtitles as the game shows them."; }
+        case kOptColHelp12502: { const int l = ps2xText12502Level(kText12502Colour); return l == 2 ? "BLUE-YELLOW: blue words turn pink and yellow words turn orange." : l == 1 ? "RED-GREEN: red words turn amber and green words turn blue." : "OFF: the game's own text colours."; }
+        case kOptPreset12503: { const int p = ps2xPreset12503NowMatch(); return p == 0 ? "HANDHELD: light on battery: FSR, FXAA, low shadows, no extras, 60 fps." : p == 1 ? "BALANCED: for most PCs: SMAA, medium shadows, low extras." : p == 2 ? "HIGH: everything up: SMAA, high shadows and extras, far view." : "CUSTOM: the graphics lines were set by hand. Pick a preset to set them all."; }
+        case kOptPerf12503: { const int l = ps2xPerf12503Level(); return l == 3 ? "FULL: the whole counter, memory too, and the graph, always on." : l == 2 ? "FPS + GRAPH: the frame rate and a graph of the last frame times." : l == 1 ? "FPS: the frame rate in the top left corner." : "OFF: nothing shown. Insert still shows the full counter."; }
+        default: return nullptr;
+        }
     }
 
     const char *ps2xPcOptHelp(PcOption o)
     {
-        if (const char *h12311 = ps2xPcOptHelp12311(o)) // port 12311: the graphics lines, per choice
-            return h12311;
-        if (o == kOptSubtitles14503) // port 14503
-            return ps2xGameOpt14501(0) ? "ON: the words spoken in cutscenes are shown at the bottom of the screen." : "OFF: no words under the cutscenes.";
-        if (o == kOptMapZoom14503) // port 14503
-            return ps2xGameOpt14501(2) ? "IN: the map starts zoomed in, as the game's own MAP ZOOM IN." : "OUT: the map starts zoomed out, as the game's own MAP ZOOM OUT.";
-        if (o == kOptAsh11791) // port 12312: WEATHER
-            return "Falling ash in the fog town and blood rain in the Otherworld town, outdoors. OFF is the game's look.";
+        if (ps2xLocked13119(o)) // port 13119
+            return "Finish the game once to unlock this. Your system save remembers it for every save.";
+        if (o == kOptPspGeo && ps2xGeo15002On() && ps2xPcTrLang() == 0) // port 15002
+            return "ON adds the PSP version's extra props to the PS2's rooms. You walk through them. At the next start.";
+        if (o == kOptRenderDist && ps2xFogEdge15001On()) // port 15001: FOG EDGE, per choice
+            return ps2xFogEdge15001Level() > 0 ? "SOFT: the far fog levels off as it thickens, so there is no sharp line where the view fades into the fog."
+                                               : "PS2: the game's fog, with its line where the view fades into flat fog. SOFT smooths that line away.";
+        if (const char *h14599 = ps2xPcTrLang() == 0 ? ps2xPsp14599Help(o) : nullptr) // port 14599: PS2 / PSP (English; other languages keep their words)
+            return h14599;
+        if (const char *h12505 = ps2xPcOptHelp12505(o)) // port 12505: the 12500s lines, per choice
+            return h12505;
+        if (o == kOptGfxMode && ps2xMerge14403On()) // port 14403: the merged PRESET, per choice
+            return ps2xMerge14403Help(ps2xMerged14403Now());
+        if (o == kOptFogStyle11790 && ps2xFogStyle11790Level() == 2) // port 14405: MODERN
+            return "MODERN: real fog as modern games draw it: thicker low down and thinner up high, building up smoothly with distance, colours fading first. Indoors and out, in the game's own fog colour and distance.";
         if (o == kOptGrade11730 && ps2xGrade14404On()) // port 14404: OFF / ENHANCED
             return ps2xGrade11730Level() == kGrade11730Enhanced ? "ENHANCED: a little more colour and contrast. Grey things stay grey, so the fog and the town keep their look. Menus keep their colours."
                                                                 : "OFF: the game's own colours. ENHANCED gives a little more colour and contrast while keeping the greys.";
         if (o == kOptGrain8007) // port 8007
             return "ON shows the game's film grain over the picture, OFF turns it off. The same switch as Extra Options', always here.";
+        if (o == kOptAo11700) // port 11700
+            return ps2xPcOptHelp12311(o) ? ps2xPcOptHelp12311(o) : std::getenv("PS2X_12300_OFF") ? "Soft shading where surfaces meet: room corners, under furniture, around feet. LOW is lighter on the GPU, HIGH is finer and stronger. Never darkens the flashlight or lights."
+                                                 : "GTAO (ground-truth ambient occlusion): soft shading where surfaces meet, room corners, under furniture, around feet. GTAO HALF works it out at half size (lighter on the GPU), GTAO FULL at full size (finer and stronger)."; // port 12300
+        if (o == kOptRainColour13409) // port 13409
+            return ps2xPcOptHelp12311(o) ? ps2xPcOptHelp12311(o) : "BLOOD is the dark red rain. NORMAL is ordinary grey rain. BUTCHER is normal rain, and blood rain once you have beaten the game before and killed 100 or more monsters in this game (the Butcher ending). Only in the Otherworld town, where WEATHER draws rain.";
+        if (o == kOptRainStyle13402) // port 13402
+            return "PSP is the game's own rain, left unused in its code: 600 thin grey streaks 1.6 m long in a box round the camera, falling straight and fast, and small grey splashes, added over the picture. ENHANCED is ours: fine dark red rain that stops at the ground. Only where WEATHER draws rain.";
+        if (const char *h12311 = ps2xPcOptHelp12311(o)) // port 12311: the graphics lines, per choice (AO above, so 12505's lines stay as they are)
+            return h12311;
+        if (o == kOptSsr11720) // port 11720
+            return "Wet-look reflections on floors and the ground, seen most when looking along them. LOW is lighter on the GPU, HIGH is sharper and reaches further. Fades out in fog.";
         if (o == kOptGrade11730) // port 11730
             return "A colour look over the 3D. OFF is the game's own colours. PS2 TV: as on a CRT television. FILM: soft film contrast. COLD: less colour, a cold cast. WARM: an old-photo warmth. Menus keep their colours.";
+        if (o == kOptAniso11740) // port 11740
+            return "Keeps floors, roads and walls sharp when seen at a shallow angle, further away. OFF is the game's own filtering. Higher is sharper; nearly free on most GPUs. Pixel-sharp textures keep their PS2 look.";
+        if (o == kOptSharpen11750) // port 11750
+            return ps2xClarity12306On() ? "Local contrast: brings out shape and texture in the middle tones (stone, wood, cloth, faces) without making edges harsh or the picture noisy. OFF is the picture as it is drawn; higher is stronger. Bright and dark parts and film grain stay as they are." // port 12306
+                                        : "Brings back soft texture detail after anti-aliasing and upscaling. OFF is the picture as it is drawn; higher is sharper. Crisp edges get less, so no halos, and film grain stays as it is.";
+        if (o == kOptTexQ11760) // port 11760
+            return "SHARP reads the game's own textures better: crisp up close instead of smeary, and cleaner small copies so distant floors don't go muddy. ORIGINAL reads them as the game does. New small copies are made for textures loaded after the change.";
+        if (o == kOptDetail11770) // port 11770
+            return "Makes the level's surfaces catch the flashlight: cracks, bricks and boards get small bumps made from their own textures. OFF is the PS2's smooth light. Only the flashlight's light changes; characters and menus never.";
+        if (o == kOptRound11780) // port 11780
+            return "Rounds the characters' blocky edges as they load: heads, shoulders and arms get smooth curves made from the models' own shapes, on every renderer. OFF is the PS2's shapes. HIGH is smoother and costs a little more. Takes effect from the next room.";
+        if (o == kOptVol11790) // port 11790
+            return "Lets the flashlight's beam light up the fog it passes through. OFF is the game's fog. HIGH is smoother and costs more. Only where the game has fog.";
+        if (o == kOptFogStyle11790) // port 11790
+            return "SOFT DRIFTING makes the outdoor fog drift and billow in thicker and thinner patches on a slow wind, around the game's own fog. ORIGINAL is the game's even fog. Its distance and colour stay the game's.";
+        if (o == kOptFogAmount12309) // port 12309
+            return "How many of the game's drifting fog sheets are drawn outdoors. ORIGINAL is the game's. MEDIUM draws 2/3 of them and LOW 1/3, each a little thicker so the fog looks about as deep: faster on weaker PCs.";
+        if (o == kOptFogQ11790) // port 11790
+            return std::getenv("PS2X_12303_OFF") ? "HIGH works the game's fog out for every pixel instead of every corner, with no bands, a little thicker low down and thinner up high. ORIGINAL is the game's fog. Its distance and colour stay the game's."
+                                                 : "ORIGINAL is the game's fog. HIGH works it out for every pixel, with no bands, a little thicker low down. SMOOTH starts as a light haze close up and thickens steadily, colours fading in the middle distance first. DEEP keeps things clear close up, then thickens quickly. Its distance and colour stay the game's."; // (port 12303)
+        if (o == kOptAsh11791) // port 11791
+            return "Grey ash drifts down from the sky in the fog town's streets. OFF is the game's look. HIGH has more flakes and costs more. Only outdoors in the town, never under a roof you can see.";
+        if (o == kOptRain11791) // port 11791
+            return "Dark red rain falls in the Otherworld town's streets. OFF is the game's look. HIGH has more drops and costs more. Only outdoors in the Otherworld town, never under a roof you can see.";
         if (o == kOptHdr11792) // port 11792
             return "Sends the picture to an HDR screen as HDR. ON keeps the game's own colours, VIVID also makes lamps and the flashlight brighter. Needs the VULKAN renderer and HDR turned on in Windows' display settings; shows OFF otherwise.";
+        if (o == kOptDof11793) // port 11793
+            return "In the game's own cutscenes, what's nearer or farther than what the camera looks at goes softly out of focus, like a film camera. OFF is the game's sharp picture. HIGH blurs more and costs more. Never during play.";
+        if (o == kOptFov11794) // port 11794
+            return "How much the camera sees in play: GAME is the game's own view, higher shows more around Travis. Cutscenes and menus always keep the game's framing.";
+        if (o == kOptGroundFog12304) // port 12304
+            return "Outdoors, thicker fog lying on the ground and thinning with height, drifting on the wind. LOW is a thin layer, HIGH is deep and thick. Only where the game has fog; its colour stays the game's.";
+        if (o == kOptFogLights12305) // port 12305
+            return "Lit windows, lamps, screens and other bright things glow softly into the fog around them, more the foggier it is there. Only where the game has fog.";
+        if (ps2xHdExtras13108() && o == kOptHdFonts) // port 13108: per choice, one line
+            return ps2xHdFontMode() == 1 ? "HD: sharp new letters in menus, subtitles, notes, PC SETTINGS and the map." : "PS2: the game's own letters everywhere.";
+        if (ps2xHdExtras13108() && o == kOptHdButtons) // port 13108
+            return ps2xHdButtonsMode() == 1 ? "HD: sharp button pictures for BUTTON ICONS PLAYSTATION and XBOX." : "PS2: the button pictures as the PS2 draws them.";
+        // port 13106 (12-24: "Make the descriptions fit ... explain normal when highlighted, explain boss rush mode when
+        // highlighted, and explain survival mode when highlighted"): the Extras lines explain the choice now showing, short
+        // enough for one line at full size
+        if (o == kOptModel13116) // port 13116
+            return "Pick an item with left / right, then press cross to look at it as the inventory's examine screen shows it. Circle comes back here.";
+        if (o == kOptMusic13104) // port 13104
+            return ps2xMusic13104Track() < 0 ? "Pick a track with left / right to play it from the game's soundtrack. OFF: the game's own music." : "Playing from the soundtrack, then the next track. The game's music is quiet. OFF stops it.";
+        if (o == kOptMode13102) // ports 13102, 13103
+            return ps2xMode13102() == kMode13102BossRush ? "BOSS RUSH: New Game is all six boss fights in a row, with every gun. Timed, best time kept." : ps2xMode13102() == kMode13102Survival ? "SURVIVAL: New Game puts you on the streets as more and more monsters come. Time and kills kept." : "NORMAL: New Game plays the story as usual.";
+        if (o == kOptDiff13101) // port 13101
+            return ps2xDiff13101Level() == kDiff13101Nightmare ? "NIGHTMARE: Travis takes twice the damage, and monsters and bosses take twice the hits." : "NORMAL: the game's own difficulty.";
+        if (o == kOptNgp13100) // port 13105
+            return ps2xNgp13100Enabled() ? "ON: every New Game starts with the outfits and weapons you have unlocked in any save." : "OFF: New Games start without your unlocked outfits and weapons. They stay unlocked for later.";
+        if (o == kOptPerf12503) // port 12503
+            return "Shows how the game is running in the top left corner. FPS shows the frame rate, FPS + GRAPH adds the last few seconds of frame times, FULL also shows memory use. OFF hides it (Insert still shows the full counter).";
+        if (o == kOptPreset12503) // port 12503
+            return "Sets the graphics lines at once for the kind of PC you play on. HANDHELD is light on battery (FSR, lower shadows, 60 fps), BALANCED is for most PCs, HIGH turns the extras up. CUSTOM means the lines were changed by hand.";
+        if (o == kOptSubSize12502) // port 12502
+            return "How big the cutscene subtitles are. GAME is the game's own size; bigger sizes make the letters and their lines larger and keep them at the bottom of the screen.";
+        if (o == kOptSubBack12502) // port 12502
+            return "Puts a see-through dark box behind each subtitle line so it is easier to read on bright scenes. LIGHT lets more of the picture through, DARK less. OFF is the game's own look.";
+        if (o == kOptColHelp12502) // port 12502
+            return "Shows coloured words and highlights in the game's text in colours that stay easy to tell apart with red-green or blue-yellow colour blindness. White text never changes. OFF keeps the game's colours.";
+        if (o == kOptMuteBg12501) // port 12501
+            return "ON makes the game silent while its window isn't the one in use (another window clicked, Alt+Tab, minimized). OFF keeps the sound playing, as before.";
+        if (o == kOptCutVol12501) // port 12501
+            return "How loud cutscenes and movies are: their voices, music and sounds together, as the game keeps them in one track. 100% is the game's own level.";
+        if (o == kOptFxVol12501) // port 12501
+            return "How loud everything else is during play: footsteps, monsters, the radio, doors and menus. 100% is the game's own level.";
+        if (o == kOptMusicVol12501) // port 12501
+            return "How loud the game's music is. 100% is the game's own level, 0% turns the music off.";
+        if (o == kOptSubtitles14503) // port 14503
+            return ps2xGameOpt14501(0) ? "ON: the words spoken in cutscenes are shown at the bottom of the screen." : "OFF: no words under the cutscenes.";
+        if (o == kOptMapZoom14503) // port 14503
+            return ps2xGameOpt14501(2) ? "IN: the map starts zoomed in, as the game's own MAP ZOOM IN." : "OUT: the map starts zoomed out, as the game's own MAP ZOOM OUT.";
+        if (o == kOptSaveBak12500) // port 12500
+            return "Keeps copies of each save before it is saved over, in the saves folder's backups folder. OFF keeps none. 3, 5 or 10 copies of each slot, newest first.";
         if (o == kOptFsrSharp8002) // port 8002 (here, not in the list below, so 8100's lines there still fit)
             return "How much FSR sharpens the picture after bringing it up. OFF leaves it soft, MAX is the crispest. Only with UPSCALING on.";
         if (o == kOptAa8000) // port 8002: + SMAA (8000's line below left as it was)
@@ -22002,7 +25682,7 @@ void main()
             return "ON blurs fire, ash and other effects slightly, as on a PS2, so their thin edges fade the same way.";
         switch (o)
         {
-        case kOptSubtitles14503: case kOptMapZoom14503: break; // port 14503: above (no -Wswitch)
+        case kOptAo11700: case kOptSsr11720: case kOptGrade11730: case kOptAniso11740: case kOptSharpen11750: case kOptTexQ11760: case kOptDetail11770: case kOptRound11780: case kOptVol11790: case kOptFogStyle11790: case kOptFogQ11790: case kOptAsh11791: case kOptRain11791: case kOptHdr11792: case kOptDof11793: case kOptFov11794: case kOptGroundFog12304: case kOptFogLights12305: case kOptSaveBak12500: case kOptMusicVol12501: case kOptFxVol12501: case kOptCutVol12501: case kOptMuteBg12501: case kOptColHelp12502: case kOptSubBack12502: case kOptSubSize12502: case kOptPreset12503: case kOptPerf12503: case kOptNgp13100: case kOptDiff13101: case kOptMode13102: case kOptMusic13104: case kOptModel13116: case kOptSubtitles14503: case kOptMapZoom14503: break; // ports 11700-11794, 12304-12305: above (no -Wswitch)
         case kOptAspect: return "Your screen's shape. 4:3, 5:4, 3:2 and 5:3 use the game's 4:3 picture; 16:9 and wider use its widescreen one.";
         case kOptSize: return "The size of the game's window, or of the screen with EXCLUSIVE, from the sizes your monitor supports. BORDERLESS always uses the screen's own size."; // port 6602
         case kOptFull: return "OFF plays in a window the size of RESOLUTION. BORDERLESS fills the screen at its own size. EXCLUSIVE switches the screen itself to RESOLUTION."; // port 6602
@@ -22036,7 +25716,8 @@ void main()
         case kOptPspAnims: return "ON uses the PSP version's cutscene people and the rooms' moving objects. At the next start."; // port 3307
         case kOptPspTravis: return "ON uses the PSP version's Travis, in every outfit. At the next start.";
         case kOptPspMonsters: return "ON uses the PSP version's monsters and bosses. At the next start.";
-        case kOptPspCharAnims: return "ON plays the PSP version's animations, some reworked (attacks, runs), on any model. At the next start.";
+        case kOptPspCharAnims: return "ON plays the PSP version's animations for Travis and the people, some reworked (attacks, runs), on either model. At the next start.";
+        case kOptPspMonAnims: return "ON plays the PSP version's monster and boss animations (the nurses twitch as they walk), on either model. At the next start."; // port 11607
         case kOptPspSound: return "ON uses the PSP version's sound effects. The PS2's music is kept. At the next start.";
         case kOptPs2Fixes: return "Fixes for the PS2 version's own bugs that need no PSP files. At the next start.";
         case kOptButtons: return "The button pictures shown in the game's prompts. PS2 is the game's own. AUTO follows the controller you use: PlayStation or Xbox (others get Xbox).";
@@ -22045,7 +25726,7 @@ void main()
         case kOptPickup3d: return "PS2 shows only key items in 3D when you pick them up. ALL shows every item in 3D, as key items are."; // port 4900
         case kOptApi: return "Which graphics system draws the game. OPENGL works everywhere; the others come in later updates. At the next start."; // port 6600
         case kOptGpu: return "Which graphics chip draws the game. AUTOMATIC picks the fastest one. At the next start."; // port 6600
-        case kOptHdFonts: return "The game's own letters, upscaled. PS2 is the PS2's.";
+        case kOptHdFonts: return "HD draws all the game's text, PC SETTINGS and the map's words with new sharp letters. PS2 is the game's own letters."; // port 11902
         case kOptHdButtons: return "HD button pictures for BUTTON ICONS PLAYSTATION / XBOX."; // port 2803
         case kOptHdBg: return "The menus' backgrounds, upscaled. PS2 is the PS2's."; // port 2804
         case kOptLanguage: return "The game's language, or ASK AT START to choose it on the language screen at boot."; // port 3022
@@ -22076,6 +25757,17 @@ void main()
         {"DISPLAY", {"AFFICHAGE", "SCHERMO", "ANZEIGE", "PANTALLA"}},
         {"GRAPHICS", {"GRAPHISMES", "GRAFICA", "GRAFIK", "GRÁFICOS"}},
         {"VIDEO", {"VIDÉO", "VIDEO", "VIDEO", "VÍDEO"}}, // port 9100
+        {"PICTURE", {"IMAGE", "IMMAGINE", "BILD", "IMAGEN"}}, // port 11795
+        {"TEXTURES AND MODELS", {"TEXTURES ET MODÈLES", "TEXTURE E MODELLI", "TEXTUREN UND MODELLE", "TEXTURAS Y MODELOS"}}, // port 11795
+        {"FOG", {"BROUILLARD", "NEBBIA", "NEBEL", "NIEBLA"}}, // port 11795
+        {"WEATHER", {"MÉTÉO", "METEO", "WETTER", "CLIMA"}}, // port 11795
+        {"PS2 SOFTENING", {"ADOUCISSEMENT PS2", "AMMORBIDIMENTO PS2", "PS2-WEICHZEICHNUNG", "SUAVIZADO PS2"}}, // port 12312
+        {"SCREEN", {"ÉCRAN", "SCHERMO", "BILDSCHIRM", "PANTALLA"}}, // port 13400
+        {"PERFORMANCE", {"PERFORMANCES", "PRESTAZIONI", "LEISTUNG", "RENDIMIENTO"}}, // port 13400
+        {"WORLD", {"MONDE", "MONDO", "WELT", "MUNDO"}}, // port 13400
+        {"ATMOSPHERE", {"ATMOSPHÈRE", "ATMOSFERA", "ATMOSPHÄRE", "ATMÓSFERA"}}, // port 13400
+        {"GAMEPLAY", {"JOUABILITÉ", "GIOCABILITÀ", "SPIELABLAUF", "JUGABILIDAD"}}, // port 13400
+        {"CAMERA", {"CAMÉRA", "TELECAMERA", "KAMERA", "CÁMARA"}}, // port 11795
         {"RENDERING", {"RENDU", "RENDERING", "RENDERING", "RENDERIZADO"}}, // port 9100
         {"HOW IT LOOKS", {"APPARENCE", "ASPETTO", "AUSSEHEN", "ASPECTO"}},
         {"ROOMS AND MODELS", {"PIÈCES ET MODÈLES", "STANZE E MODELLI", "RÄUME UND MODELLE", "SALAS Y MODELOS"}},
@@ -22123,6 +25815,13 @@ void main()
         {"START SKIPS INTRO", {"START PASSE L'INTRO", "START SALTA L'INTRO", "START ÜBERSPRINGT INTRO", "START SALTA LA INTRO"}},
         {"PICKUPS IN 3D", {"OBJETS RAMASSÉS EN 3D", "OGGETTI RACCOLTI IN 3D", "FUNDSTÜCKE IN 3D", "OBJETOS RECOGIDOS EN 3D"}}, // port 4900
         {"ITEMS", {"OBJETS", "OGGETTI", "GEGENSTÄNDE", "OBJETOS"}}, // port 4900: the Game page's heading
+        {"SAVES", {"SAUVEGARDES", "SALVATAGGI", "SPIELSTÄNDE", "PARTIDAS"}}, // port 12500: the Game page's heading
+        {"SOUND", {"SON", "AUDIO", "TON", "SONIDO"}}, // port 12501: the page
+        {"VOLUME", {"VOLUME", "VOLUME", "LAUTSTÄRKE", "VOLUMEN"}}, // port 12501: its heading
+        {"SUBTITLES", {"SOUS-TITRES", "SOTTOTITOLI", "UNTERTITEL", "SUBTÍTULOS"}}, // port 12502: the Sound page's right heading
+        {"QUICK SETUP", {"RÉGLAGE RAPIDE", "IMPOSTAZIONE RAPIDA", "SCHNELLEINSTELLUNG", "AJUSTE RÁPIDO"}}, // port 12503: the heading
+        {"EXTRAS", {"BONUS", "EXTRA", "EXTRAS", "EXTRAS"}}, // port 13100: the page
+        {"MODES", {"MODES", "MODALITÀ", "MODI", "MODOS"}}, // port 13100: its heading
         {"ALL", {"TOUS", "TUTTI", "ALLE", "TODOS"}}, // port 4900
         {"HD FONTS", {"POLICES HD", "CARATTERI HD", "HD-SCHRIFTEN", "FUENTES HD"}},
         {"HD BUTTONS", {"BOUTONS HD", "PULSANTI HD", "HD-TASTEN", "BOTONES HD"}},
@@ -22157,12 +25856,15 @@ void main()
         {"LOW", {"BAS", "BASSO", "NIEDRIG", "BAJO"}},
         {"MEDIUM", {"MOYEN", "MEDIO", "MITTEL", "MEDIO"}},
         {"HIGH", {"ÉLEVÉ", "ALTO", "HOCH", "ALTO"}},
+        {"GTAO HALF", {"GTAO DEMI", "GTAO METÀ", "GTAO HALB", "GTAO MEDIO"}}, // port 12300
+        {"GTAO FULL", {"GTAO COMPLET", "GTAO PIENO", "GTAO VOLL", "GTAO COMPLETO"}}, // port 12300
         {"IN ROOMS", {"DANS LES PIÈCES", "NELLE STANZE", "IN RÄUMEN", "EN SALAS"}},
         {"ASK AT START", {"DEMANDER AU DÉMARRAGE", "CHIEDI ALL'AVVIO", "BEIM START FRAGEN", "PREGUNTAR AL INICIAR"}},
         {"CUSTOM", {"PERSONNALISÉ", "PERSONALIZZATO", "BENUTZERDEFINIERT", "PERSONALIZADO"}},
         {"RECOMMENDED", {"RECOMMANDÉ", "CONSIGLIATO", "EMPFOHLEN", "RECOMENDADO"}},
         {"UNLIMITED", {"ILLIMITÉ", "ILLIMITATO", "UNBEGRENZT", "ILIMITADO"}},
         {"(RESTART)", {"(REDÉMARRER)", "(RIAVVIARE)", "(NEUSTART)", "(REINICIAR)"}},
+        {"(NEXT ROOM)", {"(PIÈCE SUIVANTE)", "(STANZA SUCCESSIVA)", "(NÄCHSTER RAUM)", "(SIGUIENTE SALA)"}}, // port 12700
         {"(ALONE THIS RUN)", {"(SEUL CETTE FOIS)", "(SOLO QUESTA VOLTA)", "(DIESMAL ALLEIN)", "(SOLO ESTA VEZ)"}},
         {" OF ", {" SUR ", " DI ", " VON ", " DE "}},
         {"FRANCAIS", {"FRANÇAIS", "FRANÇAIS", "FRANÇAIS", "FRANÇAIS"}},
@@ -22234,12 +25936,115 @@ void main()
         {"UPSCALING", {"MISE À L'ÉCHELLE", "UPSCALING", "HOCHSKALIERUNG", "REESCALADO"}}, // port 8000
         {"FSR ULTRA QUALITY", {"FSR ULTRA QUALITÉ", "FSR ULTRA QUALITÀ", "FSR ULTRA-QUALITÄT", "FSR ULTRA CALIDAD"}}, // port 8005
         {"FILM GRAIN", {"GRAIN DE FILM", "GRANA PELLICOLA", "FILMKORN", "GRANO DE PELÍCULA"}}, // port 8007
+        {"FIELD OF VIEW", {"CHAMP DE VISION", "CAMPO VISIVO", "SICHTFELD", "CAMPO DE VISIÓN"}}, // port 11794
+        {"How much the camera sees in play: GAME is the game's own view, higher shows more around Travis. Cutscenes and menus always keep the game's framing.", {"Ce que la caméra montre en jeu : JEU est la vue du jeu, plus haut montre plus autour de Travis. Les cinématiques et les menus gardent toujours le cadrage du jeu.", "Quanto vede la telecamera durante il gioco: GIOCO è la vista del gioco, più alto mostra di più attorno a Travis. Filmati e menu mantengono sempre l'inquadratura del gioco.", "Wie viel die Kamera beim Spielen zeigt: SPIEL ist die Sicht des Spiels, höher zeigt mehr um Travis herum. Zwischensequenzen und Menüs behalten immer den Bildausschnitt des Spiels.", "Cuánto ve la cámara al jugar: JUEGO es la vista del juego, más alto muestra más alrededor de Travis. Las escenas y los menús siempre mantienen el encuadre del juego."}}, // port 11794
+        {"OFF: no copies are kept. Saving over a slot replaces it.", {"NON : aucune copie. Sauvegarder sur un emplacement le remplace.", "NO: nessuna copia. Salvare su uno slot lo sostituisce.", "AUS: keine Kopien. Speichern auf einem Platz ersetzt ihn.", "NO: no se guardan copias. Guardar en una ranura la sustituye."}}, // port 12505
+        {"Keeps the last 3 copies of each save in saves\\backups, newest first.", {"Garde les 3 dernières copies de chaque sauvegarde dans saves\\backups.", "Tiene le ultime 3 copie di ogni salvataggio in saves\\backups.", "Behält die letzten 3 Kopien jedes Spielstands in saves\\backups.", "Guarda las 3 últimas copias de cada partida en saves\\backups."}}, // port 12505
+        {"Keeps the last 5 copies of each save in saves\\backups, newest first.", {"Garde les 5 dernières copies de chaque sauvegarde dans saves\\backups.", "Tiene le ultime 5 copie di ogni salvataggio in saves\\backups.", "Behält die letzten 5 Kopien jedes Spielstands in saves\\backups.", "Guarda las 5 últimas copias de cada partida en saves\\backups."}}, // port 12505
+        {"Keeps the last 10 copies of each save in saves\\backups, newest first.", {"Garde les 10 dernières copies de chaque sauvegarde dans saves\\backups.", "Tiene le ultime 10 copie di ogni salvataggio in saves\\backups.", "Behält die letzten 10 Kopien jedes Spielstands in saves\\backups.", "Guarda las 10 últimas copias de cada partida en saves\\backups."}}, // port 12505
+        {"How loud the music is. 100% is the game's own level, 0% is off.", {"Le volume de la musique. 100 % est le niveau du jeu, 0 % la coupe.", "Il volume della musica. 100% è il livello del gioco, 0% la spegne.", "Wie laut die Musik ist. 100 % ist die Spiellautstärke, 0 % aus.", "El volumen de la música. 100 % es el nivel del juego, 0 % la apaga."}}, // port 12505
+        {"How loud footsteps, monsters, the radio, doors and menus are.", {"Le volume des pas, monstres, radio, portes et menus.", "Il volume di passi, mostri, radio, porte e menu.", "Wie laut Schritte, Monster, Radio, Türen und Menüs sind.", "El volumen de pasos, monstruos, radio, puertas y menús."}}, // port 12505
+        {"How loud cutscenes and movies are: voices, music and sounds together.", {"Le volume des cinématiques et vidéos : voix, musique et sons ensemble.", "Il volume di filmati e video: voci, musica e suoni insieme.", "Wie laut Zwischensequenzen und Filme sind: Stimmen, Musik, Geräusche.", "El volumen de escenas y vídeos: voces, música y sonidos juntos."}}, // port 12505
+        {"OFF: the sound keeps playing when you switch to another window.", {"NON : le son continue quand vous passez à une autre fenêtre.", "NO: il suono continua quando passi a un'altra finestra.", "AUS: der Ton läuft weiter, wenn Sie in ein anderes Fenster wechseln.", "NO: el sonido sigue al cambiar a otra ventana."}}, // port 12505
+        {"ON: the game goes quiet while its window isn't the one in use.", {"OUI : le jeu se tait quand sa fenêtre n'est pas utilisée.", "SÌ: il gioco tace quando la sua finestra non è in uso.", "AN: das Spiel ist stumm, solange sein Fenster nicht benutzt wird.", "SÍ: el juego se calla mientras su ventana no se usa."}}, // port 12505
+        {"GAME: cutscene subtitles at the game's own size.", {"JEU : sous-titres des cinématiques à la taille du jeu.", "GIOCO: sottotitoli dei filmati alla dimensione del gioco.", "SPIEL: Untertitel in Zwischensequenzen in Spielgröße.", "JUEGO: subtítulos de las escenas al tamaño del juego."}}, // port 12505
+        {"Bigger cutscene subtitles. They stay at the bottom of the screen.", {"Sous-titres des cinématiques plus grands, toujours en bas de l'écran.", "Sottotitoli dei filmati più grandi, sempre in basso sullo schermo.", "Größere Untertitel in Zwischensequenzen, weiter unten am Bildschirm.", "Subtítulos de escenas más grandes, siempre abajo en la pantalla."}}, // port 12505
+        {"OFF: subtitles as the game shows them.", {"NON : sous-titres comme le jeu les montre.", "NO: sottotitoli come li mostra il gioco.", "AUS: Untertitel, wie das Spiel sie zeigt.", "NO: subtítulos como los muestra el juego."}}, // port 12505
+        {"LIGHT: a faint dark box behind each subtitle line.", {"CLAIR : un léger cadre sombre derrière chaque ligne de sous-titres.", "CHIARO: un leggero riquadro scuro dietro ogni riga.", "HELL: ein leichter dunkler Kasten hinter jeder Untertitelzeile.", "CLARO: un recuadro oscuro suave detrás de cada línea."}}, // port 12505
+        {"DARK: a strong dark box behind each subtitle line, easiest to read.", {"SOMBRE : un cadre bien sombre derrière chaque ligne, le plus lisible.", "SCURO: un riquadro ben scuro dietro ogni riga, il più leggibile.", "DUNKEL: ein kräftiger dunkler Kasten, am besten lesbar.", "OSCURO: un recuadro bien oscuro detrás de cada línea, lo más legible."}}, // port 12505
+        {"OFF: the game's own text colours.", {"NON : les couleurs de texte du jeu.", "NO: i colori del testo del gioco.", "AUS: die Textfarben des Spiels.", "NO: los colores de texto del juego."}}, // port 12505
+        {"RED-GREEN: red words turn amber and green words turn blue.", {"ROUGE-VERT : les mots rouges deviennent ambre, les verts bleus.", "ROSSO-VERDE: le parole rosse diventano ambra, le verdi blu.", "ROT-GRÜN: rote Wörter werden bernstein, grüne blau.", "ROJO-VERDE: las palabras rojas pasan a ámbar y las verdes a azul."}}, // port 12505
+        {"BLUE-YELLOW: blue words turn pink and yellow words turn orange.", {"BLEU-JAUNE : les mots bleus deviennent roses, les jaunes orange.", "BLU-GIALLO: le parole blu diventano rosa, le gialle arancioni.", "BLAU-GELB: blaue Wörter werden rosa, gelbe orange.", "AZUL-AMARILLO: las palabras azules pasan a rosa y las amarillas a naranja."}}, // port 12505
+        {"CUSTOM: the graphics lines were set by hand. Pick a preset to set them all.", {"PERSONNALISÉ : réglé à la main. Choisissez un préréglage pour tout régler.", "PERSONALIZZATO: impostato a mano. Scegli un preset per impostare tutto.", "EIGENE: von Hand eingestellt. Eine Voreinstellung stellt alles ein.", "PERSONALIZADO: ajustado a mano. Elige un preajuste para ajustarlo todo."}}, // port 12505
+        {"HANDHELD: light on battery: FSR, FXAA, low shadows, no extras, 60 fps.", {"PORTABLE : ménage la batterie : FSR, FXAA, ombres basses, 60 i/s.", "PORTATILE: risparmia batteria: FSR, FXAA, ombre basse, 60 fps.", "HANDHELD: schont den Akku: FSR, FXAA, niedrige Schatten, 60 fps.", "PORTÁTIL: ahorra batería: FSR, FXAA, sombras bajas, 60 fps."}}, // port 12505
+        {"BALANCED: for most PCs: SMAA, medium shadows, low extras.", {"ÉQUILIBRÉ : pour la plupart des PC : SMAA, ombres moyennes, extras bas.", "BILANCIATO: per la maggior parte dei PC: SMAA, ombre medie, extra bassi.", "AUSGEWOGEN: für die meisten PCs: SMAA, mittlere Schatten, Extras niedrig.", "EQUILIBRADO: para la mayoría de PC: SMAA, sombras medias, extras bajos."}}, // port 12505
+        {"HIGH: everything up: SMAA, high shadows and extras, far view.", {"ÉLEVÉ : tout au maximum : SMAA, ombres et extras hauts, vue lointaine.", "ALTO: tutto al massimo: SMAA, ombre ed extra alti, vista lontana.", "HOCH: alles hoch: SMAA, hohe Schatten und Extras, weite Sicht.", "ALTO: todo al máximo: SMAA, sombras y extras altos, vista lejana."}}, // port 12505
+        {"OFF: nothing shown. Insert still shows the full counter.", {"NON : rien d'affiché. Inser montre toujours le compteur complet.", "NO: niente. Ins mostra sempre il contatore completo.", "AUS: nichts. Einfg zeigt weiter den vollen Zähler.", "NO: no se muestra nada. Insert sigue mostrando el contador."}}, // port 12505
+        {"FPS: the frame rate in the top left corner.", {"I/S : les images par seconde en haut à gauche.", "FPS: i fotogrammi al secondo in alto a sinistra.", "FPS: die Bildrate oben links.", "FPS: los fotogramas por segundo arriba a la izquierda."}}, // port 12505
+        {"FPS + GRAPH: the frame rate and a graph of the last frame times.", {"I/S + GRAPHIQUE : les images par seconde et un graphique des temps.", "FPS + GRAFICO: i fotogrammi e un grafico degli ultimi tempi.", "FPS + GRAFIK: die Bildrate und eine Grafik der letzten Bildzeiten.", "FPS + GRÁFICO: los fotogramas y un gráfico de los últimos tiempos."}}, // port 12505
+        {"FULL: the whole counter, memory too, and the graph, always on.", {"COMPLET : tout le compteur, mémoire comprise, et le graphique.", "COMPLETO: tutto il contatore, memoria compresa, e il grafico.", "VOLL: der ganze Zähler mit Speicher und die Grafik, immer an.", "COMPLETO: todo el contador, memoria incluida, y el gráfico."}}, // port 12505
+        {"OFF: P and both sticks do nothing special in play.", {"NON : P et les deux sticks ne font rien de spécial en jeu.", "NO: P ed entrambi gli stick non fanno nulla di speciale.", "AUS: P und beide Sticks tun im Spiel nichts Besonderes.", "NO: P y ambos sticks no hacen nada especial al jugar."}}, // port 12505
+        {"ON: press P or both sticks in play to freeze the game and take pictures.", {"OUI : P ou les deux sticks en jeu figent le jeu pour prendre des photos.", "SÌ: P o entrambi gli stick fermano il gioco per scattare foto.", "AN: P oder beide Sticks halten das Spiel für Fotos an.", "SÍ: P o ambos sticks congelan el juego para hacer fotos."}}, // port 12505
+        {"GROUND FOG", {"BROUILLARD AU SOL", "NEBBIA A TERRA", "BODENNEBEL", "NIEBLA BAJA"}}, // port 12304
+        {"Outdoors, thicker fog lying on the ground and thinning with height, drifting on the wind. LOW is a thin layer, HIGH is deep and thick. Only where the game has fog; its colour stays the game's.", {"En extérieur, un brouillard plus épais posé au sol, qui s'affine avec la hauteur et dérive avec le vent. BAS est une couche fine, ÉLEVÉ est profond et épais. Seulement là où le jeu a du brouillard ; sa couleur reste celle du jeu.", "All'aperto, una nebbia più fitta posata a terra che si dirada con l'altezza e scorre col vento. BASSO è uno strato sottile, ALTO è profondo e fitto. Solo dove il gioco ha nebbia; il colore resta quello del gioco.", "Draußen dichterer Nebel, der am Boden liegt, nach oben dünner wird und im Wind treibt. NIEDRIG ist eine dünne Schicht, HOCH ist tief und dicht. Nur wo das Spiel Nebel hat; seine Farbe bleibt die des Spiels.", "En exteriores, una niebla más densa a ras de suelo que se aclara con la altura y se mueve con el viento. BAJO es una capa fina, ALTO es profunda y densa. Solo donde el juego tiene niebla; su color sigue siendo el del juego."}}, // port 12304
+        {"LIGHTS IN FOG", {"LUMIÈRES DANS LE BROUILLARD", "LUCI NELLA NEBBIA", "LICHTER IM NEBEL", "LUCES EN LA NIEBLA"}}, // port 12305
+        {"Lit windows, lamps, screens and other bright things glow softly into the fog around them, more the foggier it is there. Only where the game has fog.", {"Les fenêtres éclairées, les lampes, les écrans et autres choses lumineuses rayonnent doucement dans le brouillard autour d'eux, d'autant plus qu'il y est épais. Seulement là où le jeu a du brouillard.", "Finestre illuminate, lampade, schermi e altre cose luminose brillano dolcemente nella nebbia intorno, tanto più quanto è fitta. Solo dove il gioco ha nebbia.", "Beleuchtete Fenster, Lampen, Bildschirme und andere helle Dinge leuchten sanft in den Nebel um sie herum, umso mehr, je dichter er dort ist. Nur wo das Spiel Nebel hat.", "Las ventanas iluminadas, lámparas, pantallas y otras cosas brillantes resplandecen suavemente en la niebla a su alrededor, más cuanto más densa sea. Solo donde el juego tiene niebla."}}, // port 12305
+        {"UNLOCKABLES", {"BONUS DÉBLOQUÉS", "SBLOCCABILI", "FREISCHALTUNGEN", "DESBLOQUEABLES"}}, // port 13105
+        {"DIFFICULTY", {"DIFFICULTÉ", "DIFFICOLTÀ", "SCHWIERIGKEIT", "DIFICULTAD"}}, // port 13101
+        {"NIGHTMARE", {"CAUCHEMAR", "INCUBO", "ALBTRAUM", "PESADILLA"}}, // port 13101
+        {"GAME MODE", {"MODE DE JEU", "MODALITÀ", "SPIELMODUS", "MODO DE JUEGO"}}, // port 13102
+        {"BOSS RUSH", {"BOSS RUSH", "BOSS RUSH", "BOSS RUSH", "BOSS RUSH"}}, // port 13102
+        {"SURVIVAL", {"SURVIE", "SOPRAVVIVENZA", "ÜBERLEBEN", "SUPERVIVENCIA"}}, // port 13103
+        {"MODEL VIEWER", {"VISIONNEUSE DE MODÈLES", "VISUALIZZATORE MODELLI", "MODELLBETRACHTER", "VISOR DE MODELOS"}}, // port 13116
+        {"GALLERY", {"GALERIE", "GALLERIA", "GALERIE", "GALERÍA"}}, // port 13104: its heading
+        {"MUSIC PLAYER", {"LECTEUR DE MUSIQUE", "LETTORE MUSICALE", "MUSIKSPIELER", "REPRODUCTOR DE MÚSICA"}}, // port 13104
+        {"FPS + GRAPH", {"I/S + GRAPHIQUE", "FPS + GRAFICO", "FPS + GRAFIK", "FPS + GRÁFICO"}}, // port 12503
+        {"PERFORMANCE OVERLAY", {"AFFICHAGE DES PERFORMANCES", "INDICATORE PRESTAZIONI", "LEISTUNGSANZEIGE", "INDICADOR DE RENDIMIENTO"}}, // port 12503
+        {"Shows how the game is running in the top left corner. FPS shows the frame rate, FPS + GRAPH adds the last few seconds of frame times, FULL also shows memory use. OFF hides it (Insert still shows the full counter).", {"Montre comment tourne le jeu en haut à gauche. I/S montre les images par seconde, I/S + GRAPHIQUE ajoute les temps d'image des dernières secondes, COMPLET montre aussi la mémoire. NON le cache (Inser montre toujours le compteur complet).", "Mostra come gira il gioco in alto a sinistra. FPS mostra i fotogrammi al secondo, FPS + GRAFICO aggiunge i tempi degli ultimi secondi, COMPLETO mostra anche la memoria. NO lo nasconde (Ins mostra sempre il contatore completo).", "Zeigt oben links, wie das Spiel läuft. FPS zeigt die Bildrate, FPS + GRAFIK dazu die Bildzeiten der letzten Sekunden, VOLL auch den Speicher. AUS blendet es aus (Einfg zeigt weiter den vollen Zähler).", "Muestra arriba a la izquierda cómo va el juego. FPS muestra los fotogramas por segundo, FPS + GRÁFICO añade los tiempos de los últimos segundos, COMPLETO también la memoria. NO lo oculta (Insert sigue mostrando el contador completo)."}}, // port 12503
+        {"BALANCED", {"ÉQUILIBRÉ", "BILANCIATO", "AUSGEWOGEN", "EQUILIBRADO"}}, // port 12503
+        {"HANDHELD", {"PORTABLE", "PORTATILE", "HANDHELD", "PORTÁTIL"}}, // port 12503
+        {"PRESET", {"PRÉRÉGLAGE", "PRESET", "VOREINSTELLUNG", "PREAJUSTE"}}, // port 12503
+        {"Sets the graphics lines at once for the kind of PC you play on. HANDHELD is light on battery (FSR, lower shadows, 60 fps), BALANCED is for most PCs, HIGH turns the extras up. CUSTOM means the lines were changed by hand.", {"Règle d'un coup les lignes graphiques selon votre PC. PORTABLE ménage la batterie (FSR, ombres plus basses, 60 i/s), ÉQUILIBRÉ convient à la plupart des PC, ÉLEVÉ pousse les extras. PERSONNALISÉ signifie que les lignes ont été changées à la main.", "Imposta tutte insieme le voci grafiche per il tipo di PC. PORTATILE risparmia batteria (FSR, ombre più basse, 60 fps), BILANCIATO va per la maggior parte dei PC, ALTO alza gli extra. PERSONALIZZATO vuol dire che le voci sono state cambiate a mano.", "Stellt die Grafikzeilen auf einmal für Ihren PC ein. HANDHELD schont den Akku (FSR, niedrigere Schatten, 60 fps), AUSGEWOGEN passt für die meisten PCs, HOCH dreht die Extras auf. EIGENE heißt, die Zeilen wurden von Hand geändert.", "Ajusta de una vez las líneas gráficas según tu PC. PORTÁTIL ahorra batería (FSR, sombras más bajas, 60 fps), EQUILIBRADO sirve para la mayoría de PC, ALTO sube los extras. PERSONALIZADO significa que las líneas se cambiaron a mano."}}, // port 12503
+        {"SUBTITLE SIZE", {"TAILLE DES SOUS-TITRES", "DIMENSIONE SOTTOTITOLI", "UNTERTITELGRÖSSE", "TAMAÑO DE SUBTÍTULOS"}}, // port 12502
+        {"How big the cutscene subtitles are. GAME is the game's own size; bigger sizes make the letters and their lines larger and keep them at the bottom of the screen.", {"La taille des sous-titres des cinématiques. JEU est la taille du jeu ; plus grand agrandit les lettres et leurs lignes et les garde en bas de l'écran.", "La dimensione dei sottotitoli dei filmati. GIOCO è la dimensione del gioco; più grande ingrandisce lettere e righe e le tiene in basso sullo schermo.", "Wie groß die Untertitel der Zwischensequenzen sind. SPIEL ist die Größe des Spiels; größere Stufen machen Buchstaben und Zeilen größer und lassen sie unten am Bildschirm.", "El tamaño de los subtítulos de las escenas. JUEGO es el tamaño del juego; más grande agranda las letras y sus líneas y las mantiene abajo en la pantalla."}}, // port 12502
+        {"DARK", {"SOMBRE", "SCURO", "DUNKEL", "OSCURO"}}, // port 12502
+        {"LIGHT", {"CLAIR", "CHIARO", "HELL", "CLARO"}}, // port 12502
+        {"SUBTITLE BACKGROUND", {"FOND DES SOUS-TITRES", "SFONDO SOTTOTITOLI", "UNTERTITELHINTERGRUND", "FONDO DE SUBTÍTULOS"}}, // port 12502
+        {"Puts a see-through dark box behind each subtitle line so it is easier to read on bright scenes. LIGHT lets more of the picture through, DARK less. OFF is the game's own look.", {"Place un cadre sombre transparent derrière chaque ligne de sous-titres pour mieux les lire sur les scènes claires. CLAIR laisse voir plus l'image, SOMBRE moins. NON garde l'aspect du jeu.", "Mette un riquadro scuro trasparente dietro ogni riga di sottotitoli, così si leggono meglio sulle scene chiare. CHIARO lascia vedere di più l'immagine, SCURO meno. NO è l'aspetto del gioco.", "Legt einen durchsichtigen dunklen Kasten hinter jede Untertitelzeile, damit sie auf hellen Szenen besser lesbar ist. HELL lässt mehr vom Bild durch, DUNKEL weniger. AUS ist das Aussehen des Spiels.", "Pone un recuadro oscuro transparente detrás de cada línea de subtítulos para leerla mejor en escenas claras. CLARO deja ver más la imagen, OSCURO menos. NO es el aspecto del juego."}}, // port 12502
+        {"BLUE-YELLOW", {"BLEU-JAUNE", "BLU-GIALLO", "BLAU-GELB", "AZUL-AMARILLO"}}, // port 12502
+        {"RED-GREEN", {"ROUGE-VERT", "ROSSO-VERDE", "ROT-GRÜN", "ROJO-VERDE"}}, // port 12502
+        {"COLOUR HELP", {"AIDE COULEURS", "AIUTO COLORI", "FARBHILFE", "AYUDA DE COLOR"}}, // port 12502
+        {"Shows coloured words and highlights in the game's text in colours that stay easy to tell apart with red-green or blue-yellow colour blindness. White text never changes. OFF keeps the game's colours.", {"Affiche les mots et surlignages colorés du jeu dans des couleurs faciles à distinguer en cas de daltonisme rouge-vert ou bleu-jaune. Le texte blanc ne change jamais. NON garde les couleurs du jeu.", "Mostra parole e evidenziazioni colorate del gioco in colori facili da distinguere con daltonismo rosso-verde o blu-giallo. Il testo bianco non cambia mai. NO mantiene i colori del gioco.", "Zeigt farbige Wörter und Hervorhebungen im Spieltext in Farben, die bei Rot-Grün- oder Blau-Gelb-Farbenblindheit gut zu unterscheiden sind. Weißer Text bleibt immer gleich. AUS behält die Farben des Spiels.", "Muestra las palabras y resaltados de color del juego en colores fáciles de distinguir con daltonismo rojo-verde o azul-amarillo. El texto blanco nunca cambia. NO mantiene los colores del juego."}}, // port 12502
+        {"MUTE IN BACKGROUND", {"SILENCE EN ARRIÈRE-PLAN", "MUTO IN SECONDO PIANO", "IM HINTERGRUND STUMM", "SILENCIO EN SEGUNDO PLANO"}}, // port 12501
+        {"ON makes the game silent while its window isn't the one in use (another window clicked, Alt+Tab, minimized). OFF keeps the sound playing, as before.", {"OUI rend le jeu muet quand sa fenêtre n'est pas celle utilisée (autre fenêtre, Alt+Tab, réduite). NON garde le son, comme avant.", "SÌ rende il gioco muto quando la sua finestra non è quella in uso (altra finestra, Alt+Tab, ridotta). NO mantiene il suono, come prima.", "AN macht das Spiel stumm, solange sein Fenster nicht benutzt wird (anderes Fenster, Alt+Tab, minimiert). AUS lässt den Ton weiterlaufen, wie bisher.", "SÍ silencia el juego mientras su ventana no es la que se usa (otra ventana, Alt+Tab, minimizada). NO mantiene el sonido, como antes."}}, // port 12501
+        {"CUTSCENE VOLUME", {"VOLUME DES CINÉMATIQUES", "VOLUME FILMATI", "LAUTSTÄRKE DER ZWISCHENSEQUENZEN", "VOLUMEN DE LAS ESCENAS"}}, // port 12501
+        {"How loud cutscenes and movies are: their voices, music and sounds together, as the game keeps them in one track. 100% is the game's own level.", {"Le volume des cinématiques et des vidéos : leurs voix, musique et sons ensemble, car le jeu les garde sur une seule piste. 100 % est le niveau du jeu.", "Il volume di filmati e video: voci, musica e suoni insieme, perché il gioco li tiene in una sola traccia. 100% è il livello del gioco.", "Wie laut Zwischensequenzen und Filme sind: ihre Stimmen, Musik und Geräusche zusammen, da das Spiel sie in einer Spur hält. 100 % ist die Lautstärke des Spiels.", "El volumen de las escenas y los vídeos: sus voces, música y sonidos juntos, ya que el juego los guarda en una sola pista. 100 % es el nivel del juego."}}, // port 12501
+        {"EFFECTS VOLUME", {"VOLUME DES EFFETS", "VOLUME EFFETTI", "EFFEKTLAUTSTÄRKE", "VOLUMEN DE EFECTOS"}}, // port 12501
+        {"How loud everything else is during play: footsteps, monsters, the radio, doors and menus. 100% is the game's own level.", {"Le volume de tout le reste en jeu : pas, monstres, radio, portes et menus. 100 % est le niveau du jeu.", "Il volume di tutto il resto durante il gioco: passi, mostri, radio, porte e menu. 100% è il livello del gioco.", "Wie laut alles andere beim Spielen ist: Schritte, Monster, das Radio, Türen und Menüs. 100 % ist die Lautstärke des Spiels.", "El volumen de todo lo demás al jugar: pasos, monstruos, la radio, puertas y menús. 100 % es el nivel del juego."}}, // port 12501
+        {"MUSIC VOLUME", {"VOLUME DE LA MUSIQUE", "VOLUME MUSICA", "MUSIKLAUTSTÄRKE", "VOLUMEN DE LA MÚSICA"}}, // port 12501
+        {"How loud the game's music is. 100% is the game's own level, 0% turns the music off.", {"Le volume de la musique du jeu. 100 % est le niveau du jeu, 0 % coupe la musique.", "Il volume della musica del gioco. 100% è il livello del gioco, 0% spegne la musica.", "Wie laut die Musik des Spiels ist. 100 % ist die Lautstärke des Spiels, 0 % schaltet die Musik aus.", "El volumen de la música del juego. 100 % es el nivel del juego, 0 % apaga la música."}}, // port 12501
+        {"SAVE BACKUPS", {"SAUVEGARDES DE SECOURS", "COPIE DI SICUREZZA", "SICHERUNGSKOPIEN", "COPIAS DE SEGURIDAD"}}, // port 12500
+        {"Keeps copies of each save before it is saved over, in the saves folder's backups folder. OFF keeps none. 3, 5 or 10 copies of each slot, newest first.", {"Garde des copies de chaque sauvegarde avant qu'elle soit remplacée, dans le dossier backups des sauvegardes. NON n'en garde aucune. 3, 5 ou 10 copies par emplacement, la plus récente d'abord.", "Conserva copie di ogni salvataggio prima che venga sovrascritto, nella cartella backups dei salvataggi. NO non ne conserva. 3, 5 o 10 copie per slot, la più recente per prima.", "Behält Kopien jedes Spielstands, bevor er überschrieben wird, im Ordner backups der Spielstände. AUS behält keine. 3, 5 oder 10 Kopien pro Platz, die neueste zuerst.", "Guarda copias de cada partida antes de sobrescribirla, en la carpeta backups de las partidas. NO no guarda ninguna. 3, 5 o 10 copias por ranura, la más reciente primero."}}, // port 12500
+        {"CUTSCENE DEPTH OF FIELD", {"PROFONDEUR DE CHAMP (CINÉMATIQUES)", "PROFONDITÀ DI CAMPO (FILMATI)", "TIEFENSCHÄRFE (ZWISCHENSEQUENZEN)", "PROFUNDIDAD DE CAMPO (ESCENAS)"}}, // port 11793
+        {"In the game's own cutscenes, what's nearer or farther than what the camera looks at goes softly out of focus, like a film camera. OFF is the game's sharp picture. HIGH blurs more and costs more. Never during play.", {"Dans les cinématiques du jeu, ce qui est plus près ou plus loin que ce que regarde la caméra devient doucement flou, comme avec une caméra de cinéma. NON est l'image nette du jeu. HAUT floute plus et coûte plus. Jamais en jeu.", "Nei filmati del gioco, ciò che è più vicino o più lontano di ciò che inquadra la telecamera va dolcemente fuori fuoco, come una cinepresa. NO è l'immagine nitida del gioco. ALTO sfoca di più e costa di più. Mai durante il gioco.", "In den Zwischensequenzen des Spiels wird, was näher oder ferner ist als das, worauf die Kamera blickt, sanft unscharf, wie bei einer Filmkamera. AUS ist das scharfe Bild des Spiels. HOCH verwischt mehr und kostet mehr. Nie beim Spielen.", "En las escenas del juego, lo que está más cerca o más lejos de lo que mira la cámara se desenfoca suavemente, como una cámara de cine. NO es la imagen nítida del juego. ALTO desenfoca más y cuesta más. Nunca al jugar."}}, // port 11793
         {"HDR OUTPUT", {"SORTIE HDR", "USCITA HDR", "HDR-AUSGABE", "SALIDA HDR"}}, // port 11792
         {"Sends the picture to an HDR screen as HDR. ON keeps the game's own colours, VIVID also makes lamps and the flashlight brighter. Needs the VULKAN renderer and HDR turned on in Windows' display settings; shows OFF otherwise.", {"Envoie l'image à un écran HDR en HDR. OUI garde les couleurs du jeu, VIF rend aussi les lampes et la lampe torche plus lumineuses. Demande le rendu VULKAN et le HDR activé dans les réglages d'affichage de Windows ; sinon NON.", "Invia l'immagine a uno schermo HDR in HDR. SÌ mantiene i colori del gioco, VIVIDO rende anche più luminose le lampade e la torcia. Richiede il renderer VULKAN e l'HDR attivo nelle impostazioni dello schermo di Windows; altrimenti NO.", "Schickt das Bild als HDR an einen HDR-Bildschirm. AN behält die Farben des Spiels, LEBHAFT macht auch Lampen und die Taschenlampe heller. Braucht den VULKAN-Renderer und HDR in den Windows-Anzeigeeinstellungen; sonst AUS.", "Envía la imagen a una pantalla HDR como HDR. SÍ mantiene los colores del juego, VIVO también hace más brillantes las lámparas y la linterna. Necesita el renderizador VULKAN y el HDR activado en la configuración de pantalla de Windows; si no, NO."}}, // port 11792
+        {"BLOOD RAIN", {"PLUIE DE SANG", "PIOGGIA DI SANGUE", "BLUTREGEN", "LLUVIA DE SANGRE"}}, // port 11791
+        {"RAIN STYLE", {"STYLE DE PLUIE", "STILE PIOGGIA", "REGENSTIL", "ESTILO DE LLUVIA"}}, // port 13402
+        {"RAIN COLOUR", {"COULEUR DE LA PLUIE", "COLORE PIOGGIA", "REGENFARBE", "COLOR DE LA LLUVIA"}}, // port 13409
+        {"Dark red rain falls in the Otherworld town's streets. OFF is the game's look. HIGH has more drops and costs more. Only outdoors in the Otherworld town, never under a roof you can see.", {"Une pluie rouge sombre tombe dans les rues de la ville de l'Autre Monde. NON est l'aspect du jeu. HAUT a plus de gouttes et coûte plus. Seulement dehors dans la ville de l'Autre Monde, jamais sous un toit visible.", "Una pioggia rosso scuro cade nelle strade della città dell'Altro Mondo. NO è l'aspetto del gioco. ALTO ha più gocce e costa di più. Solo all'aperto nella città dell'Altro Mondo, mai sotto un tetto visibile.", "Dunkelroter Regen fällt in den Straßen der Stadt der Anderwelt. AUS ist das Aussehen des Spiels. HOCH hat mehr Tropfen und kostet mehr. Nur draußen in der Stadt der Anderwelt, nie unter einem sichtbaren Dach.", "Una lluvia rojo oscuro cae en las calles del pueblo del Otro Mundo. NO es el aspecto del juego. ALTO tiene más gotas y cuesta más. Solo al aire libre en el pueblo del Otro Mundo, nunca bajo un techo visible."}}, // port 11791
+        {"FALLING ASH", {"CENDRES QUI TOMBENT", "CENERE CHE CADE", "FALLENDE ASCHE", "CENIZA QUE CAE"}}, // port 11791
+        {"Grey ash drifts down from the sky in the fog town's streets. OFF is the game's look. HIGH has more flakes and costs more. Only outdoors in the town, never under a roof you can see.", {"De la cendre grise tombe du ciel dans les rues de la ville dans le brouillard. NON est l'aspect du jeu. HAUT a plus de flocons et coûte plus. Seulement dehors en ville, jamais sous un toit visible.", "Cenere grigia scende dal cielo nelle strade della città nella nebbia. NO è l'aspetto del gioco. ALTO ha più fiocchi e costa di più. Solo all'aperto in città, mai sotto un tetto visibile.", "Graue Asche fällt in den Straßen der Nebelstadt vom Himmel. AUS ist das Aussehen des Spiels. HOCH hat mehr Flocken und kostet mehr. Nur draußen in der Stadt, nie unter einem sichtbaren Dach.", "Ceniza gris cae del cielo en las calles del pueblo con niebla. NO es el aspecto del juego. ALTO tiene más copos y cuesta más. Solo al aire libre en el pueblo, nunca bajo un techo visible."}}, // port 11791
+        {"FOG AMOUNT", {"QUANTITÉ DE BROUILLARD", "QUANTITÀ DI NEBBIA", "NEBELMENGE", "CANTIDAD DE NIEBLA"}}, // port 12309
+        {"How many of the game's drifting fog sheets are drawn outdoors. ORIGINAL is the game's. MEDIUM draws 2/3 of them and LOW 1/3, each a little thicker so the fog looks about as deep: faster on weaker PCs.", {"Combien des nappes de brouillard du jeu sont dessinées en extérieur. ORIGINAL est celui du jeu. MOYEN en dessine 2/3 et BAS 1/3, chacune un peu plus épaisse pour que le brouillard paraisse aussi profond : plus rapide sur les PC modestes.", "Quanti dei banchi di nebbia del gioco vengono disegnati all'aperto. ORIGINALE è quello del gioco. MEDIO ne disegna 2/3 e BASSO 1/3, ognuno un po' più fitto perché la nebbia sembri profonda uguale: più veloce sui PC deboli.", "Wie viele der treibenden Nebelschwaden des Spiels draußen gezeichnet werden. ORIGINAL ist die des Spiels. MITTEL zeichnet 2/3 davon und NIEDRIG 1/3, jede etwas dichter, damit der Nebel ähnlich tief wirkt: schneller auf schwächeren PCs.", "Cuántas de las capas de niebla del juego se dibujan en exteriores. ORIGINAL es la del juego. MEDIO dibuja 2/3 y BAJO 1/3, cada una algo más densa para que la niebla parezca igual de profunda: más rápido en PC modestos."}}, // port 12309
+        {"DISTANCE FOG QUALITY", {"QUALITÉ DU BROUILLARD LOINTAIN", "QUALITÀ NEBBIA LONTANA", "FERNNEBEL-QUALITÄT", "CALIDAD DE NIEBLA LEJANA"}}, // port 11790
+        {"HIGH works the game's fog out for every pixel instead of every corner, with no bands, a little thicker low down and thinner up high. ORIGINAL is the game's fog. Its distance and colour stay the game's.", {"HAUT calcule le brouillard du jeu pour chaque pixel au lieu de chaque coin, sans bandes, un peu plus épais en bas et plus fin en haut. ORIGINAL est le brouillard du jeu. Sa distance et sa couleur restent celles du jeu.", "ALTO calcola la nebbia del gioco per ogni pixel invece che per ogni vertice, senza bande, un po' più fitta in basso e più rada in alto. ORIGINALE è la nebbia del gioco. Distanza e colore restano quelli del gioco.", "HOCH berechnet den Nebel des Spiels für jedes Pixel statt für jede Ecke, ohne Streifen, unten etwas dichter und oben dünner. ORIGINAL ist der Nebel des Spiels. Entfernung und Farbe bleiben die des Spiels.", "ALTO calcula la niebla del juego en cada píxel en lugar de en cada vértice, sin bandas, algo más densa abajo y más fina arriba. ORIGINAL es la niebla del juego. Su distancia y color siguen siendo los del juego."}}, // port 11790
+        {"FOG STYLE", {"STYLE DE BROUILLARD", "STILE NEBBIA", "NEBELSTIL", "ESTILO DE NIEBLA"}}, // port 11790
+        {"DISTANCE FOG", {"BROUILLARD LOINTAIN", "NEBBIA LONTANA", "FERNNEBEL", "NIEBLA LEJANA"}}, // port 12303
+        {"ORIGINAL is the game's fog. HIGH works it out for every pixel, with no bands, a little thicker low down. SMOOTH starts as a light haze close up and thickens steadily, colours fading in the middle distance first. DEEP keeps things clear close up, then thickens quickly. Its distance and colour stay the game's.", {"ORIGINAL est le brouillard du jeu. HAUT le calcule pour chaque pixel, sans bandes, un peu plus épais en bas. DOUX commence par une légère brume de près et s'épaissit régulièrement, les couleurs s'estompant d'abord à mi-distance. PROFOND garde la vue nette de près, puis s'épaissit vite. Sa distance et sa couleur restent celles du jeu.", "ORIGINALE è la nebbia del gioco. ALTO la calcola per ogni pixel, senza bande, un po' più fitta in basso. MORBIDA inizia come una leggera foschia da vicino e si infittisce gradualmente, con i colori che sbiadiscono prima a media distanza. PROFONDA lascia nitido da vicino, poi si infittisce in fretta. Distanza e colore restano quelli del gioco.", "ORIGINAL ist der Nebel des Spiels. HOCH berechnet ihn für jedes Pixel, ohne Streifen, unten etwas dichter. WEICH beginnt nah als leichter Dunst und wird stetig dichter, die Farben verblassen zuerst in mittlerer Entfernung. TIEF lässt die Nähe klar und wird dann schnell dicht. Entfernung und Farbe bleiben die des Spiels.", "ORIGINAL es la niebla del juego. ALTO la calcula en cada píxel, sin bandas, algo más densa abajo. SUAVE empieza como una ligera bruma de cerca y se espesa poco a poco, con los colores apagándose primero a media distancia. PROFUNDA deja nítido lo cercano y luego se espesa rápido. Su distancia y color siguen siendo los del juego."}}, // port 12303
+        {"SMOOTH", {"DOUX", "MORBIDA", "WEICH", "SUAVE"}}, // port 12303
+        {"DEEP", {"PROFOND", "PROFONDA", "TIEF", "PROFUNDA"}}, // port 12303
+        {"SOFT DRIFTING makes the outdoor fog drift and billow in thicker and thinner patches on a slow wind, around the game's own fog. ORIGINAL is the game's even fog. Its distance and colour stay the game's.", {"DÉRIVE DOUCE fait dériver et onduler le brouillard extérieur en nappes plus épaisses et plus fines sur un vent lent, autour du brouillard du jeu. ORIGINAL est le brouillard uniforme du jeu. Sa distance et sa couleur restent celles du jeu.", "DERIVA MORBIDA fa scorrere e ondeggiare la nebbia all'aperto in banchi più fitti e più radi su un vento lento, attorno alla nebbia del gioco. ORIGINALE è la nebbia uniforme del gioco. Distanza e colore restano quelli del gioco.", "SANFT TREIBEND lässt den Nebel draußen in dichteren und dünneren Schwaden in einem langsamen Wind treiben und wogen, um den Nebel des Spiels herum. ORIGINAL ist der gleichmäßige Nebel des Spiels. Entfernung und Farbe bleiben die des Spiels.", "DERIVA SUAVE hace que la niebla exterior se desplace y ondule en bancos más densos y más finos con un viento lento, alrededor de la niebla del juego. ORIGINAL es la niebla uniforme del juego. Su distancia y color siguen siendo los del juego."}}, // port 11790
+        {"VOLUMETRIC FOG", {"BROUILLARD VOLUMÉTRIQUE", "NEBBIA VOLUMETRICA", "VOLUMETRISCHER NEBEL", "NIEBLA VOLUMÉTRICA"}}, // port 11790
+        {"Lets the flashlight's beam light up the fog it passes through. OFF is the game's fog. HIGH is smoother and costs more. Only where the game has fog.", {"Le faisceau de la lampe éclaire le brouillard qu'il traverse. NON est le brouillard du jeu. HAUT est plus doux et coûte plus. Seulement là où le jeu a du brouillard.", "Il fascio della torcia illumina la nebbia che attraversa. NO è la nebbia del gioco. ALTO è più morbido e costa di più. Solo dove il gioco ha nebbia.", "Der Strahl der Taschenlampe erhellt den Nebel, durch den er geht. AUS ist der Nebel des Spiels. HOCH ist weicher und kostet mehr. Nur wo das Spiel Nebel hat.", "El haz de la linterna ilumina la niebla que atraviesa. NO es la niebla del juego. ALTO es más suave y cuesta más. Solo donde el juego tiene niebla."}}, // port 11790
+        {"MODEL ROUNDING", {"ARRONDI DES MODÈLES", "ARROTONDAMENTO MODELLI", "MODELLRUNDUNG", "REDONDEO DE MODELOS"}}, // port 11780
+        {"Rounds the characters' blocky edges as they load: heads, shoulders and arms get smooth curves made from the models' own shapes, on every renderer. OFF is the PS2's shapes. HIGH is smoother and costs a little more. Takes effect from the next room.", {"Arrondit les angles des personnages à leur chargement : têtes, épaules et bras reçoivent des courbes douces tirées de leurs propres formes, sur tous les moteurs de rendu. NON garde les formes de la PS2. HAUT est plus lisse et coûte un peu plus. Prend effet à la pièce suivante.", "Arrotonda gli spigoli dei personaggi al caricamento: teste, spalle e braccia ricevono curve morbide tratte dalle loro forme, con ogni renderer. NO mantiene le forme della PS2. ALTO è più liscio e costa un po' di più. Vale dalla stanza successiva.", "Rundet die kantigen Figuren beim Laden ab: Köpfe, Schultern und Arme bekommen weiche Kurven aus ihren eigenen Formen, mit jedem Renderer. AUS behält die Formen der PS2. HOCH ist glatter und kostet etwas mehr. Gilt ab dem nächsten Raum.", "Redondea las aristas de los personajes al cargarlos: cabezas, hombros y brazos reciben curvas suaves sacadas de sus propias formas, con cualquier renderizador. NO mantiene las formas de PS2. ALTO es más suave y cuesta un poco más. Se aplica desde la siguiente sala."}}, // port 11780
+        {"SURFACE DETAIL", {"DÉTAIL DES SURFACES", "DETTAGLIO SUPERFICI", "OBERFLÄCHENDETAIL", "DETALLE DE SUPERFICIES"}}, // port 11770
+        {"Makes the level's surfaces catch the flashlight: cracks, bricks and boards get small bumps made from their own textures. OFF is the PS2's smooth light. Only the flashlight's light changes; characters and menus never.", {"Les surfaces du niveau accrochent la lampe : fissures, briques et planches reçoivent de petits reliefs tirés de leurs propres textures. NON est la lumière douce de la PS2. Seule la lumière de la lampe change ; jamais les personnages ni les menus.", "Le superfici del livello catturano la torcia: crepe, mattoni e assi ricevono piccoli rilievi presi dalle loro texture. NO è la luce morbida della PS2. Cambia solo la luce della torcia; mai i personaggi o i menu.", "Die Oberflächen des Levels fangen die Taschenlampe ein: Risse, Ziegel und Bretter bekommen kleine Unebenheiten aus ihren eigenen Texturen. AUS ist das weiche Licht der PS2. Nur das Licht der Lampe ändert sich; nie Figuren oder Menüs.", "Las superficies del nivel captan la linterna: grietas, ladrillos y tablas reciben pequeños relieves sacados de sus propias texturas. NO es la luz suave de PS2. Solo cambia la luz de la linterna; nunca los personajes ni los menús."}}, // port 11770
+        {"TEXTURE QUALITY", {"QUALITÉ DES TEXTURES", "QUALITÀ TEXTURE", "TEXTURQUALITÄT", "CALIDAD DE TEXTURAS"}}, // port 11760
+        {"SHARP reads the game's own textures better: crisp up close instead of smeary, and cleaner small copies so distant floors don't go muddy. ORIGINAL reads them as the game does. New small copies are made for textures loaded after the change.", {"NET lit mieux les textures du jeu : nettes de près au lieu de baveuses, et des petites copies plus propres pour que les sols lointains ne deviennent pas boueux. ORIGINAL les lit comme le jeu. Les nouvelles petites copies sont faites pour les textures chargées après le changement.", "NITIDA legge meglio le texture del gioco: nitide da vicino invece che impastate, e copie piccole più pulite perché i pavimenti lontani non diventino fangosi. ORIGINALE le legge come il gioco. Le nuove copie piccole valgono per le texture caricate dopo il cambio.", "SCHARF liest die Texturen des Spiels besser: aus der Nähe klar statt verschmiert, und sauberere kleine Kopien, damit ferne Böden nicht matschig werden. ORIGINAL liest sie wie das Spiel. Neue kleine Kopien gibt es für Texturen, die nach der Änderung geladen werden.", "NÍTIDA lee mejor las texturas del juego: nítidas de cerca en vez de borrosas, y copias pequeñas más limpias para que los suelos lejanos no se vean turbios. ORIGINAL las lee como el juego. Las nuevas copias pequeñas son para texturas cargadas tras el cambio."}}, // port 11760
+        {"SHARPENING", {"NETTETÉ", "NITIDEZZA", "SCHÄRFE", "NITIDEZ"}}, // port 11750
+        {"CLARITY", {"CLARTÉ", "CHIAREZZA", "KLARHEIT", "CLARIDAD"}}, // port 12306
+        {"Local contrast: brings out shape and texture in the middle tones (stone, wood, cloth, faces) without making edges harsh or the picture noisy. OFF is the picture as it is drawn; higher is stronger. Bright and dark parts and film grain stay as they are.", {"Contraste local : fait ressortir les formes et les textures dans les tons moyens (pierre, bois, tissu, visages) sans durcir les contours ni ajouter de bruit. OFF est l'image telle qu'elle est dessinée ; plus haut est plus fort. Les parties claires et sombres et le grain de film restent tels quels.", "Contrasto locale: fa risaltare forme e texture nei toni medi (pietra, legno, stoffa, volti) senza indurire i bordi né aggiungere rumore. OFF è l'immagine come viene disegnata; più alto è più forte. Le parti chiare e scure e la grana pellicola restano come sono.", "Lokaler Kontrast: hebt Formen und Texturen in den Mitteltönen hervor (Stein, Holz, Stoff, Gesichter), ohne Kanten hart oder das Bild unruhig zu machen. OFF ist das Bild, wie es gezeichnet wird; höher ist stärker. Helle und dunkle Teile und das Filmkorn bleiben, wie sie sind.", "Contraste local: resalta formas y texturas en los tonos medios (piedra, madera, tela, caras) sin endurecer los bordes ni añadir ruido. OFF es la imagen tal como se dibuja; más alto es más fuerte. Las partes claras y oscuras y el grano de película siguen igual."}}, // port 12306
+        {"Brings back soft texture detail after anti-aliasing and upscaling. OFF is the picture as it is drawn; higher is sharper. Crisp edges get less, so no halos, and film grain stays as it is.", {"Ramène le détail doux des textures après l'anticrénelage et la mise à l'échelle. NON garde l'image telle qu'elle est dessinée ; plus haut est plus net. Les bords nets en reçoivent moins, donc pas de halos, et le grain de film reste tel quel.", "Riporta il dettaglio morbido delle texture dopo l'anti-aliasing e l'upscaling. NO lascia l'immagine com'è disegnata; più alto è più nitido. I bordi già netti ne ricevono meno, quindi niente aloni, e la grana resta com'è.", "Holt weiches Texturdetail nach Kantenglättung und Hochskalierung zurück. AUS lässt das Bild wie gezeichnet; höher ist schärfer. Scharfe Kanten bekommen weniger, also keine Lichthöfe, und das Filmkorn bleibt, wie es ist.", "Recupera el detalle suave de las texturas tras el antialiasing y el escalado. NO deja la imagen como se dibuja; más alto es más nítido. Los bordes ya nítidos reciben menos, así que no hay halos, y el grano sigue igual."}}, // port 11750
+        {"TEXTURE FILTERING", {"FILTRAGE DES TEXTURES", "FILTRO TEXTURE", "TEXTURFILTER", "FILTRADO DE TEXTURAS"}}, // port 11740
+        {"Keeps floors, roads and walls sharp when seen at a shallow angle, further away. OFF is the game's own filtering. Higher is sharper; nearly free on most GPUs. Pixel-sharp textures keep their PS2 look.", {"Garde les sols, routes et murs nets vus de biais, plus loin. NON garde le filtrage du jeu. Plus haut est plus net ; presque gratuit sur la plupart des GPU. Les textures nettes au pixel gardent leur aspect PS2.", "Mantiene nitidi pavimenti, strade e muri visti di sbieco, più lontano. NO lascia il filtro del gioco. Più alto è più nitido; quasi gratis sulla maggior parte delle GPU. Le texture nitide al pixel tengono l'aspetto PS2.", "Hält Böden, Straßen und Wände auch schräg gesehen weiter entfernt scharf. AUS behält die Filterung des Spiels. Höher ist schärfer; auf den meisten GPUs fast kostenlos. Pixelscharfe Texturen behalten ihren PS2-Look.", "Mantiene nítidos suelos, calles y paredes vistos de lado, más lejos. NO deja el filtrado del juego. Más alto es más nítido; casi gratis en la mayoría de GPU. Las texturas nítidas al píxel conservan su aspecto PS2."}}, // port 11740
         {"COLOR GRADING", {"ÉTALONNAGE", "CORREZIONE COLORE", "FARBGEBUNG", "GRADACIÓN DE COLOR"}}, // port 11730
-        {"WEATHER", {"MÉTÉO", "METEO", "WETTER", "CLIMA"}}, // port 12312
-        {"Falling ash in the fog town and blood rain in the Otherworld town, outdoors. OFF is the game's look.", {"Cendres qui tombent dans la ville du brouillard et pluie de sang dans la ville de l'Autre Monde, en extérieur. NON : l'aspect du jeu.", "Cenere che cade nella città nella nebbia e pioggia di sangue nella città dell'Altro Mondo, all'aperto. NO: l'aspetto del gioco.", "Fallende Asche in der Nebelstadt und Blutregen in der Stadt der Anderswelt, im Freien. AUS: das Aussehen des Spiels.", "Ceniza que cae en el pueblo de la niebla y lluvia de sangre en el pueblo del Otro Mundo, al aire libre. NO: el aspecto del juego."}}, // port 12312
         {"A colour look over the 3D. OFF is the game's own colours. PS2 TV: as on a CRT television. FILM: soft film contrast. COLD: less colour, a cold cast. WARM: an old-photo warmth. Menus keep their colours.", {"Un rendu des couleurs sur la 3D. NON garde les couleurs du jeu. PS2 TV : comme sur un téléviseur cathodique. FILM : contraste doux de pellicule. COLD : moins de couleur, une teinte froide. WARM : la chaleur d'une vieille photo. Les menus gardent leurs couleurs.", "Un aspetto dei colori sul 3D. NO lascia i colori del gioco. PS2 TV: come su un televisore a tubo. FILM: contrasto morbido da pellicola. COLD: meno colore, una tinta fredda. WARM: il calore di una vecchia foto. I menu tengono i loro colori.", "Ein Farblook über dem 3D-Bild. AUS behält die Farben des Spiels. PS2 TV: wie auf einem Röhrenfernseher. FILM: weicher Filmkontrast. COLD: weniger Farbe, ein kalter Stich. WARM: die Wärme eines alten Fotos. Menüs behalten ihre Farben.", "Un aspecto de color sobre el 3D. NO deja los colores del juego. PS2 TV: como en un televisor de tubo. FILM: contraste suave de película. COLD: menos color, un tono frío. WARM: la calidez de una foto antigua. Los menús conservan sus colores."}}, // port 11730
+        {"REFLECTIONS", {"RÉFLEXIONS", "RIFLESSI", "SPIEGELUNGEN", "REFLEJOS"}}, // port 11720
+        {"Wet-look reflections on floors and the ground, seen most when looking along them. LOW is lighter on the GPU, HIGH is sharper and reaches further. Fades out in fog.", {"Reflets mouillés sur les sols, surtout visibles en regardant le long du sol. BAS ménage la carte graphique, ÉLEVÉ est plus net et va plus loin. S'efface dans le brouillard.", "Riflessi bagnati su pavimenti e terreno, visibili soprattutto guardando lungo il suolo. BASSO pesa meno sulla scheda video, ALTO è più nitido e arriva più lontano. Svanisce nella nebbia.", "Nasse Spiegelungen auf Böden, am deutlichsten beim Blick am Boden entlang. NIEDRIG schont die Grafikkarte, HOCH ist schärfer und reicht weiter. Verblasst im Nebel.", "Reflejos mojados en suelos, sobre todo al mirar a lo largo del suelo. BAJO exige menos a la gráfica, ALTO es más nítido y llega más lejos. Se desvanece en la niebla."}}, // port 11720
+        {"AMBIENT OCCLUSION", {"OCCLUSION AMBIANTE", "OCCLUSIONE AMBIENTALE", "UMGEBUNGSVERDECKUNG", "OCLUSIÓN AMBIENTAL"}}, // port 11700
+        {"Soft shading where surfaces meet: room corners, under furniture, around feet. LOW is lighter on the GPU, HIGH is finer and stronger. Never darkens the flashlight or lights.", {"Ombrage doux là où les surfaces se rejoignent : coins, sous les meubles, autour des pieds. BAS ménage la carte graphique, ÉLEVÉ est plus fin et plus marqué. N'assombrit jamais la lampe ni les lumières.", "Ombreggiatura morbida dove le superfici si incontrano: angoli, sotto i mobili, intorno ai piedi. BASSO pesa meno sulla scheda video, ALTO è più fine e più forte. Non scurisce mai la torcia né le luci.", "Weiche Schatten, wo Flächen aufeinandertreffen: Ecken, unter Möbeln, um die Füße. NIEDRIG schont die Grafikkarte, HOCH ist feiner und stärker. Dunkelt nie die Taschenlampe oder Lichter ab.", "Sombreado suave donde se juntan las superficies: esquinas, bajo los muebles, alrededor de los pies. BAJO exige menos a la gráfica, ALTO es más fino y más intenso. Nunca oscurece la linterna ni las luces."}}, // port 11700
         {"ON shows the game's film grain over the picture, OFF turns it off. The same switch as Extra Options', always here.", {"ACTIVÉ affiche le grain de film du jeu sur l'image, DÉSACTIVÉ l'enlève. Le même réglage que dans les Options bonus, toujours ici.", "SÌ mostra la grana pellicola del gioco sull'immagine, NO la toglie. Lo stesso interruttore delle Opzioni extra, sempre qui.", "AN zeigt das Filmkorn des Spiels über dem Bild, AUS schaltet es ab. Derselbe Schalter wie in den Extra-Optionen, immer hier.", "SÍ muestra el grano de película del juego sobre la imagen, NO lo quita. El mismo ajuste que en Opciones extra, siempre aquí."}}, // port 8007
         {"FSR QUALITY", {"FSR QUALITÉ", "FSR QUALITÀ", "FSR QUALITÄT", "FSR CALIDAD"}}, // port 8000
         {"FSR BALANCED", {"FSR ÉQUILIBRÉ", "FSR BILANCIATO", "FSR AUSGEWOGEN", "FSR EQUILIBRADO"}}, // port 8000
@@ -22332,7 +26137,7 @@ void main()
         const auto it = table.find(en);
         if (it != table.end())
             return it->second->tr[l - 1];
-        for (const char *suffix : {" (RESTART)", " (ALONE THIS RUN)"}) // a value with a note after it
+        for (const char *suffix : {" (RESTART)", " (ALONE THIS RUN)", " (NEXT ROOM)"}) // a value with a note after it (port 12700: + NEXT ROOM)
         {
             const size_t n = std::strlen(suffix);
             if (en.size() > n && en.compare(en.size() - n, n, suffix) == 0)
@@ -22356,9 +26161,69 @@ void main()
         {"DISPLAY", "画面"},
         {"GRAPHICS", "グラフィック"},
         {"VIDEO", "ビデオ"}, // port 9100
+        {"PICTURE", "画質"}, // port 11795
+        {"TEXTURES AND MODELS", "テクスチャとモデル"}, // port 11795
+        {"FOG", "霧"}, // port 11795
+        {"WEATHER", "天気"}, // port 11795
+        {"PS2 SOFTENING", "PS2のぼかし"}, // port 12312
+        {"SCREEN", "スクリーン"}, // port 13400
+        {"PERFORMANCE", "パフォーマンス"}, // port 13400
+        {"WORLD", "ワールド"}, // port 13400
+        {"ATMOSPHERE", "雰囲気"}, // port 13400
+        {"GAMEPLAY", "ゲームプレイ"}, // port 13400
+        {"CAMERA", "カメラ"}, // port 11795
+        {"AMBIENT OCCLUSION", "アンビエントオクルージョン"}, // port 11700
+        {"REFLECTIONS", "反射"}, // port 11720
         {"COLOR GRADING", "カラーグレーディング"}, // port 11730
-        {"WEATHER", "天気"}, // port 12312 (the main tree's 11795 word)
+        {"TEXTURE FILTERING", "テクスチャフィルタリング"}, // port 11740
+        {"SHARPENING", "シャープネス"}, // port 11750
+        {"CLARITY", "クラリティ"}, // port 12306
+        {"TEXTURE QUALITY", "テクスチャ品質"}, // port 11760
+        {"SURFACE DETAIL", "表面ディテール"}, // port 11770
+        {"MODEL ROUNDING", "モデルの丸み"}, // port 11780
+        {"VOLUMETRIC FOG", "ボリュメトリックフォグ"}, // port 11790
+        {"FOG STYLE", "フォグスタイル"}, // port 11790
+        {"FOG AMOUNT", "霧の量"}, // port 12309
+        {"DISTANCE FOG QUALITY", "遠景フォグ品質"}, // port 11790
+        {"DISTANCE FOG", "遠景フォグ"}, // port 12303
+        {"DEEP", "深い"}, // port 12303
+        {"FALLING ASH", "降る灰"}, // port 11791
+        {"BLOOD RAIN", "血の雨"}, // port 11791
+        {"RAIN STYLE", "雨のスタイル"}, // port 13402
+        {"RAIN COLOUR", "雨の色"}, // port 13409
         {"HDR OUTPUT", "HDR出力"}, // port 11792
+        {"CUTSCENE DEPTH OF FIELD", "カットシーン被写界深度"}, // port 11793
+        {"FIELD OF VIEW", "視野角"}, // port 11794
+        {"GROUND FOG", "グラウンドフォグ"}, // port 12304
+        {"LIGHTS IN FOG", "霧の中の光"}, // port 12305
+        {"EXTRAS", "おまけ"}, // port 13100
+        {"MODES", "モード"}, // port 13100
+        {"UNLOCKABLES", "アンロック要素"}, // port 13105
+        {"DIFFICULTY", "難易度"}, // port 13101
+        {"NIGHTMARE", "ナイトメア"}, // port 13101
+        {"GAME MODE", "ゲームモード"}, // port 13102
+        {"BOSS RUSH", "ボスラッシュ"}, // port 13102
+        {"SURVIVAL", "サバイバル"}, // port 13103
+        {"MODEL VIEWER", "モデルビューア"}, // port 13116
+        {"GALLERY", "ギャラリー"}, // port 13104
+        {"MUSIC PLAYER", "ミュージックプレイヤー"}, // port 13104
+        {"FPS + GRAPH", "FPS + グラフ"}, // port 12503
+        {"PERFORMANCE OVERLAY", "パフォーマンス表示"}, // port 12503
+        {"BALANCED", "バランス"}, // port 12503
+        {"HANDHELD", "携帯機"}, // port 12503
+        {"PRESET", "プリセット"}, // port 12503
+        {"SUBTITLE SIZE", "字幕の大きさ"}, // port 12502
+        {"DARK", "濃い"}, // port 12502
+        {"LIGHT", "薄い"}, // port 12502
+        {"SUBTITLE BACKGROUND", "字幕の背景"}, // port 12502
+        {"BLUE-YELLOW", "青黄"}, // port 12502
+        {"RED-GREEN", "赤緑"}, // port 12502
+        {"COLOUR HELP", "色覚サポート"}, // port 12502
+        {"MUTE IN BACKGROUND", "バックグラウンドで消音"}, // port 12501
+        {"CUTSCENE VOLUME", "カットシーンの音量"}, // port 12501
+        {"EFFECTS VOLUME", "効果音の音量"}, // port 12501
+        {"MUSIC VOLUME", "音楽の音量"}, // port 12501
+        {"SAVE BACKUPS", "セーブのバックアップ"}, // port 12500
         {"RENDERING", "描画"}, // port 9100
         {"HOW IT LOOKS", "見た目"},
         {"ROOMS AND MODELS", "部屋とモデル"},
@@ -22390,6 +26255,11 @@ void main()
         {"START SKIPS INTRO", "STARTでオープニングを飛ばす"},
         {"PICKUPS IN 3D", "アイテムを3Dで見る"},
         {"ITEMS", "アイテム"},
+        {"SAVES", "セーブ"}, // port 12500
+        {"SOUND", "サウンド"}, // port 12501
+        {"VOLUME", "音量"}, // port 12501
+        {"SUBTITLES", "字幕"}, // port 12502
+        {"QUICK SETUP", "クイック設定"}, // port 12503
         {"ALL", "すべて"},
         {"HD FONTS", "HD文字"},
         {"HD BUTTONS", "HDボタン"},
@@ -22424,12 +26294,15 @@ void main()
         {"LOW", "低"},
         {"MEDIUM", "中"},
         {"HIGH", "高"},
+        {"GTAO HALF", "GTAO ハーフ"}, // port 12300
+        {"GTAO FULL", "GTAO フル"}, // port 12300
         {"IN ROOMS", "部屋の中"},
         {"ASK AT START", "起動時に選ぶ"},
         {"CUSTOM", "カスタム"},
         {"RECOMMENDED", "おすすめ"},
         {"UNLIMITED", "無制限"},
         {"(RESTART)", "(再起動)"},
+        {"(NEXT ROOM)", "(次の部屋)"}, // port 12700
         {"(ALONE THIS RUN)", "(今回は単独)"},
         {" OF ", " / "},
         {"< >  Change      A / B  Done", "< >  変更      A / B  完了"},
@@ -22539,7 +26412,7 @@ void main()
         const auto it = table.find(en);
         if (it != table.end())
             return it->second;
-        for (const char *suffix : {" (RESTART)", " (ALONE THIS RUN)"}) // a value with a note after it
+        for (const char *suffix : {" (RESTART)", " (ALONE THIS RUN)", " (NEXT ROOM)"}) // a value with a note after it (port 12700: + NEXT ROOM)
         {
             const size_t n = std::strlen(suffix);
             if (en.size() > n && en.compare(en.size() - n, n, suffix) == 0)
@@ -23116,7 +26989,8 @@ void main()
             explicit Alpha14512(float a) { g_pcAlpha14512 = a; }
             ~Alpha14512() { g_pcAlpha14512 = 1.0f; }
         } alpha14512(fade14512);
-        if (!g_ctl7940.load() && ps2xPcBookSelected() < 0) // port 7804: the chosen line went grey (another setting changed): the page's first option
+        const bool ngPage14505 = g_ngStep13113.load() != 0 && ps2xNgPage14505On() && !g_ctl7940.load(); // port 14505: the DIFFICULTY list
+        if (!g_ctl7940.load() && !ngPage14505 && ps2xPcBookSelected() < 0) // port 7804: the chosen line went grey (another setting changed): the page's first option
         {
             g_pcEditing = false;
             ps2xPcBookFirst();
@@ -23367,9 +27241,60 @@ void main()
 
         // the title and the page tabs (LB / RB or L1 / R1 either side)
         {
-            const std::string title = ps2xPcTr(g_ctl7940.load() ? "CONTROLS" : "PC SETTINGS"); // port 3064 (port 7940: or CONTROLS): made smaller if a language's is too long for its label
+            const std::string title = ngPage14505 ? ps2xPcTr("DIFFICULTY") : ps2xPcTr(g_ctl7940.load() ? "CONTROLS" : "PC SETTINGS"); // port 3064 (port 7940: or CONTROLS): made smaller if a language's is too long for its label
             const float tw = ps2xfont::Measure(title, 1.7f);
             words(title, X(710), Y(112), tw > 310.0f ? 1.7f * 310.0f / tw : 1.7f, otherPage ? gfx::Color{60, 14, 10, 255} : ink, 1); // (2705: underlined on the paper)
+        }
+        // port 14505: NEW GAME's DIFFICULTY: NORMAL / HARD / EXTREME k down the middle of the page in white (the chosen
+        // one bigger, on a dark band; EXTREME only once unlocked, with < > while it is chosen and has more than one),
+        // the chosen level's description in a dark box at the bottom. No tabs, no buttons line, no mouse lines
+        if (ngPage14505)
+        {
+            const int top = std::clamp(ps2xSysExtreme13113(), 0, 10);
+            const int at = g_ngDiff13113, line = at <= 0 ? 0 : at == 1 ? 1 : 2;
+            const gfx::Color white{246, 244, 238, 255}, dim{200, 196, 188, 255}, band{0, 0, 0, 130}, redMark{170, 22, 16, 255};
+            static const char *const kNames[3] = {"NORMAL", "HARD", "EXTREME"};
+            const int lines = top >= 1 ? 3 : 2;
+            for (int r = 0; r < lines; ++r)
+            {
+                const float c = 290.0f + 95.0f * static_cast<float>(r); // the line's middle (units)
+                const bool chosen = r == line;
+                const float size = chosen ? 1.45f : 1.2f;
+                std::string t = ps2xPcTr(kNames[r]);
+                if (r == 2)
+                    t += " " + std::to_string(at >= 2 ? at - 1 : std::clamp(g_ngExt14505, 1, top));
+                const float w = ps2xfont::Measure(t, size * s) / s; // (units)
+                if (chosen)
+                {
+                    flat.rounded(X(710 - w * 0.5f - 70), Y(c - 20 * size), X(710 + w * 0.5f + 70), Y(c + 20 * size), 8 * s, band);
+                    flat.rect(X(710 - w * 0.5f - 52), Y(c - 2), X(710 - w * 0.5f - 30), Y(c + 2), redMark);
+                    flat.rect(X(710 + w * 0.5f + 30), Y(c - 2), X(710 + w * 0.5f + 52), Y(c + 2), redMark);
+                }
+                words(t, X(710), Y(c + 6 * size / 0.98f), size, chosen ? white : dim, 1);
+                if (r == 2 && chosen && top > 1)
+                {
+                    const int k = at - 1;
+                    words("<", X(710 - w * 0.5f - 100), Y(c + 6 * size / 0.98f), size, k > 1 ? white : gfx::Color{120, 116, 110, 255}, 1);
+                    words(">", X(710 + w * 0.5f + 100), Y(c + 6 * size / 0.98f), size, k < top ? white : gfx::Color{120, 116, 110, 255}, 1);
+                }
+            }
+            const std::string help = ps2xNgText13113(kNgHelpSlot13113);
+            float hs = 0.95f;
+            const float hw = ps2xfont::Measure(help, hs * s) / s;
+            if (hw > 1080.0f)
+                hs *= 1080.0f / hw;
+            flat.rounded(X(150), Y(655), X(1270), Y(725), 8 * s, gfx::Color{0, 0, 0, 150});
+            words(help, X(710), Y(690 + 6 * hs / 0.98f), hs, white, 1);
+            if (bp)
+                backq.flush(g_pcBackdropTex.id);
+            under.flush(gfx::rlGetTextureIdDefault());
+            if (pp)
+                paperq.flush(g_pcPaperTex.id);
+            flat.flush(gfx::rlGetTextureIdDefault());
+            if (kGlow)
+                textGlow.flush(g_pcFontTex.id);
+            text.flush(g_pcFontTex.id);
+            return;
         }
         // port 7940: the CONTROLS page (Options > CONTROLS): the page tabs, then a line per action with its keyboard /
         // mouse keys and its controller buttons as their pictures (7911's key caps, the PLAYSTATION / XBOX button art),
@@ -24275,9 +28200,10 @@ void main()
         shoulder(xbox ? "LB" : "L1", tx - 40, 4);
         for (int p = 0; p < kPcBookPages; ++p)
         {
-            std::string name = ps2xPcTr(upper(kPcBook[p].name)); // port 3064: in the game's language
-            if (name == upper(kPcBook[p].name))
-                name = game ? upper(kPcBook[p].name) : std::string(kPcBook[p].name);
+            const char *tab12312 = ps2xTabName12312(kPcBook[p].name); // port 12312: VIDEO shown as DISPLAY
+            std::string name = ps2xPcTr(upper(tab12312)); // port 3064: in the game's language
+            if (name == upper(tab12312))
+                name = game ? upper(tab12312) : std::string(tab12312);
             const float w = ps2xfont::Measure(name, 0.98f);
             if (p != pageNow && mouseOver(X(tx - 12), Y(150), X(tx + w + 12), Y(186))) // port 4303
                 flat.rounded(X(tx - 12), Y(152), X(tx + w + 12), Y(184), 6 * s, hoverBox);
@@ -24296,6 +28222,21 @@ void main()
         const int selCol = g_pcSelCol.load(), selLine = g_pcSelLine.load();
         int helpOpt = -1;
         int greyHoverOpt = -1; // port 7805: the greyed option under the mouse
+        // port 14509: a page with more lines than the 14 bands the paper holds (the Game page with Extras' lines) has
+        // its lines closer together, so its columns end where the others do
+        float step14509 = 36.0f;
+        {
+            int most = 0;
+            for (int c = 0; c < 2; ++c)
+            {
+                int bands = 0;
+                for (int l = 0; l < page.cols[c].count; ++l)
+                    bands += page.cols[c].items[l].heading && l > 0 ? 2 : 1;
+                most = std::max(most, bands);
+            }
+            if (most > 14)
+                step14509 = 36.0f * 14.0f / static_cast<float>(most);
+        }
         for (int c = 0; c < 2; ++c)
         {
             const float cx = 190 + c * 580; // (2706: 510 on the 16:10 page)
@@ -24307,13 +28248,13 @@ void main()
                 if (it.heading) // (port 2703: a band of its own, an empty band before all but the first)
                 {
                     if (l > 0)
-                        y += 36;
+                        y += step14509;
                     const std::string head = ps2xPcTr(upper(it.heading)); // port 3064
                     if (game)
                         words(head, X(cx), Y(y + 7), 1.1f, headInk, 0);
                     else
                         words(head == upper(it.heading) ? std::string(it.heading) : head, X(cx), Y(y + 8), 1.25f, red, 0);
-                    y += 36;
+                    y += step14509;
                     continue;
                 }
                 const bool chosen = c == selCol && l == selLine && ps2xPcBookSelectable(it);
@@ -24352,8 +28293,31 @@ void main()
                         words("<", X(cx + 280), Y(y + 6), 0.98f, nav, 1);
                         words(">", X(cx + 450), Y(y + 6), 0.98f, nav, 1);
                     }
+                    float track0 = 0.0f, track1 = 0.0f; // port 14400: a slider line: its track (in window pixels)
+                    if (ps2xSlider14402Is(it.opt)) // (port 14402: the volumes 0 .. 100, no marks; CLARITY a normal line)
+                    {
+                        const float mid = game ? kVal : 365.0f, t0 = cx + mid - 78.0f, t1 = cx + mid + 8.0f;
+                        const bool fine = ps2xVol14402Is(it.opt);
+                        const int at = fine ? 0 : ps2xPreset14400Index(ps2xPreset14400Level(it.opt));
+                        const float frac = fine ? ps2xVol14402Pct(it.opt) / 100.0f : at / 3.0f;
+                        const gfx::Color tc = on ? (game ? redInk : col) : grey;
+                        flat.rect(X(t0), Y(y + 1), X(t1), Y(y + 3), gfx::Color{tc.r, tc.g, tc.b, 150});
+                        for (int k = 0; k < 4 && !fine; ++k)
+                        {
+                            const float kx = t0 + (t1 - t0) * k / 3.0f;
+                            flat.rect(X(kx - 1.0f), Y(y - 4), X(kx + 1.0f), Y(y + 8), gfx::Color{tc.r, tc.g, tc.b, static_cast<unsigned char>(k <= at ? 230 : 120)});
+                        }
+                        if (frac > 0.0f)
+                            flat.rect(X(t0), Y(y), X(t0 + (t1 - t0) * frac), Y(y + 4), tc);
+                        const float kx = t0 + (t1 - t0) * frac;
+                        flat.rounded(X(kx - 6.0f), Y(y - 8), X(kx + 6.0f), Y(y + 12), 3 * s, tc);
+                        words(valueTr, X(t1 + 14.0f), Y(y + 6 * 0.86f / 0.98f), 0.86f, game ? (on ? redInk : grey) : col, 0);
+                        track0 = X(t0);
+                        track1 = X(t1);
+                    }
+                    else
                     words(v, X(cx + kVal), Y(y + 6 * size / 0.98f), size, game ? (on ? redInk : grey) : col, 1);
-                    if (game && chosen && g_pcEditing.load()) // port 2706: being changed: arrows either side of the value
+                    if (game && chosen && g_pcEditing.load() && track1 <= track0) // port 2706: being changed: arrows either side of the value (port 14400: not round a slider)
                     {
                         const float half = std::min(ps2xfont::Measure(v, size), room) * 0.5f;
                         words("<", X(cx + kVal - half - 16), Y(y + 6), 0.98f, redInk, 1);
@@ -24364,15 +28328,17 @@ void main()
                         // port 7805 (12-09: yes, its help line when the mouse is over it): only shown, not chosen
                         if (mouseOver(X(cx - 10), Y(y - 18), X(cx + kEnd - 2), Y(y + 18)))
                             greyHoverOpt = static_cast<int>(it.opt);
-                        y += 36;
+                        y += step14509;
                         continue;
                     }
                     g_pcHits.push_back({X(cx - 10), Y(y - 18), X(cx + kEnd - 2), Y(y + 18), 0, c, l, pageNow});
                     // (the arrows; port 2704: with brackets, the value's left and right halves)
                     g_pcHits.push_back({X(game ? cx + kVal - 95 : cx + 265), Y(y - 18), X(game ? cx + kVal : cx + 295), Y(y + 18), 1, c, l, pageNow});
                     g_pcHits.push_back({X(game ? cx + kVal : cx + 435), Y(y - 18), X(game ? cx + kEnd - 2 : cx + 465), Y(y + 18), 2, c, l, pageNow});
+                    if (track1 > track0) // port 14400: the slider's track, for dragging (x0 / x1 its ends; last, so it wins)
+                        g_pcHits.push_back({track0, Y(y - 18), track1, Y(y + 18), 14, c, l, pageNow});
                 }
-                y += 36;
+                y += step14509;
             }
         }
 
@@ -24382,6 +28348,11 @@ void main()
         if (helpOpt >= 0)
         {
             std::string h = ps2xPcTr(ps2xPcOptHelp(static_cast<PcOption>(helpOpt))); // port 3064
+            if (ps2xPcPspLiveOpt12700(static_cast<PcOption>(helpOpt))) // port 12700: switched while playing, from the next room
+            {
+                char buf12700[512];
+                h = ps2xLiveHelp12700(h.c_str(), buf12700, sizeof buf12700);
+            }
             if (!ps2xPcOptFilesThere(static_cast<PcOption>(helpOpt)))
                 h += ps2xPcTr(" Needs the PSP files (launcher: Import PSP Files).");
             float size = 0.8f;
@@ -24564,8 +28535,109 @@ void main()
         ps2xCtlAccept7940(hit->kind == 7);
     }
 
+    // port 14502: the Options screen's three volume sliders, drawn over the game's track pictures: the filled part, the
+    // knob and the percent, in the menus' 910 x 512 units (widescreen: the whole picture; 4:3 its middle 682), as
+    // PC SETTINGS' (14402). The row with the focus is in the game's chosen red. Also writes sho_pc.ini once the
+    // volumes stop changing.
+    struct OptTrack14502
+    {
+        float x0, y0, x1, y1;
+    };
+    OptTrack14502 g_optTracks14502[3]{};
+    std::atomic<bool> g_optTracksOk14502{false};
+    void ps2xOptOverlay14502()
+    {
+        const int64_t saveAt = g_optSaveAt14502.load();
+        if (saveAt != 0 && ps2xPcSteadyNs() >= saveAt)
+        {
+            g_optSaveAt14502 = 0;
+            ps2xPcSave();
+            std::fprintf(stderr, "[pc] port 14502: MUSIC %d%% / EFFECTS %d%% / CUTSCENE %d%% (Options)\n", ps2xVol12501Pct(kVol12501Music),
+                         ps2xVol12501Pct(kVol12501Effects), ps2xVol12501Pct(kVol12501Cutscene));
+        }
+        g_optTracksOk14502 = false;
+        if (!ps2xOptShown14502() || ps2xPcScreenShown() || !ps2xfont::Ready() || !ps2xPcFontTexture())
+            return;
+        const float W = static_cast<float>(app::GetScreenWidth()), H = static_cast<float>(app::GetScreenHeight());
+        float picX = 0, picY = 0, picW = W, picH = H;
+        ps2xPicRect7942(picX, picY, picW, picH);
+        if (picW < 8.0f || picH < 8.0f)
+            picX = 0, picY = 0, picW = W, picH = H;
+        const bool wide = g_ctlWide7942.load();
+        auto X = [&](float x) { return picX + (wide ? x / 910.0f : (x - 114.0f) / 682.0f) * picW; };
+        auto Y = [&](float v) { return picY + v / 512.0f * picH; };
+        const float pyu = picH / 512.0f;
+        gfx::rlDrawRenderBatchActive();
+        gfx::rlDisableDepthTest();
+        static PcDraw flat, text;
+        flat.clear();
+        text.clear();
+        static std::vector<ps2xfont::Quad> quads;
+        const gfx::Color red{150, 10, 6, 255}, ink{70, 24, 18, 255}; // the chosen line's red; the others a darker ink
+        const float tx0 = ps2xOpt14502TrackX0(), tx1 = ps2xOpt14502TrackX1();
+        if (ps2xOpt14506Live()) // port 14506: the game draws its own sliders: only where the mouse can take hold of them
+        {
+            for (int r = 0; r < 3; ++r)
+            {
+                const float ty = ps2xOpt14502TrackY(r);
+                g_optTracks14502[r] = OptTrack14502{X(ps2xOpt14506KnobX0() + 8.0f), Y(ty - 7.0f), X(ps2xOpt14506KnobX1() + 8.0f), Y(ty + 13.0f)};
+            }
+            g_optTracksOk14502 = true;
+            return;
+        }
+        for (int r = 0; r < 3; ++r)
+        {
+            const int kind = ps2xOpt14502VolKind(r), pct = ps2xVol12501Pct(kind);
+            const bool chosen = g_optFocus14502.load() == r;
+            const gfx::Color c = chosen ? red : ink;
+            const float ty = ps2xOpt14502TrackY(r), frac = pct / 100.0f, kx = tx0 + (tx1 - tx0) * frac;
+            if (frac > 0.0f)
+                flat.rect(X(tx0), Y(ty + 1.0f), X(kx), Y(ty + 5.0f), gfx::Color{c.r, c.g, c.b, 210});
+            flat.rounded(X(kx) - 4.5f * pyu, Y(ty - 4.0f), X(kx) + 4.5f * pyu, Y(ty + 10.0f), 2.0f * pyu, c);
+            const std::string p = std::to_string(pct) + "%";
+            const float sc = 11.0f / 12.5f * pyu; // (a game font pixel: textsize / 12.5 menu units)
+            quads.clear();
+            ps2xfont::Layout(p, std::floor(X(tx1 + 12.0f)), std::floor(Y(ty + 7.0f)), sc, quads);
+            const gfx::Color c4[4] = {c, c, c, c};
+            for (const auto &q : quads)
+                text.quad(q.x0, q.y0, q.x1, q.y1, c4, q.u0, q.v0, q.u1, q.v1);
+            g_optTracks14502[r] = OptTrack14502{X(tx0), Y(ty - 7.0f), X(tx1), Y(ty + 13.0f)};
+        }
+        g_optTracksOk14502 = true;
+        flat.flush(gfx::rlGetTextureIdDefault());
+        text.flush(g_pcFontTex.id);
+    }
+    // port 14502: the mouse on a slider: pressed on its track, the volume follows it while held; let go: saved
+    void ps2xOptMouse14502()
+    {
+        static int s_drag = -1;
+        if (s_drag < 0 && (!g_optTracksOk14502.load() || !app::IsMouseButtonPressed(app::MOUSE_BUTTON_LEFT)))
+            return;
+        const gfx::Vector2 m = app::GetMousePosition();
+        if (s_drag < 0)
+            for (int r = 0; r < 3; ++r)
+            {
+                const OptTrack14502 &t = g_optTracks14502[r];
+                if (m.x >= t.x0 - 6.0f && m.x <= t.x1 + 6.0f && m.y >= t.y0 && m.y <= t.y1)
+                    s_drag = r;
+            }
+        if (s_drag < 0)
+            return;
+        const OptTrack14502 &t = g_optTracks14502[s_drag];
+        const int kind = ps2xOpt14502VolKind(s_drag);
+        const int pct = ps2xOpt14502PctAt(m.x, t.x0, t.x1);
+        if (pct != ps2xVol12501Pct(kind))
+            ps2xVol12501SetPct(kind, pct);
+        if (!app::IsMouseButtonDown(app::MOUSE_BUTTON_LEFT) || !ps2xOptShown14502())
+        {
+            s_drag = -1;
+            g_optSaveAt14502 = ps2xPcSteadyNs(); // (written at the next frame)
+        }
+    }
+
     void ps2xPcSettingsMouse(const uint8_t *rdram)
     {
+        ps2xOptMouse14502(); // port 14502: the Options screen's sliders
         static gfx::Vector2 s_last{-1.0f, -1.0f};
         const gfx::Vector2 m = app::GetMousePosition();
         const bool moved = std::fabs(m.x - s_last.x) + std::fabs(m.y - s_last.y) > 0.5f;
@@ -24618,6 +28690,58 @@ void main()
                 g_pcEditing = false;
             else
                 ps2xMouseQueue(ps2xMouseCancelButton(rdram));
+        }
+        { // port 14400: dragging a slider (pressed on its track; held: the nearest of its four steps under the mouse; let go: saved)
+            static bool s_drag = false;
+            static float s_x0 = 0.0f, s_x1 = 0.0f;
+            static bool s_changed = false;
+            if (!s_drag && app::IsMouseButtonPressed(app::MOUSE_BUTTON_LEFT) && hit && hit->kind == 14 && hit->page == g_pcPage.load())
+            {
+                g_pcSelCol = hit->col;
+                g_pcSelLine = hit->line;
+                g_pcEditing = false;
+                s_drag = true;
+                s_x0 = hit->x0;
+                s_x1 = hit->x1;
+                s_changed = false;
+            }
+            if (s_drag)
+            {
+                const int sel = ps2xPcBookSelected();
+                if (sel >= 0 && ps2xVol14402Is(static_cast<PcOption>(sel)) && s_x1 > s_x0) // port 14402: the volumes, any whole percent
+                {
+                    const PcOption o = static_cast<PcOption>(sel);
+                    const int pct = std::clamp(static_cast<int>(std::lround((m.x - s_x0) / (s_x1 - s_x0) * 100.0f)), 0, 100);
+                    if (pct != ps2xVol14402Pct(o))
+                    {
+                        ps2xVol14402Set(o, pct);
+                        s_changed = true;
+                    }
+                }
+                else if (sel >= 0 && ps2xSlider14402Is(static_cast<PcOption>(sel)) && s_x1 > s_x0)
+                {
+                    const PcOption o = static_cast<PcOption>(sel);
+                    const int at = std::clamp(static_cast<int>(std::lround((m.x - s_x0) / (s_x1 - s_x0) * 3.0f)), 0, 3);
+                    if (kPreset14400[at] != ps2xPreset14400Level(o))
+                    {
+                        ps2xPreset14400Set(o, kPreset14400[at]);
+                        s_changed = true;
+                        std::fprintf(stderr, "[pc] %s %s (dragged)\n", ps2xPcOptLabel(o).c_str(), ps2xPreset14400Name(kPreset14400[at]));
+                    }
+                }
+                if (!app::IsMouseButtonDown(app::MOUSE_BUTTON_LEFT))
+                {
+                    s_drag = false;
+                    if (s_changed)
+                    {
+                        const int sel = ps2xPcBookSelected(); // port 14402: one line for a drag
+                        if (sel >= 0 && ps2xVol14402Is(static_cast<PcOption>(sel)))
+                            std::fprintf(stderr, "[pc] %s %d%% (dragged)\n", ps2xPcOptLabel(static_cast<PcOption>(sel)).c_str(), ps2xVol14402Pct(static_cast<PcOption>(sel)));
+                        ps2xPcSave();
+                    }
+                }
+                return;
+            }
         }
         if (!app::IsMouseButtonPressed(app::MOUSE_BUTTON_LEFT) || !hit)
             return;
@@ -25327,6 +29451,7 @@ void main()
         gfx::Texture2D tex{};
         uint64_t lastUsed = 0;
         Ps2xPal2D5600 pal5600{}; // port 5600: kept as a palette (tex.id is then its palette texture's)
+        bool mips11900 = false;  // port 11900: has mipmaps, read through them when drawn smaller
         // port 5609: a picture uploaded as RGBA first, made a palette once it has lasted (its source until then)
         std::shared_ptr<const Ps2xUi2DTexture> late5609;
         uint64_t made5609 = 0;
@@ -26629,6 +30754,12 @@ void main()
                                  static_cast<unsigned long long>(s_kept), static_cast<unsigned long long>(s_n));
             }
             own->backgroundKey = bg5409; // (a movie / still uploaded into the frame: not a GS draw)
+            static const bool s_on12429 = [] { // port 12429: the picture's texture list made once at a usual size
+                const char *e = std::getenv("PS2X_12429_OFF");
+                return !(e && e[0] == '1');
+            }();
+            if (s_on12429)
+                own->textures.reserve(own->textures.size() + 32u);
             if (movie5409) // port 5409
                 own->textures.push_back(movie5409);
             else
@@ -26727,6 +30858,12 @@ void main()
             std::vector<std::vector<std::array<float, 2>>> shift;
             if (fix4407On())
                 flareShift4407(*calls, shift);
+            static const bool s_on12436 = [] { // port 12436: the picture's draw list made once with room for every call
+                const char *e = std::getenv("PS2X_12436_OFF");
+                return !(e && e[0] == '1');
+            }();
+            if (s_on12436) // (about one draw per call plus the GS list's own; it grew one by one before)
+                own->draws.reserve(own->draws.size() + calls->calls.size() + f->draws.size());
             int lines = 0, noTex = 0;
             const bool checkOn4847 = check4847On(); // port 4847
             std::vector<size_t> callDraw4847(checkOn4847 ? calls->calls.size() : 0u, SIZE_MAX);
@@ -27305,7 +31442,7 @@ void main()
                 // RGBA at once and is made a palette only once it has been drawn for 30 frames (one a frame), so a
                 // passing picture costs nothing extra. PS2X_5609_PAL_AT_ONCE=1: at once, as 5600 did
                 static const bool atOnce5609 = [] { const char *e = std::getenv("PS2X_5609_PAL_AT_ONCE"); return e && *e == '1'; }();
-                const bool palFit = !tex->hdFont && !tex->greyAlpha && (tex->key >> 48) != 0x5409u && ps2xPal5600On();
+                const bool palFit = !tex->hdFont && !tex->greyAlpha && !tex->mips11900 && (tex->key >> 48) != 0x5409u && ps2xPal5600On(); // (port 11900: not the joined map)
                 if (palFit && !atOnce5609)
                 {
                     t.late5609 = tex;
@@ -27323,6 +31460,11 @@ void main()
                     t.tex = gfx::LoadTextureFromImage(img);
                 if (tex->hdFont && t.tex.id != 0u) // port 2800: the HD letters are drawn much smaller than the atlas
                     gfx::GenTextureMipmaps(&t.tex);
+                if (tex->mips11900 && !tex->hdFont && t.tex.id != 0u) // port 11900: the joined map, drawn smaller when zoomed out
+                {
+                    gfx::GenTextureMipmaps(&t.tex);
+                    t.mips11900 = t.tex.mipmaps > 1;
+                }
                 it = u.textures.emplace(tex->key, t).first;
             }
             it->second.lastUsed = u.renders;
@@ -27801,9 +31943,17 @@ void main()
                         std::fprintf(stderr, "[ui2d] port 7604: a frame copy librw has no picture of uses its picture of the other buffer (PS2X_7604_OFF=1: left out)%s\n", o ? "" : " - OFF");
                         return o;
                     }();
-                    if (id == 0u && on7604)
+                    const bool page11503 = !on11503() || d.pictureOf - 1u < 0x1000u; // port 11503: a frame page's copy only
+                    if (id == 0u && on7604 && !page11503)
+                    {
+                        static uint64_t s_n11503 = 0;
+                        if (++s_n11503 <= 20u || s_n11503 % 500u == 0u)
+                            std::fprintf(stderr, "[ui2d] port 11503: no picture of still / photo 0x%X: left out, not another picture (%llu so far)\n",
+                                         d.pictureOf - 1u, static_cast<unsigned long long>(s_n11503));
+                    }
+                    if (id == 0u && on7604 && page11503)
                         for (const auto &kv : u.pictures)
-                            if (kv.second != 0u)
+                            if (kv.second != 0u && (!on11503() || kv.first < 0x1000u))
                             {
                                 id = kv.second;
                                 static uint64_t s_n7604 = 0;
@@ -27862,8 +32012,10 @@ void main()
                 if (id == 0u)
                     continue;
                 const int filt = d.linear ? gfx::RL_TEXTURE_FILTER_LINEAR : gfx::RL_TEXTURE_FILTER_NEAREST;
+                const auto mt11900 = u.textures.find(d.texKey); // port 11900: the joined map read through its mipmaps when smaller
+                const bool mips11900 = mt11900 != u.textures.end() && mt11900->second.mips11900;
                 gfx::rlTextureParameters(id, gfx::RL_TEXTURE_MAG_FILTER, filt);
-                gfx::rlTextureParameters(id, gfx::RL_TEXTURE_MIN_FILTER, filt);
+                gfx::rlTextureParameters(id, gfx::RL_TEXTURE_MIN_FILTER, mips11900 ? gfx::RL_TEXTURE_FILTER_MIP_LINEAR : filt);
                 gfx::rlTextureParameters(id, gfx::RL_TEXTURE_WRAP_S, d.wms == 0u || d.wms == 3u ? gfx::RL_TEXTURE_WRAP_REPEAT : gfx::RL_TEXTURE_WRAP_CLAMP);
                 gfx::rlTextureParameters(id, gfx::RL_TEXTURE_WRAP_T, d.wmt == 0u || d.wmt == 3u ? gfx::RL_TEXTURE_WRAP_REPEAT : gfx::RL_TEXTURE_WRAP_CLAMP);
             }
@@ -29081,6 +33233,10 @@ void main() { vec3 c = texture(texture0, uv).rgb; finalColor = vec4(max(c - vec3
     //    level ..., effects 1.9 / 2.4, ...; held: 41 effect lists (1210 sprites), screen fx bloom, ..."
     // and every 30 s the same split for the whole 30 s ("[frame] port 6004: last 30 s ..."). Nothing drawn changes (the
     // timestamps only send raylib's queued draws a little earlier, as 3200's marks do). PS2X_6004_OFF=1: none of it.
+    // port 10101 (12-18: "when I face away but can still see the mirror the fps goes up, when I put the light on
+    // the mirror the fps goes down"): set in the frame when the reflection's torch is lit (a second torch: the beam into a
+    // mirror, 0226), so 6004's parts are summed apart for those frames and the rest. Log only. PS2X_10101_OFF=1: no line
+    bool g_torch2Frame10101 = false;
     struct Parts6004
     {
         enum { kMarks = 9, kParts = 8, kRing = 6, kHistory = 10 };
@@ -29113,6 +33269,11 @@ void main() { vec3 c = texture(texture0, uv).rgb; finalColor = vec4(max(c - vec3
             void clear() { *this = Sum{}; }
         };
         Sum sec, win; // this second, the last 30 s
+        // port 10101: the last 10 s split by the reflection's torch lit (lit) or not (unlit)
+        Sum lit10101, unlit10101;
+        bool slotLit10101[kRing] = {};
+        bool on10101 = true;
+        std::chrono::steady_clock::time_point start10101;
         std::chrono::steady_clock::time_point secStart, winStart, lastSlow;
         double history[kHistory] = {};
         int historyN = 0, historyAt = 0, slowLogged = 0;
@@ -29122,7 +33283,11 @@ void main() { vec3 c = texture(texture0, uv).rgb; finalColor = vec4(max(c - vec3
             started = true;
             const char *e = std::getenv("PS2X_6004_OFF");
             off = e && e[0] == '1';
-            secStart = winStart = std::chrono::steady_clock::now();
+            secStart = winStart = start10101 = std::chrono::steady_clock::now();
+            {
+                const char *e10101 = std::getenv("PS2X_10101_OFF"); // port 10101
+                on10101 = !(e10101 && e10101[0] && e10101[0] != '0');
+            }
             lastSlow = secStart - std::chrono::seconds(10);
             if (off)
                 return;
@@ -29156,9 +33321,11 @@ void main() { vec3 c = texture(texture0, uv).rgb; finalColor = vec4(max(c - vec3
                 const double ms = static_cast<double>(ts[p + 1] - ts[p]) / 1e6;
                 sec.gpu[p] += ms;
                 win.gpu[p] += ms;
+                (slotLit10101[s] ? lit10101 : unlit10101).gpu[p] += ms; // port 10101
             }
             ++sec.gpuFrames;
             ++win.gpuFrames;
+            ++(slotLit10101[s] ? lit10101 : unlit10101).gpuFrames; // port 10101
         }
         // i: 0 = librw's picture starts, 1..7 = 0199's steps 0..6, 8 = done
         void mark(int i)
@@ -29170,6 +33337,7 @@ void main() { vec3 c = texture(texture0, uv).rgb; finalColor = vec4(max(c - vec3
             if (i == 0)
             {
                 inFrame = true;
+                g_torch2Frame10101 = false; // port 10101 (set again below if this frame lights the reflection's torch)
                 for (bool &b : tHit)
                     b = false;
                 for (bool &b : subHit) // (port 6006)
@@ -29237,6 +33405,7 @@ void main() { vec3 c = texture(texture0, uv).rgb; finalColor = vec4(max(c - vec3
                 const double c = std::max(0.0, ms(t[p], t[p + 1]));
                 sec.cpu[p] += c;
                 win.cpu[p] += c;
+                (g_torch2Frame10101 ? lit10101 : unlit10101).cpu[p] += c; // port 10101
             }
             double split[6] = {};
             bool haveSplit = tHit[0] && tHit[1]; // port 6006
@@ -29253,7 +33422,7 @@ void main() { vec3 c = texture(texture0, uv).rgb; finalColor = vec4(max(c - vec3
             for (const Ps2xLibrwPreviewIm3D &d : g.im3d)
                 if (d.sprites)
                     sprites += d.pos.size() / 18u;
-            for (Sum *s : {&sec, &win})
+            for (Sum *s : {&sec, &win, g_torch2Frame10101 ? &lit10101 : &unlit10101}) // (port 10101: one of its two)
             {
                 ++s->frames;
                 if (haveSplit) // port 6006
@@ -29277,9 +33446,31 @@ void main() { vec3 c = texture(texture0, uv).rgb; finalColor = vec4(max(c - vec3
             if (gpuOn)
             {
                 pending[slot] = true;
+                slotLit10101[slot] = g_torch2Frame10101; // port 10101: which sum its GPU times go to
                 slot = (slot + 1) % kRing;
             }
             const auto now = std::chrono::steady_clock::now();
+            if (ms(start10101, now) >= 10000.0) // port 10101: every 10 s, only when the reflection's torch was lit in it
+            {
+                if (on10101 && lit10101.frames > 0)
+                {
+                    char partsL[900], whatL[900], partsU[900], whatU[900];
+                    line(partsL, sizeof partsL, lit10101);
+                    held(whatL, sizeof whatL, lit10101);
+                    line(partsU, sizeof partsU, unlit10101);
+                    held(whatU, sizeof whatU, unlit10101);
+                    const double secs = ms(start10101, now) / 1000.0;
+                    std::string zone = ps2xLibrwPreviewZone6004();
+                    std::fprintf(stderr,
+                                 "[frame] port 10101: last %.0f s in %s, beam INTO THE MIRROR (reflection's torch lit): %d frames, per frame CPU / GPU ms: %s; held: %s\n"
+                                 "[frame] port 10101:   beam NOT into it: %d frames, per frame CPU / GPU ms: %s; held: %s\n",
+                                 secs, zone.empty() ? "(room not known)" : zone.c_str(), lit10101.frames, partsL, whatL,
+                                 unlit10101.frames, partsU, whatU);
+                }
+                lit10101.clear();
+                unlit10101.clear();
+                start10101 = now;
+            }
             const double secMs = ms(secStart, now);
             if (secMs >= 1000.0)
             {
@@ -30077,6 +34268,8 @@ void main()
     // (8301 only reports 2 s of all black), is a blink: one line each (at most 40 a run) with the zone, the torch room's dark
     // copy and light picture, the mirror spot, the flashlight / PSP switches, anti-aliasing and the triangles; a line every
     // 30 s with the pictures checked and the blinks. PS2X_9203_OFF=1: no check, no lines
+    bool aaOn3D12308(); // port 12308: FXAA / SMAA on the 3D alone (below, beside port 8000's passes)
+    bool clarityOn3D13412(); // port 13412: CLARITY on the 3D alone (below, beside port 8000's passes)
     int64_t g_mirrorNs9203 = 0;   // (window thread) when a frame last had the reflection's torch lit
     void librwPreviewRender(int w, int h, float aspect)
     {
@@ -30111,6 +34304,25 @@ void main()
         s_shownItem9200 = g_lastShownItem9200;
         g_lastShownItem9200 = false; // (set again below if this frame draws the item viewer)
         static gfx::RenderTexture2D s_noItem9200{}; // port 9200: this frame's picture just before the item went on
+        // port 11501: a still waiting while the picture on screen has another size: copied stretched to this size
+        if (on7626 && on11501() && g.target.id && (g.targetW != w || g.targetH != h) && g.targetW > 0 && g.targetH > 0 &&
+            snap4879PendingFlip7626() != 0u)
+        {
+            if (!s_shown7626.id || s_shown7626.texture.width != w || s_shown7626.texture.height != h)
+            {
+                if (s_shown7626.id)
+                    gfx::UnloadRenderTexture(s_shown7626);
+                s_shown7626 = fxTarget5604(w, h);
+            }
+            if (s_shown7626.id)
+            {
+                librwBlitScaled4439(g.target.id, g.targetW, g.targetH, s_shown7626.id, w, h);
+                gfx::rlDisableFramebuffer();
+                s_shownValid7626 = true;
+                ++g_stretched11501;
+                log11501("the picture on screen had another size: copied stretched");
+            }
+        }
         if (on7626 && g.target.id && g.targetW == w && g.targetH == h && snap4879PendingFlip7626() != 0u)
         {
             if (!s_shown7626.id || s_shown7626.texture.width != w || s_shown7626.texture.height != h)
@@ -30159,6 +34371,17 @@ void main()
         }
         librwCamFromFrame(cam, s_librwCamFromModels); // sho patch 0297
         s_cam4407 = cam;                                // port 4407
+        if (ps2xRecChecking12609()) // port 12609: the camera this picture uses, into the draw check file
+        {
+            char t[512];
+            std::snprintf(t, sizeof t,
+                          "  camera: valid %d, from the models' frame %d, pick %d; pos %.3f %.3f %.3f  at %.3f %.3f %.3f  up %.3f %.3f %.3f  "
+                          "right %.3f %.3f %.3f  view window %.4f x %.4f  near %.4f far %.3f fog %.3f",
+                          cam.valid ? 1 : 0, s_librwCamFromModels ? 1 : 0, s_librwCamPick, cam.pos[0], cam.pos[1], cam.pos[2], cam.at[0],
+                          cam.at[1], cam.at[2], cam.up[0], cam.up[1], cam.up[2], cam.right[0], cam.right[1], cam.right[2], cam.viewWindow[0],
+                          cam.viewWindow[1], cam.nearPlane, cam.farPlane, cam.fogPlane);
+            ps2xRecCheckNote12609(t);
+        }
         s_tag3d4407 = ps2xLibrwPreviewPickedTag();
         const uint64_t serialBefore = g.serial;
         { // sho patch 0267: the torch's camera, while its picture is the silhouette kind
@@ -30600,9 +34823,22 @@ void main()
                 if (loads != s_loads5908)
                 {
                     s_loads5908 = loads;
-                    size_t freed = 0;
+                    size_t freed = 0, kept11503 = 0;
+                    bool live11503[128];
+                    for (int i = 0; i < 128; ++i)
+                        live11503[i] = false;
+                    if (on11503()) // port 11503: a still whose key still belongs to a raster stays (the open inventory's STATUS)
+                    {
+                        snap4833LiveKeys5906(live11503);
+                        cam4865LiveKeys5906(live11503);
+                    }
                     for (auto it = s_still.begin(); it != s_still.end();)
-                        if (it->first >= 0x1000u && it->first < 0x1080u)
+                        if (it->first >= 0x1000u && it->first < 0x1080u && live11503[it->first - 0x1000u])
+                        {
+                            ++kept11503;
+                            ++it;
+                        }
+                        else if (it->first >= 0x1000u && it->first < 0x1080u)
                         {
                             if (it->second.id != 0u)
                                 gfx::UnloadRenderTexture(it->second);
@@ -30615,6 +34851,9 @@ void main()
                         gfx::rlEnableFramebuffer(g.target.id); // (raylib's unload binds the default buffer: the target back)
                     std::fprintf(stderr, "[ui2d] port 5908: loading screen %llu: %zu stills freed (%zu kept)\n",
                                  static_cast<unsigned long long>(loads), freed, s_still.size());
+                    if (kept11503)
+                        std::fprintf(stderr, "[ui2d] port 11503: loading screen %llu: %zu stills still drawn by a raster kept\n",
+                                     static_cast<unsigned long long>(loads), kept11503);
                 }
             }
             if (s_on5906)
@@ -30736,6 +34975,22 @@ void main()
                                  path.c_str(), o ? "" : " - OFF (PS2 still)");
                     return o;
                 }();
+                // port 11501: asked after this picture's copy point: kept back one picture (once), so 7626 copies for it
+                // (port 14100: only a pause / inventory still; a door wipe's is made now, 7624's way)
+                if (use7620 && on7624 && on7626 && on11501() && !s_shownValid7626 && !q.held11501 && (!on14100() || q.pause8131))
+                {
+                    Snap4833Req q2 = q;
+                    q2.held11501 = true;
+                    snap4833Again(q2);
+                    ++g_held11501;
+                    log11501("a still asked after this picture began waits for the next one");
+                    continue;
+                }
+                if (use7620 && on7624 && on11501() && !s_shownValid7626)
+                {
+                    ++g_fell11501;
+                    log11501("no picture on screen for a still: 7624's way");
+                }
                 if (use7620 && on7624 && s_shownValid7626) // port 7626: the picture on screen
                 {
                     from = s_shown7626.id;
@@ -31170,46 +35425,10 @@ void main()
                         s_col7627 = c7627;
                     }
                 }
-                if (ps2xOn7627())
-                { // port 7628: the previous 3D picture's models with black fog (0 <-> some), and fog plane / far jumps (log only)
-                    static bool s_black7628 = false;
-                    static float s_plane7628 = -1.0f, s_far7628 = -1.0f;
-                    static double s_minute7628 = 0.0;
-                    static int s_lines7628 = 0;
-                    static bool s_on7628 = []
-                    {
-                        const char *e = std::getenv("PS2X_7628_OFF");
-                        const bool off = e && e[0] && e[0] != '0';
-                        std::fprintf(stderr, "[librw] port 7628: fog log %s\n", off ? "off (PS2X_7628_OFF)" : "on");
-                        return !off;
-                    }();
-                    const uint64_t fogged = g_ps2xModels7628[0], black = g_ps2xModels7628[1];
-                    g_ps2xModels7628[0] = g_ps2xModels7628[1] = 0;
-                    if (s_on7628)
-                    {
-                        const double now7628 = app::GetTime();
-                        if (now7628 - s_minute7628 >= 60.0)
-                            s_minute7628 = now7628, s_lines7628 = 0;
-                        if ((black != 0u) != s_black7628 && s_lines7628++ < 40)
-                            std::fprintf(stderr, "[librw] port 7628: %s at %.2f s: last picture %llu of %llu fogged models / im3d had BLACK fog (the game's fog state at the model); room fog 0x%06X %s\n",
-                                         black ? "models with black fog START" : "models with black fog STOP", now7628,
-                                         static_cast<unsigned long long>(black), static_cast<unsigned long long>(fogged),
-                                         colour & 0xFFFFFFu, fog[0] > 0.5f ? "on" : "off");
-                        s_black7628 = black != 0u;
-                        auto jump = [](float a, float b) { return a >= 0.0f && std::fabs(a - b) > 0.2f * std::max(std::fabs(a), 0.5f); };
-                        if ((jump(s_plane7628, cam.fogPlane) || jump(s_far7628, cam.farPlane)) && s_lines7628++ < 40)
-                            std::fprintf(stderr, "[librw] port 7628: fog plane %.2f -> %.2f, far %.2f -> %.2f at %.2f s (room fog %s, %zu levels drawn)\n",
-                                         s_plane7628, cam.fogPlane, s_far7628, cam.farPlane, now7628, fog[0] > 0.5f ? "on" : "off", g.drawList.size());
-                        s_plane7628 = cam.fogPlane, s_far7628 = cam.farPlane;
-                    }
-                }
                 s_blackCheck.fogColour = colour;
                 std::memcpy(g.levelFog, fog, sizeof fog); // sho patch 0258
                 g.levelFogColour = colour;
-                {
-                    static const float kTest7628[3] = {1.0f, 0.0f, 1.0f}; // port 7628 TEST: magenta
-                    SetShaderValue(g.shader, g.locFogColor, ps2xFogTest7628() ? kTest7628 : fogColor, gfx::SHADER_UNIFORM_VEC3);
-                }
+                SetShaderValue(g.shader, g.locFogColor, fogColor, gfx::SHADER_UNIFORM_VEC3);
                 SetShaderValue(g.shader, g.locCamPos, cam.pos, gfx::SHADER_UNIFORM_VEC3);
                 SetShaderValue(g.shader, g.locCamAt, cam.at, gfx::SHADER_UNIFORM_VEC3);
                 SetShaderValue(g.shader, g.locTorchMode, &g.torchMode, gfx::SHADER_UNIFORM_INT);
@@ -31639,6 +35858,28 @@ void main()
                         for (const Ps2xLibrwPreviewIm3D &d : g.im3d)
                             if (librwShadowIntoLightPic(d))
                                 picShadows.push_back(&d);
+                    // port 10108: the dark copy looked at once for a mirror (native/ps2x_mirror_10108.h): its reflected meshes
+                    // that can't show through the glass this picture are left out of every part of the light picture
+                    const bool mirror10108 = ps2xMirror10108On();
+                    if (mirror10108)
+                    {
+                        const auto &gw10108 = pspColours ? g.darkPsp : dw->second;
+                        const uint64_t key10108 = (static_cast<uint64_t>(g.darkWorld) << 32) ^ gw10108.serial ^
+                                                  (static_cast<uint64_t>(darkMeshes.size()) << 52) ^ (pspColours ? 1ull << 63 : 0ull);
+                        if (!ps2xMirror10108Known(7, key10108))
+                        {
+                            std::vector<Ps2xMirrorMeshIn10108> in10108(darkMeshes.size());
+                            for (size_t i = 0; i < in10108.size(); ++i)
+                            {
+                                const auto &dm = darkMeshes[i];
+                                in10108[i].key = ps2xMirror10108Hash(dm.second.data(), dm.second.size());
+                                in10108[i].verts = dm.first.vertices && dm.first.vertexCount > 0 ? static_cast<uint32_t>(dm.first.vertexCount) : 0u;
+                                in10108[i].pos = dm.first.vertices;
+                                in10108[i].glass = i < gw10108.see.size() && gw10108.see[i].on ? 1 : 0;
+                            }
+                            ps2xMirror10108Build(7, key10108, in10108.data(), in10108.size());
+                        }
+                    }
                     const int parts = picShadows.empty() ? 1 : 2;
                     for (int part = 1; part <= parts; ++part)
                     {
@@ -31773,6 +36014,19 @@ void main()
                         const float vf[16] = {V.m0, V.m1, V.m2, V.m3, V.m4, V.m5, V.m6, V.m7, V.m8, V.m9, V.m10, V.m11, V.m12, V.m13, V.m14, V.m15};
                         std::memcpy(g.lightPicProj, pf, sizeof pf);
                         std::memcpy(g.lightPicView, vf, sizeof vf);
+                        if (mirror10108) // port 10108: this picture's camera (world -> clip)
+                        {
+                            float clip10108[16];
+                            for (int c = 0; c < 4; ++c)
+                                for (int r = 0; r < 4; ++r)
+                                {
+                                    float v = 0.0f;
+                                    for (int k = 0; k < 4; ++k)
+                                        v += pf[k * 4 + r] * vf[c * 4 + k];
+                                    clip10108[c * 4 + r] = v;
+                                }
+                            ps2xMirror10108View(7, clip10108, cam.pos);
+                        }
                     }
                     // port 9990 (redo of 8157: the mirror room's torch framedrop; see native/ps2x_lightpic_9990.c): the
                     // dark copy drawn twice with the same program, first its depth only, then its colours with depth
@@ -31800,6 +36054,8 @@ void main()
                     }
                     for (size_t mi = 0; mi < darkMeshes.size(); ++mi)
                     {
+                        if (mirror10108 && ps2xMirror10108Mesh(7, mi) == 1) // port 10108: can't be seen through the mirror
+                            continue;
                         const auto &mesh = darkMeshes[mi];
                         bool cut = false;
                         // sho patch 0283: the 11-09 23:47 list, "alpha needs fixed again on the barbed wire" (F9
@@ -31931,6 +36187,27 @@ void main()
                                 }
                                 SetShaderValue(g.shader, g.locLightPicDim9603, &g.dim9603, gfx::SHADER_UNIFORM_FLOAT);
                             }
+                            // port 9611 (12-17 12:42 AM CT, F9 01 of 12:51 at room 205's door in ho_2_hallway2: "the door
+                            // handle to room 205 turns really white when you highlight it with the flashlight"). The handle is one
+                            // of PSP GEOMETRY's extra props (the hallway's normal level has 8 more triangles than its dark copy).
+                            // In the light picture it took the torch like the door (192-205 there, the door 232-248), but its own
+                            // metal texture is ~5 x as bright as the door's, and the PS2's torch room reads the picture x 2
+                            // (255 / 128), where the PSP, which made these props, multiplies by 1: the handle came out 176-231
+                            // (blue-white) next to a door at 36-45. The torch's light on these extra props now goes in at the
+                            // PSP's x 1 (half); the room's own light on them (9603) and everything of the dark copy as before.
+                            // PS2X_9611_OFF=1: the torch in full, as 9202
+                            static const bool on9611 = []
+                            {
+                                const char *e = std::getenv("PS2X_9611_OFF");
+                                const bool on = !(e && *e == '1');
+                                std::fprintf(stderr, "[librw] port 9611: the torch on PSP props at the PSP's strength in a torch room's light picture (PS2X_9611_OFF=1: full)%s\n", on ? "" : " - OFF");
+                                return on;
+                            }();
+                            if (on9611 && g.locLightPicTorch9611 >= 0)
+                            {
+                                const float half9611 = 0.5f;
+                                SetShaderValue(g.shader, g.locLightPicTorch9611, &half9611, gfx::SHADER_UNIFORM_FLOAT);
+                            }
                             // port 9606 (12-16 11:48 PM CT, F9 02 of ho_1_womensroom after 9603: "The lighting from the plant
                             // still isn't fixed"): 9202 drew the extra props into the light picture as whole triangles, so a
                             // plant's leaf cards (mostly clear texture) put their own dark square over the wall's light behind
@@ -31973,6 +36250,11 @@ void main()
                                 }
                             }
                             gfx::rlDrawRenderBatchActive();
+                            if (g.locLightPicTorch9611 >= 0) // port 9611: the torch in full again for everything else
+                            {
+                                const float full9611 = 0.0f;
+                                SetShaderValue(g.shader, g.locLightPicTorch9611, &full9611, gfx::SHADER_UNIFORM_FLOAT);
+                            }
                             if (g.locLightPicDim9603 >= 0) // port 9603: the dark copy and everything else as stored
                             {
                                 const float none = 0.0f;
@@ -32157,14 +36439,7 @@ void main()
                 const uint32_t c = (on != 2u && colourSet) ? colour : s_blackCheck.fogColour;
                 const float fc[3] = {static_cast<float>(c & 0xFFu) / 255.0f, static_cast<float>((c >> 8) & 0xFFu) / 255.0f,
                                      static_cast<float>((c >> 16) & 0xFFu) / 255.0f};
-                static const float kTest7628[3] = {1.0f, 0.0f, 1.0f}; // port 7628 TEST: magenta
-                SetShaderValue(g.shader, g.locFogColor, ps2xFogTest7628() ? kTest7628 : fc, gfx::SHADER_UNIFORM_VEC3);
-                if (fog[0] > 0.5f) // port 7628: models drawn fogged, and fogged BLACK (the game's own fog state at that model)
-                {
-                    ++g_ps2xModels7628[0];
-                    if ((c & 0xFFFFFFu) == 0u)
-                        ++g_ps2xModels7628[1];
-                }
+                SetShaderValue(g.shader, g.locFogColor, fc, gfx::SHADER_UNIFORM_VEC3);
             };
             auto sceneFog = [&]() { setFog(2u, false, 0u); };
             auto setMatColour = [&](bool on, uint32_t c)
@@ -32193,6 +36468,24 @@ void main()
                 const int ao11700 = ps2xAo11700Wanted() ? 1 : 0;
                 if (locAo11700 >= 0)
                     SetShaderValue(g.shader, locAo11700, &ao11700, gfx::SHADER_UNIFORM_INT);
+            }
+            { // port 11720: REFLECTIONS' switch for the lit shader (the level's surfaces marked), every frame
+                static const int locSsr11720 = gfx::GetShaderLocation(g.shader, "uSsr11720");
+                const int ssr11720 = ps2xSsr11720Wanted() ? 1 : 0;
+                if (locSsr11720 >= 0)
+                    SetShaderValue(g.shader, locSsr11720, &ssr11720, gfx::SHADER_UNIFORM_INT);
+            }
+            { // port 11760: TEXTURE QUALITY SHARP's switch for the lit shader, every frame
+                static const int locSharp11760 = gfx::GetShaderLocation(g.shader, "uSharp11760");
+                const int sharp11760 = ps2xTexQ11760Wanted() ? 1 : 0;
+                if (locSharp11760 >= 0)
+                    SetShaderValue(g.shader, locSharp11760, &sharp11760, gfx::SHADER_UNIFORM_INT);
+            }
+            { // port 11770: SURFACE DETAIL's strength for the lit shader, every frame
+                static const int locDetail11770 = gfx::GetShaderLocation(g.shader, "uDetail11770");
+                const float detail11770 = ps2xDetail11770Amount();
+                if (locDetail11770 >= 0)
+                    SetShaderValue(g.shader, locDetail11770, &detail11770, gfx::SHADER_UNIFORM_FLOAT);
             }
             { // port 11790: the fog per pixel while the fog volume runs, every frame
                 static const int locFogPix11790 = gfx::GetShaderLocation(g.shader, "uFogPix11790");
@@ -32365,6 +36658,48 @@ void main()
                                                             0.0f, 0.0f, 0.0f};
                                 ps2xWeather12315SetTravis(pos12315, axes12315, lo, hi, on12315 ? 1 : 0);
                             }
+                            // port 11793: an in-game cutscene's camera ran in the last 0.3 s (sho patch 0256's sign, 0x183F20)
+                            sc.cutscene11793 = librwSteadyNs() - g_librwIgcCamNs.load(std::memory_order_relaxed) < 300000000ll ? 1 : 0;
+                            // port 12313: the cutscene's focus from the characters in the picture: each one's posed body
+                            // as a box in the world (every 8th vertex), for ps2x_dof_11793.c to pick the biggest on screen
+                            if (sc.cutscene11793 && ps2xDofSubject12313Wanted())
+                            {
+                                static thread_local std::vector<float> box12313;
+                                box12313.clear();
+                                for (const Ps2xLibrwPreviewModel &pm : g.frameModels)
+                                {
+                                    if (!pm.character || pm.offscreen || pm.mirrored || !pm.mesh)
+                                        continue;
+                                    float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+                                    const auto add = [&](float x, float y, float z)
+                                    {
+                                        const float v[3] = {x, y, z};
+                                        for (int k = 0; k < 3; ++k)
+                                        {
+                                            lo[k] = std::min(lo[k], v[k]);
+                                            hi[k] = std::max(hi[k], v[k]);
+                                        }
+                                    };
+                                    if (!pm.posed.empty()) // (already in the world)
+                                    {
+                                        for (const std::vector<float> &v : pm.posed)
+                                            for (size_t i = 0; i + 2 < v.size(); i += 24)
+                                                add(v[i], v[i + 1], v[i + 2]);
+                                    }
+                                    else // its own space through its matrix (right, up, at, pos)
+                                        for (const Ps2xLibrwPreviewMesh &me : pm.mesh->meshes)
+                                            for (size_t i = 0; i + 2 < me.pos.size(); i += 24)
+                                            {
+                                                const float x = me.pos[i], y = me.pos[i + 1], z = me.pos[i + 2];
+                                                add(pm.m[0] * x + pm.m[4] * y + pm.m[8] * z + pm.m[12], pm.m[1] * x + pm.m[5] * y + pm.m[9] * z + pm.m[13],
+                                                    pm.m[2] * x + pm.m[6] * y + pm.m[10] * z + pm.m[14]);
+                                            }
+                                    if (lo[0] > hi[0])
+                                        continue;
+                                    box12313.insert(box12313.end(), {lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]});
+                                }
+                                ps2xDofSubject12313Set(box12313.data(), static_cast<int>(box12313.size() / 6), sc.view11790, sc.camProj11710[0], sc.camProj11710[5]);
+                            }
                         }
                     }
                     sc.aoFbo11700 = g.target.id;
@@ -32411,6 +36746,7 @@ void main()
             // Travis in front of it hides it). Only ORIGINAL in a torch room with a mirror (a second lit torch).
             // F9: mirror_spot. PS2X_LIBRW_MIRROR_SPOT=0: none
             g.mirrorSpot = 0;
+            g_torch2Frame10101 = cam.torch2; // port 10101
             if (cam.torch2) // port 9203: a mirror in view
                 g_mirrorNs9203 = librwSteadyNs();
             {
@@ -32668,12 +37004,7 @@ void main()
                     if (!k4412 || src.fogOn != 1u || !(sf[0] > 0.5f) || !(sf[1] > sf[2]) || src.rgba.size() / 4u < src.pos.size() / 3u)
                         return src;
                     s_fogged4412 = src;
-                    uint32_t fc = src.fogColourSet ? src.fogColour : s_blackCheck.fogColour;
-                    ++g_ps2xModels7628[0]; // port 7628: im3d (fog sheets, sprites) fogged here count with the models
-                    if ((fc & 0xFFFFFFu) == 0u)
-                        ++g_ps2xModels7628[1];
-                    if (ps2xFogTest7628())
-                        fc = 0xFF00FFu; // port 7628 TEST: magenta
+                    const uint32_t fc = src.fogColourSet ? src.fogColour : s_blackCheck.fogColour;
                     const float fr = static_cast<float>(fc & 0xFFu), fg = static_cast<float>((fc >> 8) & 0xFFu), fb = static_cast<float>((fc >> 16) & 0xFFu);
                     for (size_t i = 0; i * 3u + 2u < src.pos.size(); ++i)
                     {
@@ -33603,6 +37934,10 @@ void main()
             f11730.h = g.target.texture.height;
             ps2xSfx11710RunFinal(&f11730, [](const char *name) -> void * { return reinterpret_cast<void *>(ps2x::glw::proc(name)); });
         }
+        if (g.drawn && game3D && g.target.id != 0) // port 12308: ANTI-ALIASING's FXAA / SMAA here, before the 2D
+            aaOn3D12308();
+        if (g.drawn && game3D && g.target.id != 0) // port 13412: CLARITY here too, after it, before the 2D
+            clarityOn3D13412();
         librwBlackStep(w, h, 5); // sho patch 0199: the screen effects
         // sho patch 0252: the item viewer's models (the examine view's item), after the 3D and its effects
         if (g.screenOn && game3D && !g.screenModels.empty() && g_librwLayerOn[kLayerItems].load())
@@ -34755,6 +39090,135 @@ void main()
         return ok;
     }
 
+    // port 12308 (the list: "FXAA blurs the UI (should be 3D only)"): port 8000 ran FXAA and SMAA on librw's finished
+    // picture, the game's 2D (menus, text, HUD, map, inventory) in it, so the letters were smoothed too. Now they run on
+    // the 3D alone: right after the 3D, its screen effects and COLOR GRADING (11730), before the item viewer and the 2D,
+    // into port 8000's picture 0, and copied back into librw's picture (colour only: its alpha, which later 2D blends
+    // read, is kept). The 2D then goes on sharp. Frames with no 3D (menus alone) get none. SSAA (the whole picture drawn
+    // bigger and shrunk) and FSR are as before. PS2X_12308_OFF=1: FXAA / SMAA on the finished picture, as 8000 / 8002
+    bool on12308()
+    {
+        static const bool v = []
+        {
+            const char *e = std::getenv("PS2X_12308_OFF");
+            const bool o = !(e && *e == '1');
+            std::fprintf(stderr, "[pc] port 12308: %s\n", o ? "FXAA / SMAA on the 3D only, the 2D (menus, text, HUD) drawn after it stays sharp (PS2X_12308_OFF=1: as before)"
+                                                          : "FXAA / SMAA on the finished picture, 2D too (PS2X_12308_OFF=1)");
+            return o;
+        }();
+        return v;
+    }
+    bool aaOn3D12308()
+    {
+        const int aa = aaMode8000();
+        if ((aa != 1 && aa != 4) || !on12308())
+            return false;
+        Post8000 &p = s_post8000;
+        LibrwPreviewGpu &g = s_librwGpu;
+        const int tw = g.target.texture.width, th = g.target.texture.height;
+        if (tw < 16 || th < 16 || !shaders8000(p))
+            return false;
+        PS2X_ZONE("anti-aliasing on the 3D (port 12308)");
+        gfx::rlDrawRenderBatchActive();
+        const gfx::Texture2D src = g.target.texture;
+        bool ok = false;
+        if (aa == 1)
+            ok = pass8000(p, 0, p.fxaa, src, tw, th, tw, th);
+        else
+            ok = smaa8002(p) && pass8000(p, 3, p.smaaEdge, src, tw, th, tw, th, {}, true, p.smaaEdgeRt) &&
+                 pass8000(p, 4, p.smaaWeight, p.t[3].texture, tw, th, tw, th, {{p.smaaArea, p.areaTex}, {p.smaaSearch, p.searchTex}}, true, p.smaaWeightRt) &&
+                 pass8000(p, 0, p.smaaBlend, src, tw, th, tw, th, {{p.smaaBlendTex, p.t[4].texture}}, false, p.smaaBlendRt);
+        gfx::BeginTextureMode(g.target); // librw's picture and its 2D set-up back, as at the frame's start (nothing cleared)
+        if (ok) // the smoothed 3D copied back the way pass8000 draws (colour only)
+        {
+            gfx::rlDisableDepthTest();
+            gfx::rlDisableColorBlend();
+            gfx::rlColorMask(true, true, true, false);
+            librwTexturePro(p.t[0].texture, gfx::Rectangle{0.0f, 0.0f, static_cast<float>(tw), -static_cast<float>(th)},
+                            gfx::Rectangle{0.0f, 0.0f, static_cast<float>(tw), static_cast<float>(th)}, gfx::Vector2{0.0f, 0.0f}, 0.0f, gfx::kWhite);
+            gfx::rlDrawRenderBatchActive();
+            gfx::rlColorMask(true, true, true, true);
+            gfx::rlEnableColorBlend();
+            gfx::rlEnableDepthTest(); // (as pass8000 leaves it)
+        }
+        static int s_said = -1;
+        if (s_said != aa * 2 + (ok ? 1 : 0))
+        {
+            s_said = aa * 2 + (ok ? 1 : 0);
+            std::fprintf(stderr, "[pc] port 12308: %s on the 3D (%dx%d) %s\n", aa == 1 ? "FXAA" : "SMAA", tw, th, ok ? "done, before the 2D" : "FAILED: none this frame");
+        }
+        return ok;
+    }
+
+    // port 13412 (12-25: "make clarity only draw on the 3d world, not the menus or 2d hud"): CLARITY (11750 /
+    // 12306) ran on librw's finished picture, the game's 2D in it, so menus, text and the HUD got its local contrast too.
+    // Now it runs as 12308's anti-aliasing does: on the 3D alone, right after it (and FXAA / SMAA), before the item viewer
+    // and the 2D, into port 8000's picture 5 at the 3D's size, and copied back into librw's picture (colour only). Frames
+    // with no 3D (menus alone) get none. With FSR it is before the upscale now. PS2X_13412_OFF=1: on the finished picture
+    bool on13412()
+    {
+        static const bool v = []
+        {
+            const char *e = std::getenv("PS2X_13412_OFF");
+            const bool o = !(e && *e == '1');
+            std::fprintf(stderr, "[pc] port 13412: %s\n", o ? "CLARITY on the 3D only, the 2D (menus, text, HUD) drawn after it untouched (PS2X_13412_OFF=1: as before)"
+                                                          : "CLARITY on the finished picture, 2D too (PS2X_13412_OFF=1)");
+            return o;
+        }();
+        return v;
+    }
+    bool clarityOn3D13412()
+    {
+        if (!ps2xSharpen11750Wanted() || !on13412())
+            return false;
+        Post8000 &p = s_post8000;
+        LibrwPreviewGpu &g = s_librwGpu;
+        const int tw = g.target.texture.width, th = g.target.texture.height;
+        if (tw < 16 || th < 16 || !shaders8000(p))
+            return false;
+        static gfx::Shader s_sh{};
+        static int s_tried = 0, s_texel = -1, s_amount = -1;
+        if (!s_tried)
+        {
+            s_tried = 1;
+            s_sh = LoadShaderFromMemory(nullptr, ps2xSharpen11750Shader());
+            s_texel = s_sh.id ? gfx::GetShaderLocation(s_sh, "uTexel") : -1;
+            s_amount = s_sh.id ? gfx::GetShaderLocation(s_sh, "uAmount") : -1;
+            std::fprintf(stderr, "[pc] port 13412: CLARITY shader for the 3D %s\n", s_sh.id ? "ready" : "FAILED (none)");
+        }
+        if (!s_sh.id)
+            return false;
+        PS2X_ZONE("clarity on the 3D (port 13412)");
+        gfx::rlDrawRenderBatchActive();
+        const float texel[2] = {1.0f / static_cast<float>(tw), 1.0f / static_cast<float>(th)};
+        const float amount = ps2xSharpen11750Amount();
+        if (s_texel >= 0)
+            SetShaderValue(s_sh, s_texel, texel, gfx::SHADER_UNIFORM_VEC2);
+        if (s_amount >= 0)
+            SetShaderValue(s_sh, s_amount, &amount, gfx::SHADER_UNIFORM_FLOAT);
+        const bool ok = pass8000(p, 5, s_sh, g.target.texture, tw, th, tw, th);
+        gfx::BeginTextureMode(g.target); // librw's picture and its 2D set-up back (nothing cleared)
+        if (ok) // copied back as 12308 does (colour only: the alpha later 2D blends read is kept)
+        {
+            gfx::rlDisableDepthTest();
+            gfx::rlDisableColorBlend();
+            gfx::rlColorMask(true, true, true, false);
+            librwTexturePro(p.t[5].texture, gfx::Rectangle{0.0f, 0.0f, static_cast<float>(tw), -static_cast<float>(th)},
+                            gfx::Rectangle{0.0f, 0.0f, static_cast<float>(tw), static_cast<float>(th)}, gfx::Vector2{0.0f, 0.0f}, 0.0f, gfx::kWhite);
+            gfx::rlDrawRenderBatchActive();
+            gfx::rlColorMask(true, true, true, true);
+            gfx::rlEnableColorBlend();
+            gfx::rlEnableDepthTest();
+        }
+        static int s_said = -1;
+        if (s_said != (ok ? 1 : 0))
+        {
+            s_said = ok ? 1 : 0;
+            std::fprintf(stderr, "[pc] port 13412: CLARITY on the 3D (%dx%d) %s\n", tw, th, ok ? "done, before the 2D" : "FAILED: none this frame");
+        }
+        return ok;
+    }
+
     // after librw's picture is made: ANTI-ALIASING / UPSCALING on it (see size8000); librwPreviewDrawPicture pastes
     // the result in its place
     void post8000()
@@ -34763,7 +39227,7 @@ void main()
         p.valid = false;
         LibrwPreviewGpu &g = s_librwGpu;
         const int aa = aaMode8000(), up = upMode8000();
-        if (aa == 0 && up == 0)
+        if (aa == 0 && up == 0 && !ps2xSharpen11750Wanted()) // (port 11750: SHARPENING alone runs the chain too)
         {
             for (int i = 0; i < 6; ++i) // (turned off: the extra pictures freed; port 8002: 6)
                 if (p.t[i].id)
@@ -34805,12 +39269,12 @@ void main()
         int sw = g.targetW, sh = g.targetH;
         const int outW = p.outW > 0 ? p.outW : sw, outH = p.outH > 0 ? p.outH : sh;
         bool any = false;
-        if (aa == 1 && pass8000(p, 0, p.fxaa, src, sw, sh, sw, sh))
+        if (aa == 1 && !on12308() && pass8000(p, 0, p.fxaa, src, sw, sh, sw, sh)) // (port 12308: done on the 3D)
         {
             src = p.t[0].texture;
             any = true;
         }
-        if (aa == 4 && smaa8002(p) && pass8000(p, 3, p.smaaEdge, src, sw, sh, sw, sh, {}, true, p.smaaEdgeRt) && // port 8002: SMAA
+        if (aa == 4 && !on12308() && smaa8002(p) && pass8000(p, 3, p.smaaEdge, src, sw, sh, sw, sh, {}, true, p.smaaEdgeRt) && // port 8002: SMAA
             pass8000(p, 4, p.smaaWeight, p.t[3].texture, sw, sh, sw, sh, {{p.smaaArea, p.areaTex}, {p.smaaSearch, p.searchTex}}, true, p.smaaWeightRt) &&
             pass8000(p, 0, p.smaaBlend, src, sw, sh, sw, sh, {{p.smaaBlendTex, p.t[4].texture}}, false, p.smaaBlendRt))
         {
@@ -34878,6 +39342,41 @@ void main()
             sh = outH;
             any = true;
         }
+        // port 11750: SHARPENING, after ANTI-ALIASING / UPSCALING (when FSR's last pass is in the paste, 8004, just before
+        // it), in picture 5. Its shader is plain C's (ps2x_sharpen_11750.c). OFF: picture 5 freed
+        if (ps2xSharpen11750Wanted() && !on13412()) // (port 13412: done on the 3D)
+        {
+            static gfx::Shader s_sh11750{};
+            static int s_tried11750 = 0, s_texel11750 = -1, s_amount11750 = -1;
+            if (!s_tried11750)
+            {
+                s_tried11750 = 1;
+                s_sh11750 = LoadShaderFromMemory(nullptr, ps2xSharpen11750Shader());
+                s_texel11750 = s_sh11750.id ? gfx::GetShaderLocation(s_sh11750, "uTexel") : -1;
+                s_amount11750 = s_sh11750.id ? gfx::GetShaderLocation(s_sh11750, "uAmount") : -1;
+                std::fprintf(stderr, "[pc] port 11750: SHARPENING shader %s\n", s_sh11750.id ? "ready" : "FAILED (no sharpening)");
+            }
+            if (s_sh11750.id)
+            {
+                const float texel11750[2] = {1.0f / static_cast<float>(sw), 1.0f / static_cast<float>(sh)};
+                const float amount11750 = ps2xSharpen11750Amount();
+                if (s_texel11750 >= 0)
+                    SetShaderValue(s_sh11750, s_texel11750, texel11750, gfx::SHADER_UNIFORM_VEC2);
+                if (s_amount11750 >= 0)
+                    SetShaderValue(s_sh11750, s_amount11750, &amount11750, gfx::SHADER_UNIFORM_FLOAT);
+                if (pass8000(p, 5, s_sh11750, src, sw, sh, sw, sh))
+                {
+                    src = p.t[5].texture;
+                    any = true;
+                }
+            }
+        }
+        else if (p.t[5].id && !ps2xSharpen11750Wanted()) // (port 13412: picture 5 is the 3D's CLARITY's now)
+        {
+            gfx::UnloadRenderTexture(p.t[5]);
+            p.t[5] = gfx::RenderTexture2D{};
+            p.tw[5] = p.th[5] = 0;
+        }
         gfx::rlDisableFramebuffer();
         if (!any)
             return;
@@ -34911,12 +39410,13 @@ void main()
         auto pspLine = [&](const char *why)
         {
             std::fprintf(stderr,
-                         "[librw] port 8301: %s: zone %s; PSP sounds %d lighting %d effects %d geometry %d rooms %d shadows %d item models %d char models %d travis %d monsters %d anims %d sky %d textures %d movies %d; "
+                         "[librw] port 8301: %s: zone %s; PSP sounds %d lighting %d effects %d geometry %d rooms %d shadows %d item models %d char models %d travis %d monsters %d anims %d monster anims %d sky %d textures %d movies %d; "
                          "flashlight %d room lighting %d brightness %d\n",
                          why, ps2xLibrwPreviewDarkZone().c_str(), g_pcPspSounds.load() ? 1 : 0, g_pcPspLighting.load() ? 1 : 0,
                          g_pcPspEffects.load() ? 1 : 0, g_pcPspGeometry.load() ? 1 : 0, g_pcPspRooms.load() ? 1 : 0,
                          g_pcPspShadows.load() ? 1 : 0, g_pcPspModels.load() ? 1 : 0, g_pcPspAnims.load() ? 1 : 0,
                          g_pcPspTravis.load() ? 1 : 0, g_pcPspMonsters.load() ? 1 : 0, g_pcPspCharAnims.load() ? 1 : 0,
+                         g_pcPspMonAnims.load() ? 1 : 0, // port 11607
                          g_pcPspSky.load() ? 1 : 0, g_pcPspTextures.load() ? 1 : 0, g_pcPspMovies.load() ? 1 : 0,
                          g_pcFlashlight.load(), g_pcRoomLighting.load(), g_pcBrightness.load());
         };
@@ -34990,9 +39490,14 @@ void main()
     {
         static const bool s_on = []
         {
-            const char *e = std::getenv("PS2X_9203_OFF");
-            const bool on = !(e && e[0] && e[0] != '0');
-            std::fprintf(stderr, "[librw] port 9203: black blink probe near mirrors (PS2X_9203_OFF=1: off)%s\n", on ? "" : " - OFF");
+            // port 10119 (12-19: "OpenGL performs a lot more poorly"; Ally run 324: near room 205's mirror 106-150 fps,
+            // VULKAN 326-389): this probe is LOG ONLY, yet reads 9 pixels back every picture near a mirror; 10100 made that
+            // read wait-free, but through the shared base (10510) OpenGL has no fences / pack buffers, so each read stalled
+            // the window for the GPU ("drawing sent" 6-7 ms a picture). A measuring tool, so OFF by default now (12-19:
+            // diagnostics off, an ini toggle on): sho_pc.ini mirrorblinktest=1 or PS2X_9203_ON=1 turns it on
+            const char *e = std::getenv("PS2X_9203_OFF"), *on10119 = std::getenv("PS2X_9203_ON");
+            const bool on = !(e && e[0] && e[0] != '0') && (g_pcMirrorBlink10119 || (on10119 && on10119[0] == '1'));
+            std::fprintf(stderr, "[librw] port 9203: black blink probe near mirrors%s\n", on ? " (on: port 10119's mirrorblinktest=1)" : " - OFF (port 10119: sho_pc.ini mirrorblinktest=1 for it)");
             return on;
         }();
         static uint64_t s_checked = 0, s_blinks = 0;
@@ -36869,18 +41374,52 @@ static void ps2xAudioLogOnCall(uint8_t *rdram, const R5900Context *ctx, uint32_t
         const std::string want = ps2xAudioGuestStr(rdram, name, 128);
         if (want.empty())
             return;
+        ps2xRecEvent12600(PS2X_REC_SOUND, want.c_str(), 0u, 0u); // port 12600 (nothing while the recorder is off)
         const uint32_t count = set ? rd32(rdram, set) : 0u;
         const uint32_t entries = set ? rd32(rdram, set + 4u) : 0u;
+        const auto same = [](const std::string &x, const std::string &y) {
+            return x.size() == y.size() && std::equal(x.begin(), x.end(), y.begin(), [](char a, char b) {
+                       return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
+                   });
+        };
+        // port 10803: FASTER CUE-NAME CHECK (same lines). This log check runs on every GetCueHandle call and read every
+        // cue name of the set into a new string until it matched (the game then searches again itself). Now the place
+        // a name was found is remembered per cue set; next time that one entry is read and compared first, and only if
+        // it no longer matches (a new set at the same address) is the whole set searched as before, so exactly the
+        // same "not found" lines come out. PS2X_10803_OFF=1: the full search every time
+        static const bool off10803 = [] { const char *e = std::getenv("PS2X_10803_OFF"); return e && e[0] == '1'; }();
+        static std::unordered_map<std::string, uint32_t> s_at10803;
+        std::string key10803;
+        if (!off10803)
+        {
+            key10803.reserve(want.size() + 12u);
+            key10803 = std::to_string(set);
+            key10803 += '|';
+            for (char c : want)
+                key10803 += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            const auto it = s_at10803.find(key10803);
+            if (it != s_at10803.end() && it->second < count &&
+                same(ps2xAudioGuestStr(rdram, rd32(rdram, entries + it->second * 0x38u), 128), want))
+                return;
+        }
         for (uint32_t i = 0; i < count && i < 4096u; ++i)
         {
             const std::string have = ps2xAudioGuestStr(rdram, rd32(rdram, entries + i * 0x38u), 128);
-            if (have.size() == want.size() &&
-                std::equal(have.begin(), have.end(), want.begin(), [](char a, char b) { return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b)); }))
+            if (same(have, want))
+            {
+                if (!off10803)
+                {
+                    if (s_at10803.size() >= 8192u)
+                        s_at10803.clear();
+                    s_at10803[key10803] = i;
+                }
                 return;
+            }
         }
         char b[96];
         std::snprintf(b, sizeof(b), "' not found in its cue set (%u cues; looked up from 0x%X): it gets no sound", count, sourcePc);
-        ps2xAudioLogLine("[audio] sound cue '" + want + b);
+        const std::string room10800 = ps2xLibrwPreviewZone6004(); // port 10800: the room it happened in
+        ps2xAudioLogLine("[audio] sound cue '" + want + b + " (room " + (room10800.empty() ? std::string("not known") : room10800) + ")");
     }
 }
 
@@ -36948,10 +41487,6 @@ static uint32_t ps2xDecompCallSite5408(PS2Runtime *rt, const uint8_t *rdram, uin
     return out;
 }
 
-bool ps2xOn7639();
-void ps2xCall7639(uint32_t pc, uint32_t from);
-bool ps2xOn7638();
-void ps2xEvent7638(const char *kind, uint8_t *rdram, int32_t mode, uint64_t tick, uint32_t address);
 bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                                      R5900Context *ctx,
                                      uint32_t targetPc,
@@ -36998,6 +41533,32 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         }();
         if (s_god6403)
             s_god6403->godOnCall(rdram, targetPc, getRegU32(ctx, 4));
+    }
+    // port 12603: BUG SPOTS (ps2x_spot_12603.h). The same per-frame player call: twice a second the spot Travis is at
+    // (the room, his frame's rows from *(player +0x40), health +0xBDC) is kept for the frame recorder's files; a test
+    // script's savespot writes it to a file; loadspot (or PS2X_SPOT=<file>) puts him back there once the camera is in
+    // that room: his frame's rows written (as 4405 moves a pickup: ClearFlags20003 + LinkIntoList731084), the move
+    // handed to his collision (SetPosition_129880) and the health set; 2 s later the log says how far off he is.
+    // Only with the debug tools; PS2X_12603_OFF=1: nothing
+    if (ps2xDebugTools() && isCall && targetPc == 0x12E2A0u)
+        ps2xSpotOnPlayer12603(this, rdram, ctx, getRegU32(ctx, 4), sourcePc);
+    // port 12800: THE IN-GAME DEBUGGER (debug\sho_debug.dll, F1). The game functions it asked for (a bit each,
+    // ps2x_dbg_12800.h) are handed to it here with a0..t3 and f12, on the game thread, before they run (its function
+    // breakpoints wait here; while one waits the hang watchdog sees the game as idle, as when paused); its call trail
+    // keeps the last 64 calls. Only with the debug tools; nothing is asked for until the debugger asks
+    if (ps2xDebugTools() && isCall && (g_ps2xDbgCallsAny12800 || ps2xDbgTrailOn12800()))
+    {
+        if (ps2xDbgTrailOn12800())
+            ps2xDbgTrailAdd12800(targetPc, sourcePc);
+        if (g_ps2xDbgCallsAny12800 && ps2xDbgCallWanted12800(targetPc))
+        {
+            uint32_t args12800[8];
+            for (int i = 0; i < 8; ++i)
+                args12800[i] = getRegU32(ctx, 4 + i);
+            const int idle12800 = g_ps2xActivity.exchange(6, std::memory_order_relaxed);
+            ps2xDebugToolsGuestCall(targetPc, sourcePc, args12800, ctx->f[12]);
+            g_ps2xActivity.store(idle12800, std::memory_order_relaxed);
+        }
     }
     if (isCall && targetPc == 0x24D518u) // sho patch 0270: RwStreamRead(stream, buffer, size): FAST LOADING counts it
         g_ps2xRwStreamBytes.fetch_add(getRegU32(ctx, 6), std::memory_order_relaxed);
@@ -37134,6 +41695,14 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                 if (ps2xCtlPages14507On() && n14507 != 0u && ps2xRamOff9711(n14507) + 0x40u <= g_ps2xRamBytes9711 &&
                     ps2xGuestStringIs(rdram, n14507, "pc_controls_screen"))
                     g_ctlPcPage14507 = false;
+            }
+            const uint32_t name14502 = getRegU32(ctx, 5); // port 14502: leaving Options: its sliders go at once
+            if (ps2xOpt14502Live() && name14502 != 0u && ps2xRamOff9711(name14502) + 0x40u <= g_ps2xRamBytes9711)
+            {
+                const bool opt = ps2xGuestStringIs(rdram, name14502, "game_options_screen");
+                g_optGone14502 = !opt;
+                if (!opt)
+                    g_optFocus14502 = -1;
             }
         }
     }
@@ -37283,6 +41852,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                 ps2xUi2DNoteSize5410(ld32(r + 0xCu), ld32(r + 0x10u));
         }
         ps2xUi2DFrameShown4866();
+        mapJoinTick11900(); // port 11900
         publish4896(); // port 4896
     }
     // sho patch 0252: RwCameraClear(camera, colour, flags): the item viewer clears the screen right before it draws
@@ -37377,7 +41947,26 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         }
         ps2xMenuOnCall(this, rdram, ctx, targetPc, sourcePc); // a button is drawn (virtual call)
     }
+    if (targetPc == 0x1D0F78u && isCall && ps2xNgHold13113(rdram, ctx)) // port 13113: the new game's start, held for the DIFFICULTY step
+    {
+        setReturnU32(ctx, 1u); // (the element's cross hook: 1 = the event goes on, to its onaccept: the steps' screen)
+        ctx->pc = fallthroughPc;
+        return true;
+    }
+    if (targetPc == 0x1AE9B0u && isCall && ps2xModel13116Go(this, rdram, ctx, fallthroughPc)) // port 13116: MODEL VIEWER: the button's event goes on (to the examine screen)
+        return false;
+    if (targetPc == 0x1AE9B0u && isCall && ps2xNgGo13113(rdram, ctx)) // port 13113: the last step's cross: the new game's start
+    {
+        ctx->r[31] = _mm_set_epi64x(0, static_cast<int64_t>(static_cast<int32_t>(fallthroughPc)));
+        ctx->pc = 0x1D0F78u;
+        return false;
+    }
     if (targetPc == 0x1AE9B0u && isCall && ps2xMenuOnCall(this, rdram, ctx, targetPc, sourcePc)) // an element's event (virtual)
+    {
+        ctx->pc = fallthroughPc;
+        return true;
+    }
+    if (targetPc == 0x1C4058u && isCall && ps2xOptFade14506(rdram, ctx)) // port 14506: an Options volume slider's left / right (virtual)
     {
         ctx->pc = fallthroughPc;
         return true;
@@ -37418,6 +42007,15 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                       << std::dec << " (PS2X_SKIP_BAD_CALLS=0 to disable)" << std::endl;
         }
         setReturnU32(ctx, 0u); // v0 = 0: a plausible "did nothing / null" return for the skipped callback
+        ctx->pc = fallthroughPc;
+        return true;
+    }
+
+    // port 12502: SUBTITLE SIZE / SUBTITLE BACKGROUND / COLOUR HELP: the game's text calls and their 2D, before the
+    // 2D is recorded below (ps2x_text_glue_12502.cpp). True when it ran the call itself (a subtitle line with its box,
+    // a line with COLOUR HELP) or held it back (a line's letters measured for the box).
+    if (isCall && ps2xText12502OnCall(this, rdram, ctx, targetPc))
+    {
         ctx->pc = fallthroughPc;
         return true;
     }
@@ -37530,8 +42128,6 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
     if (mc2Call) // sho patch 0180: only for those
         for (int i = 0; i < 4; ++i)
             mc2Args[i] = getRegU32(ctx, 4 + i);
-    if (dispatch7637.on && isCall && ps2xOn7639()) // port 7639: functions first called after START (game thread)
-        ps2xCall7639(targetPc, sourcePc);
     int depth7637 = -1; // port 7637: the shadow call stack (game thread only)
     if (dispatch7637.on && isCall)
     {
@@ -37542,12 +42138,6 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
             g_ps2xStack7637[depth7637].store(targetPc, std::memory_order_relaxed);
         g_ps2xDepth7637.store(depth7637 + 1, std::memory_order_release);
         g_ps2xInDispatch7637.store(0, std::memory_order_relaxed);
-    }
-    if (isCall && (targetPc == 0x127718u || targetPc == 0x165EF0u || targetPc == 0x167018u || targetPc == 0x11F768u ||
-                   targetPc == 0x2042F0u || targetPc == 0x1497A0u)) // port 7649 (+ 7650: removals / spawn queue)
-    {
-        void ps2xChar7649(uint8_t *rdram, uint32_t pc, uint32_t a0, uint32_t a1, uint32_t sourcePc);
-        ps2xChar7649(rdram, targetPc, getRegU32(ctx, 4), getRegU32(ctx, 5), sourcePc);
     }
     // port 7655 (DECISION 12-09: PSP-style pacing is the only mode): the GS driver swaps pictures only once its
     // vblank count (0x6B3F09) reaches the minimum byte gp - 0x7BFC, which InitGame (0x1D78B0) and SetMode_339D94 set
@@ -37588,27 +42178,6 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                 min7655 = want7659;
         }
     }
-    if (isCall && (targetPc == 0x14B1E8u || targetPc == 0x14B760u)) // port 7652: the straitjacket spawners
-    {
-        void ps2xSpawner7652(uint8_t *rdram, uint32_t obj, bool disengage);
-        ps2xSpawner7652(rdram, getRegU32(ctx, 4), targetPc == 0x14B760u);
-    }
-    if (isCall && ps2xOn7638()) // port 7648: packets opened after the flip pause
-    {
-        bool ps2xPacketCall7648(uint32_t pc);
-        if (ps2xPacketCall7648(targetPc))
-            ps2xEvent7638("Ap", rdram, 0, 0, targetPc);
-    }
-    const bool queue7646 = isCall && targetPc == 0x22E3E0u && ps2xOn7638();
-    const uint32_t tag7646 = queue7646 ? getRegU32(ctx, 5) : 0u;
-    if (queue7646) // port 7640: list commands the game queues
-    {
-        void ps2xQueue7640(uint8_t *rdram, uint32_t address, uint32_t tag);
-        ps2xQueue7640(rdram, getRegU32(ctx, 4), getRegU32(ctx, 5));
-    }
-    // port 7641: the pause menu's steps after START (log only)
-    extern bool ps2xOn7641(void);
-    static const bool s_on7641 = ps2xOn7641(); // port 7642: was a declaration inside a lambda (-Wvexing-parse)
     const bool feed7647 = isCall && targetPc == 0x194018u; // port 7647: one stick value per axis for the HUD menu
     if (feed7647)
     {
@@ -37622,6 +42191,10 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         float k13409[3] = {};
         std::memcpy(k13409, rdram + 0x6BF9A0u, sizeof k13409);
         ps2xRainColour13409SetKills(k13409[0] + k13409[1] + k13409[2]);
+        int ps2xSysCleared13410(); // port 13410: 13105's system save says the game was finished (ps2x_extras_glue_13100.cpp)
+        float done13410 = 0.0f;
+        std::memcpy(&done13410, rdram + 0x6BF9A0u + 9u * 4u, sizeof done13410); // stat 9, GamesCompleted
+        ps2xRainColour13410SetBeaten(done13410 >= 1.0f || ps2xSysCleared13410() > 0);
     }
     if (isCall && (targetPc == 0x1F36B8u || targetPc == 0x1F3648u)) // port 7900: the memory card lines say save data
     {
@@ -37633,28 +42206,6 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         void ps2xStick7647(uint8_t *rdram, uint32_t button, float &value);
         ps2xStick7647(rdram, getRegU32(ctx, 5), ctx->f[12]);
     }
-    const bool button7645 = s_on7641 && isCall && targetPc == 0x1B14E8u; // port 7645
-    uint32_t ring7645 = 0u, menu7645 = 0u, buttonArg7645 = 0u;
-    float value7645 = 0.0f;
-    if (button7645)
-    {
-        uint32_t ps2xMenuRing7645(uint8_t *rdram, uint32_t menu);
-        menu7645 = getRegU32(ctx, 4), buttonArg7645 = getRegU32(ctx, 5), value7645 = ctx->f[12];
-        ring7645 = ps2xMenuRing7645(rdram, menu7645);
-    }
-    const bool menu7641 = s_on7641 && isCall && (targetPc == 0x1B0540u || targetPc == 0x1AFA18u || targetPc == 0x1AFB78u || targetPc == 0x1B2808u ||
-                                                 targetPc == 0x1D6B40u || targetPc == 0x1D6A78u || targetPc == 0x1EFC50u || targetPc == 0x1EFD78u);
-    uint32_t args7641[3] = {0u, 0u, 0u}, state7641 = 0u;
-    if (menu7641)
-    {
-        void ps2xMenu7641(uint8_t *rdram, uint32_t pc, bool after, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t stateBefore);
-        for (int i = 0; i < 3; ++i)
-            args7641[i] = getRegU32(ctx, 4 + i);
-        if (targetPc == 0x1B0540u && args7641[0] != 0u && (ps2xRamOff9711(args7641[0] + 0x150u)) + 4u <= g_ps2xRamBytes9711)
-            std::memcpy(&state7641, rdram + (ps2xRamOff9711(args7641[0] + 0x150u)), 4u);
-        ps2xMenu7641(rdram, targetPc, false, args7641[0], args7641[1], args7641[2], state7641);
-    }
-    const char *ev7638 = !isCall || !ps2xOn7638() ? nullptr : targetPc == 0x22E120u ? "S" : targetPc == 0x22D460u ? "R" : targetPc == 0x1F0B90u ? "H" : nullptr;
     // port 8106: the frame turn's wait skips to the next vblank (EeScheduler::checkpointDue). Only the wait loop
     // itself: it starts when the turn's FlushPacketBuffer (0x22DCE8) has returned and ends when the turn calls
     // SyncDCache (0x321CC0) after handing the new list over (from then on the game must run its next frame, not wait).
@@ -37679,8 +42230,6 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         g_ps2xTurnArmed8106.store(m_eeScheduler->currentThreadId(), std::memory_order_relaxed);
         turn8106.on = true;
     }
-    if (ev7638) // port 7638: the GS wait's timeline
-        ps2xEvent7638(ev7638[0] == 'S' ? "S+" : ev7638[0] == 'R' ? "R+" : "H+", rdram, static_cast<int32_t>(getRegU32(ctx, 4)), 0);
     struct Kick8117 // port 8117: inside the game's own RunGsCommandList (it starts transfers, then counts them)
     {
         bool on = false;
@@ -37703,21 +42252,6 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         void ps2xFeedPad7647(uint32_t pad);
         ps2xFeedPad7647(0u);
     }
-    if (queue7646) // port 7646
-    {
-        void ps2xQueueDone7646(uint32_t tag);
-        ps2xQueueDone7646(tag7646);
-    }
-    if (button7645) // port 7645
-    {
-        void ps2xMenuButton7645(uint8_t *rdram, uint32_t menu, uint32_t button, float value, uint32_t before);
-        ps2xMenuButton7645(rdram, menu7645, buttonArg7645, value7645, ring7645);
-    }
-    if (menu7641 && targetPc == 0x1B0540u) // port 7641
-    {
-        void ps2xMenu7641(uint8_t *rdram, uint32_t pc, bool after, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t stateBefore);
-        ps2xMenu7641(rdram, targetPc, true, args7641[0], args7641[1], args7641[2], state7641);
-    }
     if (isCall && targetPc == 0x327C60u) // port 7656: StepFrame's timer, with the 1/60 floor's extra time paid back
     {
         uint64_t ps2xTimer7656(uint64_t real);
@@ -37733,8 +42267,6 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         void ps2xPauseLast7654(uint8_t *rdram);
         ps2xPauseLast7654(rdram);
     }
-    if (ev7638)
-        ps2xEvent7638(ev7638[0] == 'S' ? "S-" : ev7638[0] == 'R' ? "R-" : "H-", rdram, 0, 0);
     if (depth7637 >= 0)
     {
         g_ps2xDepth7637.store(depth7637, std::memory_order_release); // (as it was before the call, whatever ran inside)
@@ -38118,6 +42650,7 @@ void PS2Runtime::executeVU0Microprogram(uint8_t *rdram, R5900Context *ctx, uint3
                 s_n.image = image;
             }
             const vu0native::RunFn fn = vu0native::find(s_n.image, startPC);
+            ps2xUse12400Vu0(s_n.image, startPC, fn ? 1 : 0); // port 12400 (log): who still starts VU0 programs
             const uint32_t key = (static_cast<uint32_t>(s_n.image) << 16) | startPC;
             if (fn && !s_n.failed[key])
             {
@@ -38141,10 +42674,77 @@ void PS2Runtime::executeVU0Microprogram(uint8_t *rdram, R5900Context *ctx, uint3
                 c.m_workingClip = S.clip;
                 uint32_t &matched = s_n.checked[key];
                 const bool checking = matched < s_n.checkRuns;
+                // port 12423: the programs the game really runs are plain C (same answers; checked against the
+                // interpreter for their first runs below, like 4839's C++). PS2X_12423_OFF=1: 4839's C++ runs them.
+                const Vu0Program12423 plain12423 =
+                    ps2xVu0Plain12423On() ? ps2xVu0FindProgram12423(s_n.image, startPC) : nullptr;
+                // port 12424: the 4 KB copy of VU0 data from before the run is only for the interpreter's check, a
+                // hand-back or the 12421 recorder; a plain C program past its check (it never hands back) skips it.
+                // PS2X_12424_OFF=1: copied every run, as before.
+                static const bool s_on12424 = [] {
+                    const char *e = std::getenv("PS2X_12424_OFF");
+                    return !(e && e[0] == '1');
+                }();
+                const bool record12421 = ps2xVu0RecWanted12421(s_n.image, startPC);
                 alignas(16) static thread_local uint8_t s_before[PS2_VU0_DATA_SIZE];
-                std::memcpy(s_before, vu0Data, PS2_VU0_DATA_SIZE);
+                if (!(s_on12424 && plain12423 && !checking && !record12421))
+                    std::memcpy(s_before, vu0Data, PS2_VU0_DATA_SIZE);
                 c.m_mem = vu0Data;
-                const bool done = vu0native::run(fn, c, s_n.hwVf0);
+                bool done = false;
+                if (plain12423)
+                {
+                    Vu0Regs12423 R{};
+                    std::memcpy(R.vf, S.vf, sizeof(R.vf));
+                    std::memcpy(R.vi, S.vi, sizeof(R.vi));
+                    std::memcpy(R.acc, S.acc, sizeof(R.acc));
+                    R.q = S.q;
+                    R.p = S.p;
+                    R.i = S.i;
+                    R.r = S.r;
+                    R.pc = S.pc;
+                    R.mac = S.mac;
+                    R.clip = S.clip;
+                    R.status = S.status;
+                    ps2xVu0RunProgram12423(plain12423, &R, vu0Data);
+                    std::memcpy(S.vf, R.vf, sizeof(S.vf));
+                    std::memcpy(S.vi, R.vi, sizeof(S.vi));
+                    std::memcpy(S.acc, R.acc, sizeof(S.acc));
+                    S.q = R.q;
+                    S.p = R.p;
+                    S.i = R.i;
+                    S.r = R.r;
+                    S.pc = R.pc;
+                    S.mac = R.mac;
+                    S.clip = R.clip;
+                    S.status = R.status;
+                    done = true;
+                    static int s_told12423 = 0;
+                    if (matched == 0u && s_told12423 < 8)
+                    {
+                        ++s_told12423;
+                        std::cerr << "[vu0] port 12423: VU0 program 0x" << std::hex << startPC << std::dec << " ("
+                                  << vu0native::imageName(s_n.image) << ") runs as plain C: "
+                                  << ps2xVu0ProgramName12423(s_n.image, startPC) << std::endl;
+                    }
+                }
+                else
+                    done = vu0native::run(fn, c, s_n.hwVf0);
+                if (done && record12421) // port 12421 (test tool): record this run (12424: asked before the run)
+                {
+                    Vu0RecState12421 rin{}, rout{};
+                    auto fill = [](Vu0RecState12421 &r, const float (*vf)[4], const int32_t *vi, const float *acc, float q,
+                                   float p, float i, uint32_t rr, uint32_t mac, uint32_t clip, uint32_t status,
+                                   uint32_t itop) {
+                        std::memcpy(r.vf, vf, sizeof(r.vf));
+                        std::memcpy(r.vi, vi, sizeof(r.vi));
+                        std::memcpy(r.acc, acc, sizeof(r.acc));
+                        r.q = q; r.p = p; r.i = i; r.r = rr; r.mac = mac; r.clip = clip; r.status = status; r.itop = itop;
+                    };
+                    fill(rin, in.vf, in.vi, in.acc, in.q, in.p, in.i, in.r, in.mac, in.clip, in.status, ctx->vu0_itop);
+                    fill(rout, S.vf, S.vi, S.acc, S.q, S.p, S.i, S.r, S.mac, S.clip, S.status, ctx->vu0_itop);
+                    ps2xVu0RecWrite12421((ps2xUserDir() + "logs/").c_str(), s_n.image, startPC, &rin, s_before, &rout,
+                                         vu0Data, PS2_VU0_DATA_SIZE);
+                }
                 auto toState = [&](VU1State &out) {
                     out = in;
                     std::memcpy(out.vf, S.vf, sizeof(S.vf));
@@ -38310,7 +42910,29 @@ void PS2Runtime::handleBreak(uint8_t *rdram, R5900Context *ctx)
 extern thread_local bool t_ps2xSkipGsRunner9610; // port 9610 (EeScheduler.cpp)
 void PS2Runtime::drainCompletedDmacHandlers(uint8_t *rdram)
 {
-    for (uint32_t cause : m_memory.consumeCompletedDmacCauses())
+    if (!ps2xOn12414())
+    { // port 12414: PS2X_12410_OFF=1 = a new list each time, as before 12410
+        for (uint32_t cause : m_memory.consumeCompletedDmacCauses())
+        {
+            t_ps2xSkipGsRunner9610 = (cause & 0x100u) != 0u; // port 9610: the runner already went on past this one
+            ps2_syscalls::dispatchDmacHandlersForCause(rdram, this, cause & 0xFFu);
+            t_ps2xSkipGsRunner9610 = false;
+        }
+        return;
+    }
+    // port 12410: the causes go into a list kept per thread (a handler that starts another drain gets its own)
+    static thread_local std::vector<uint32_t> t_causes12410;
+    static thread_local int t_depth12410 = 0;
+    struct Depth12410
+    {
+        Depth12410() { ++t_depth12410; }
+        ~Depth12410() { --t_depth12410; }
+    };
+    std::vector<uint32_t> own12410;
+    std::vector<uint32_t> &causes = t_depth12410 == 0 ? t_causes12410 : own12410;
+    const Depth12410 depth12410;
+    m_memory.takeCompletedDmacCauses(causes);
+    for (uint32_t cause : causes)
     {
         t_ps2xSkipGsRunner9610 = (cause & 0x100u) != 0u; // port 9610: the runner already went on past this one
         ps2_syscalls::dispatchDmacHandlersForCause(rdram, this, cause & 0xFFu);
@@ -38571,6 +43193,30 @@ uint32_t PS2Runtime::allocateGuestBlockLocked(uint32_t size, uint32_t alignment)
 
         const uint32_t prefixSize = static_cast<uint32_t>(alignedStart - blockStart);
         const uint32_t suffixSize = static_cast<uint32_t>(blockEnd - allocEnd);
+
+        // port 12425: the (up to) three pieces that replace the free block are made in a small local array, not a
+        // new list on the PC heap for every game malloc (run 124: among the top PC memory askers). Same pieces, same
+        // order. PS2X_12425_OFF=1: a new list each time, as before.
+        static const bool s_on12425 = [] {
+            const char *e = std::getenv("PS2X_12425_OFF");
+            return !(e && e[0] == '1');
+        }();
+        if (s_on12425)
+        {
+            GuestHeapBlock pieces[3];
+            size_t count = 0;
+            if (prefixSize > 0u)
+                pieces[count++] = {block.addr, prefixSize, true};
+            pieces[count++] = {alignedAddr, allocSize, false};
+            if (suffixSize > 0u)
+                pieces[count++] = {static_cast<uint32_t>(allocEnd), suffixSize, true};
+            m_guestHeapBlocks[i] = pieces[0]; // the free block's place takes the first piece, the rest go after it
+            if (count > 1u)
+                m_guestHeapBlocks.insert(m_guestHeapBlocks.begin() + static_cast<std::ptrdiff_t>(i + 1u), pieces + 1,
+                                         pieces + count);
+            m_guestHeapEnd = std::max(m_guestHeapEnd, static_cast<uint32_t>(allocEnd));
+            return alignedAddr;
+        }
 
         std::vector<GuestHeapBlock> replacement;
         replacement.reserve(3);
@@ -38848,6 +43494,27 @@ uint32_t PS2Runtime::setupGuestHeapFromGuest(uint32_t base, uint32_t limit)
     return base;
 }
 
+void PS2Runtime::addGuestHeapRange12100(uint32_t base, uint32_t end)
+{
+    // port 12100: the runtime's heap (thread stacks, SIF / GS / font packets, movie callback data) was 512 KB plus
+    // the gap up to the main stack; the game heap's old PS2 RAM range is free since 9713 moved it into the window.
+    base = alignGuestHeapValue(base, kGuestHeapDefaultAlignment);
+    end &= ~(kGuestHeapDefaultAlignment - 1u);
+    if (end <= base || end > PS2_RAM_SIZE) // PS2-LIMIT-KEPT: the range given is the game heap's old place in PS2 RAM
+        return;
+    std::lock_guard<std::mutex> lock(m_guestHeapMutex);
+    ensureGuestHeapInitializedLocked();
+    for (const GuestHeapBlock &b : m_guestHeapBlocks) // never over a block it already has
+        if (base < b.addr + b.size && b.addr < end)
+            return;
+    size_t at = 0;
+    while (at < m_guestHeapBlocks.size() && m_guestHeapBlocks[at].addr < base)
+        ++at;
+    m_guestHeapBlocks.insert(m_guestHeapBlocks.begin() + static_cast<std::ptrdiff_t>(at), GuestHeapBlock{base, end - base, true});
+    coalesceGuestHeapLocked();
+    ps2xLimitsHeapLine12100(base, end);
+}
+
 uint32_t PS2Runtime::guestOwnHeapLimit() const
 {
     {
@@ -38960,23 +43627,10 @@ uint16_t PS2Runtime::Load16(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
     }
 }
 
-bool ps2xIoOn7635();
-void ps2xIoRead7635(uint32_t vaddr);
-void ps2xIoWrite7635(uint32_t vaddr, int64_t from);
-static inline bool io7635(uint32_t vaddr)
-{
-    return ((vaddr & 0x1FFFFFFFu) - 0x10000000u) < 0x10000u && ps2xIoOn7635(); // port 7635
-}
-static inline int64_t ioNow7635()
-{
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
 uint32_t PS2Runtime::Load32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
 {
     try
     {
-        if (io7635(vaddr)) // port 7635: register polling
-            ps2xIoRead7635(vaddr);
         return m_memory.read32(vaddr);
     }
     catch (const std::exception &)
@@ -39043,12 +43697,8 @@ void PS2Runtime::Store32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint
     ps2TraceGuestWrite(rdram, vaddr, 4u, value, 0u, "WRITE32", ctx);
     try
     {
-        const bool chcr7635 = io7635(vaddr) && (vaddr & 0xFFu) == 0u && ((vaddr & 0x1FFFFFFFu) >= 0x10008000u); // port 7635
-        const int64_t from7635 = chcr7635 ? ioNow7635() : 0;
         m_memory.write32(vaddr, value);
         drainCompletedDmacHandlers(rdram);
-        if (chcr7635)
-            ps2xIoWrite7635(vaddr, from7635);
     }
     catch (const std::exception &)
     {
@@ -39076,11 +43726,7 @@ void PS2Runtime::Store128(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, __m
     ps2TraceGuestWrite(rdram, vaddr, 16u, _parts[0], _parts[1], "WRITE128", ctx);
     try
     {
-        const bool fifo7635 = io7635(vaddr) && (vaddr & 0x1FFFFFFFu) >= 0x10004000u && (vaddr & 0x1FFFFFFFu) < 0x10008000u; // port 7635
-        const int64_t from7635 = fifo7635 ? ioNow7635() : 0;
         m_memory.write128(vaddr, value);
-        if (fifo7635)
-            ps2xIoWrite7635(vaddr, from7635);
     }
     catch (const std::exception &)
     {
@@ -39107,16 +43753,6 @@ void PS2Runtime::kickGifDmaChainFromMMIO(uint8_t *rdram,
     ps2TraceGuestWrite(rdram, GIF_TADR, 4u, tadr, 0u, "WRITE32", ctx);
     m_memory.writeIORegister(GIF_TADR, tadr);
     ps2TraceGuestWrite(rdram, GIF_CHCR, 4u, chcr, 0u, "WRITE32", ctx);
-    struct Time7635 // port 7635: this GIF start's time
-    {
-        bool on = ps2xIoOn7635();
-        int64_t from = on ? ioNow7635() : 0;
-        ~Time7635()
-        {
-            if (on)
-                ps2xIoWrite7635(0x1000A000u, from);
-        }
-    } time7635;
     if (m_memory.tryProcessNativeGifImageUploadChain(m_gs, tadr, chcr))
     {
         drainCompletedDmacHandlers(rdram);
@@ -39532,7 +44168,7 @@ namespace
         double shortWorst = 0.0, shortGpu = 0.0;
         int shortFrames = 0, shortGpuFrames = 0;
         double shownFps = 0.0, shownMs = 0.0, shownWorst = 0.0, shownGpu = -1.0;
-        bool active() const { return logOn || bench || counterShown.load(std::memory_order_relaxed); }
+        bool active() const { return logOn || bench || counterShown.load(std::memory_order_relaxed) || ps2xPerf12503Level() > 0; } // (port 12503: PERFORMANCE OVERLAY)
         // port 6653: PS2X_BENCH=1: each frame's time, for the 5 s window and the whole run
         bool bench = false;
         std::vector<float> benchWin, benchAll;
@@ -39666,6 +44302,7 @@ namespace
             worst = std::max(worst, all);
             over20 += all > 20.0 ? 1 : 0;
             over33 += all > 33.4 ? 1 : 0;
+            ps2xPerf12503Frame(static_cast<float>(all)); // port 12503: PERFORMANCE OVERLAY's graph
             ++frames;
             slot = (slot + 1) % kRing;
             { // port 3202: the counter's half second
@@ -39817,10 +44454,61 @@ namespace
             gfx::DrawText(line.c_str(), w - pad - lw, y, size, gfx::Color{235, 200, 110, 255});
         }
     }
+    // port 12503: PERFORMANCE OVERLAY's graph: the last frames' times as bars (taller = slower), 60 / 30 fps lines
+    void perfGraph12503(int x, int y)
+    {
+        float ms[128];
+        const int n = ps2xPerf12503Recent(ms, 120);
+        const int w = 2 * 120 + 8, h = 64;
+        gfx::DrawRectangle(x, y, w, h, gfx::Color{0, 0, 0, 170});
+        const float full = 50.0f; // ms at the top
+        const auto yOf = [&](float t) { return y + h - 4 - static_cast<int>((t > full ? full : t) * (h - 8) / full); };
+        for (int i = 0; i < n; ++i)
+        {
+            const int top = yOf(ms[i]);
+            const gfx::Color c = ms[i] <= 17.5f ? gfx::Color{120, 230, 120, 255} : ms[i] <= 34.0f ? gfx::Color{235, 210, 90, 255} : gfx::Color{240, 100, 90, 255};
+            gfx::DrawRectangle(x + 4 + 2 * (120 - n + i), top, 2, y + h - 4 - top, c);
+        }
+        gfx::DrawRectangle(x + 4, yOf(16.7f), w - 8, 1, gfx::Color{200, 200, 200, 120}); // 60 fps
+        gfx::DrawRectangle(x + 4, yOf(33.3f), w - 8, 1, gfx::Color{200, 200, 200, 120}); // 30 fps
+    }
+
+    // port 13102: the extra modes' corner (BOSS RUSH's fight and time), bottom right, over everything
+    void ps2xModesBanner13102()
+    {
+        char line[96];
+        if (!ps2xRush13102Banner(line, static_cast<int>(sizeof line)) && !ps2xSurv13103Banner(line, static_cast<int>(sizeof line))) // + port 13103
+            return;
+        const int size = 20, w = gfx::MeasureText(line, size) + 20;
+        const int x = app::GetScreenWidth() - w - 10, y = app::GetScreenHeight() - size - 22;
+        gfx::DrawRectangle(x, y, w, size + 12, gfx::Color{0, 0, 0, 160});
+        gfx::DrawText(line, x + 10, y + 6, size, gfx::Color{235, 220, 200, 255});
+    }
     void ps2xFpsCounterDraw()
     {
-        if (!s_frameTimes.counterShown.load(std::memory_order_relaxed))
+        const int perf12503 = ps2xPerf12503Level(); // port 12503: PERFORMANCE OVERLAY
+        if (!s_frameTimes.counterShown.load(std::memory_order_relaxed) && perf12503 != 3)
+        {
+            if (perf12503 == 1 || perf12503 == 2) // the small corner: the frame rate (and the graph under it)
+            {
+                char fps[32];
+                const double shown = s_frameTimes.shownFps;
+                if (shown <= 0.0)
+                    std::snprintf(fps, sizeof fps, "FPS --");
+                else
+                    std::snprintf(fps, sizeof fps, "FPS %.0f", shown);
+                const int size = 20, w = gfx::MeasureText(fps, size) + 16;
+                gfx::DrawRectangle(8, 8, w, size + 10, gfx::Color{0, 0, 0, 170});
+                const gfx::Color c = shown <= 0.0 ? gfx::Color{200, 200, 200, 255}
+                                : shown >= 58.0 ? gfx::Color{120, 230, 120, 255}
+                                : shown >= 28.0 ? gfx::Color{235, 210, 90, 255}
+                                                : gfx::Color{240, 100, 90, 255};
+                gfx::DrawText(fps, 16, 13, size, c);
+                if (perf12503 == 2)
+                    perfGraph12503(8, 8 + size + 10 + 6);
+            }
             return;
+        }
         readout8003Draw(); // port 8003: the 3D's size and ANTI-ALIASING / UPSCALING, top right
         const Ps2xFrameTimes &f = s_frameTimes;
         char line1[64], line2[96];
@@ -39880,7 +44568,8 @@ namespace
         const int w = std::max({gfx::MeasureText(line1, big), gfx::MeasureText(line2, small), has3 ? gfx::MeasureText(line3, small) : 0,
                                 has4 ? gfx::MeasureText(line4, small) : 0, has4 ? gfx::MeasureText(line5, small) : 0,
                                 has4 ? gfx::MeasureText(line6, small) : 0}) + 16;
-        gfx::DrawRectangle(8, 8, w, big + small + 18 + (has3 ? small + 4 : 0) + extra, gfx::Color{0, 0, 0, 170});
+        const int boxH12503 = big + small + 18 + (has3 ? small + 4 : 0) + extra; // (port 12503: the graph goes under it)
+        gfx::DrawRectangle(8, 8, w, boxH12503, gfx::Color{0, 0, 0, 170});
         const gfx::Color c = f.shownFps <= 0.0 ? gfx::Color{200, 200, 200, 255}
                         : f.shownFps >= 58.0 ? gfx::Color{120, 230, 120, 255}
                         : f.shownFps >= 45.0 ? gfx::Color{235, 210, 90, 255}
@@ -39896,6 +44585,8 @@ namespace
             gfx::DrawText(line5, 16, y + small + 4, small, gfx::Color{190, 190, 190, 255});
             gfx::DrawText(line6, 16, y + 2 * (small + 4), small, gfx::Color{190, 190, 190, 255});
         }
+        if (perf12503 >= 2) // port 12503: FPS + GRAPH / FULL: the graph under the counter
+            perfGraph12503(8, 8 + boxH12503 + 6);
     }
 }
 
@@ -39933,6 +44624,7 @@ void PS2Runtime::run()
     ps2xSndInstall9500(*this);   // port 9500: the game's sound native (RWA / LIBSD / SDRDRV not on the IOP)
     ps2xNativeMovieInstall4825(*this); // port 4825: movies played by the PC, not the game's player
     ps2xMenuSoundInstall5104(*this); // port 5104: menu cursor sounds after quitting to the menu (after 4825's hook)
+    ps2xJpegWarnInstall13111(*this); // port 13111: a JPEG warning no longer hangs the game (Options after the ending)
     ps2xReloadCursorInstall7202(*this); // port 7202: BUG FIXES: Reload in the inventory keeps the cursor on the gun
     ps2xPanelMouseInstall7207(*this); // port 7207: the mouse on the game's pointer panels
     ps2xMainMenu43Install7302(*this); // port 7302: the main menu's 4:3 places, switched live
@@ -39941,6 +44633,10 @@ void PS2Runtime::run()
     ps2xReplayInstall();         // sho-decomp-clean port 3100: reference replays (off unless PS2X_REPLAY_RECORD / _PLAY)
     ps2xSaveListInstall(*this);  // sho-decomp-clean port 2401: the save menu as a scrolling list, no limit
     ps2xFloatingItemsInstall(*this); // port 4405: BUG FIXES: floating pickups put on the ground
+    ps2xNullClumpInstall11402(*this); // port 11402: items set up with no part model logged
+    ps2xCloneFailInstall11403(*this); // port 11403: an RpClumpClone that gives NULL logged
+    ps2xCloneStepsInstall11404(*this); // port 11404: the RpClumpClone step that gives NULL logged
+    ps2xHeapRoomInstall11405(*this); // port 11405: the game heap has no PS2 limit
     ps2xPickup3dInstall(*this);      // port 4900: PICKUPS IN 3D
     ps2xChoiceLabelsInstall9201(*this); // port 9201: the inventory's Reload choice not black
     ps2xButtonFadeInstall9207(*this);   // port 9207: menu button colour changes at once
@@ -39949,6 +44645,8 @@ void PS2Runtime::run()
     ps2xAlphaPass4418Install(*this); // port 4418: the game's alpha-pass order for see-through models
     ps2xSound4852Install(*this);     // port 4852: the game's sound starts and refusals in the log
     ps2xAccolades6302Install(*this); // port 6302: TEST switch: every accolade unlocked
+    ps2xExtrasInstall13100(*this);   // port 13100: the Extras page's game hooks (UNLOCKABLES 13105, modes ...)
+    ps2xRandoInstall13700(*this);    // port 13700: RANDOMIZER (after 13100: chained onto its New Game / zone / item hooks)
     ps2xLangFontInstall10000(*this); // port 10000: LANGUAGE to and from Japanese while the game runs
 
     std::atomic<bool> gameThreadFinished{false};
@@ -39989,12 +44687,27 @@ void PS2Runtime::run()
     // port 6400: the debug tools (when debug\sho_debug.dll loaded) get the game's memory now, and each frame below
     ps2xDebugToolsStart(m_memory.getRDRAM(), m_memory.getGSVRAM(),
                         [this]() -> uint64_t { return m_eeScheduler ? m_eeScheduler->currentVSyncTick() : 0u; });
+    // port 12600: the frame recorder (sho_pc.ini recorder=1 or PS2X_12600_ON=1, only with the debug tools).
+    // PS2X_12600_OFF=1: never on
+    static const bool off12600 = [] { const char *e = std::getenv("PS2X_12600_OFF"); return e && e[0] == '1'; }();
+    if (!off12600)
+        ps2xRecSetup12600(g_pcRecorder12600 ? 1 : 0, ps2xDebugTools() ? 1 : 0, (ps2xUserDir() + "logs/").c_str());
+    if (ps2xRecOn12600() && pxr()) // (a renderer that started before this: its calls wrapped now)
+        pxrUse(pxr());
+    uint32_t room12600 = 0u;
+    std::string roomName12600;
     while (!isStopRequested() && !gameThreadFinished.load(std::memory_order_acquire))
     {
         PS2X_ZONE("window frame"); // port 6629 (Tracy)
         s_frameTimes.mark(0); // port 3200
         if (ps2xDebugTools())
             ps2xDebugToolsFrame(); // port 6400
+        if (ps2xRecOn12600()) // port 12600: one frame ended (the room asked twice a second)
+        {
+            if (room12600++ % 30u == 0u)
+                roomName12600 = ps2xLibrwPreviewZone6004();
+            ps2xRecFrame12600(roomName12600.c_str());
+        }
         ps2xMemTick5900();    // port 5900: RAM by kind (asked twice a second at most; PS2X_5900_OFF=1: nothing)
         if (sweep)
             if (const int end = ps2xSweepTick())
@@ -40043,7 +44756,18 @@ void PS2Runtime::run()
                     const bool reportDue = s_reports == 0
                                                ? stalled >= s_hangSeconds
                                                : std::chrono::duration<double>(now - s_lastReport).count() >= s_hangSeconds;
-                    if (reportDue && activity != 6 && s_reports < 6) // 6 = idle (a paused game is not a hang)
+                    // port 11021: the boot's own wait for models / shaders (9318) is not a hang: logged once, not counted
+                    extern std::atomic<int> g_ps2xBootHold11021; // ps2x_save_files.cpp
+                    static const bool s_off11021 = [] { const char *e = std::getenv("PS2X_11021_OFF"); return e && *e == '1'; }();
+                    if (reportDue && !s_off11021 && g_ps2xBootHold11021.load(std::memory_order_relaxed))
+                    {
+                        if (s_reports == 0)
+                            std::cerr << "[hang] port 11021: no frame for " << std::fixed << std::setprecision(1) << stalled
+                                      << " s while the boot waits for models and shaders on its loading screen (port 9318): not a hang" << std::endl;
+                        s_lastReport = now;
+                        s_reports = 6; // (no more lines for this stop)
+                    }
+                    else if (reportDue && activity != 6 && s_reports < 6) // 6 = idle (a paused game is not a hang)
                     {
                         static const char *const kActivity[] = {"game code", "VU1", "GS", "GS wait", "IOP",
                                                                 "movie", "idle", "waiting for graphics"};
@@ -40063,7 +44787,6 @@ void PS2Runtime::run()
             }
         }
         ps2xPause7629(m_memory.getRDRAM()); // port 7629: START -> paused timing (log only)
-        ps2xXInputStart7633();              // port 7633: the controller's own START presses (log only)
         ps2xStartSampler7631();             // port 7631: the long game frame sampler (once; log only)
         ps2xStartSampler7637();             // port 7637: the call-chain sampler (once; log only)
         if (m_eeScheduler) // port 7627: the game's slow spots (log only)
@@ -40248,7 +44971,12 @@ void PS2Runtime::run()
                 std::fprintf(stderr, "[librw] port 8903: End: half-size fog %s\n", was ? "OFF (full size)" : "ON (half size)");
             }
         }
-        if (ps2xDebugTools() && app::IsKeyPressed(app::KEY_F11) && ps2xPcRendererLibrw() && g_librwBurstLeft.load() == 0) // port 6401
+        // port 11001: an automatic test run's "shot" with the GS drawing too (PS2X_LIBRW_ALONE=0) takes F11's burst for one
+        // frame: the PS2 GS picture beside librw's, the reference the picture compare checks OpenGL against
+        std::string gsShot11001;
+        const bool sweepGs11001 = ps2xDebugTools() && ps2xPcRendererLibrw() && !ps2xLibrwAlone() && g_librwBurstLeft.load() == 0 &&
+                                  ps2xSweepGsShot11001(gsShot11001);
+        if (ps2xDebugTools() && (app::IsKeyPressed(app::KEY_F11) || sweepGs11001) && ps2xPcRendererLibrw() && g_librwBurstLeft.load() == 0) // port 6401
         {
             ++g_librwBurstRun;
             g_librwBurstFrame = 0;
@@ -40269,7 +44997,10 @@ void PS2Runtime::run()
                                  ec ? "(unreadable)" : now.string().c_str(), want.string().c_str(), ec2 ? ec2.message().c_str() : "ok");
                 }
             }
-            g_librwBurstLeft = 16;
+            g_librwBurstLeft = sweepGs11001 ? 1 : 16; // (port 11001: one frame for a test run's shot)
+            if (sweepGs11001)
+                std::fprintf(stderr, "[sweep] port 11001: GS reference for %s = logs\\sho_burst_%02d_00_librw.png / _gs.png\n", gsShot11001.c_str(),
+                             g_librwBurstRun);
             std::fprintf(stderr, "[capture] F11: librw burst %02d: the next 16 window frames go to logs\\sho_burst_%02d_FF_librw.png / .txt "
                                  "and _gs.png (sho 0230)\n", g_librwBurstRun, g_librwBurstRun);
         }
@@ -40842,6 +45573,7 @@ void PS2Runtime::run()
             }
         }
         ps2xPcSettingsOverlay(); // port 2700: the new PC SETTINGS screen over everything (F9's window picture has it)
+        ps2xOptOverlay14502(); // port 14502: the Options screen's volume sliders
         { // port 4201: the mouse in the menus: where the PS2's picture is, in the mouse's pixels (the window's)
             const float toMouse = app::GetScreenWidth() > 0 && windowWidth > 0.0f ? static_cast<float>(app::GetScreenWidth()) / windowWidth : 1.0f;
             float fx = dstRect.x, fy = dstRect.y, fw = dstRect.width, fh = dstRect.height;
@@ -40962,8 +45694,13 @@ void PS2Runtime::run()
                 librwSaveImageLater(shown, name);
             }
         }
-        ps2xFpsCounterDraw(); // port 3202: F12's FPS counter, over everything (not in F9's window picture)
-        ps2xPacingBanner7657(); // port 7657: which picture pacing is on + the game's frames a second
+        if (ps2xDebugTools())
+            ps2xDebugToolsOverlay(); // port 12800: the in-game debugger (F1), over the game's picture
+        {
+            ps2xFpsCounterDraw(); // port 3202: F12's FPS counter, over everything (not in F9's window picture)
+            ps2xPacingBanner7657(); // port 7657: which picture pacing is on + the game's frames a second
+            ps2xModesBanner13102(); // port 13102: BOSS RUSH's corner
+        }
         if (const long long at8903 = g_fogAt8903.load(std::memory_order_relaxed); at8903 != 0) // port 8903: End's banner, 3 s
         {
             const double since = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch() -

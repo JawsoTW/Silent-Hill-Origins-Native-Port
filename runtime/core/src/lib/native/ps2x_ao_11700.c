@@ -69,7 +69,18 @@ int ps2xAo11700Parse(const char *t)
 }
 
 const char *ps2xAo11700IniName(int level) { return level == 2 ? "high" : level == 1 ? "low" : "off"; }
-const char *ps2xAo11700MenuName(int level) { return level == 2 ? "HIGH" : level == 1 ? "LOW" : "OFF"; }
+/* port 12300 (12-24: "can you just say what the AO is instead of low and high?"): the menu names the
+   method, GTAO (ground-truth ambient occlusion), and the size it is worked out at; the ini keeps low / high.
+   PS2X_12300_OFF=1: LOW / HIGH */
+const char *ps2xAo11700MenuName(int level)
+{
+    static int names = -1;
+    if (names < 0)
+        names = ps2xSfx11710Env("PS2X_12300_OFF") ? 0 : 1;
+    if (names)
+        return level == 2 ? "GTAO FULL" : level == 1 ? "GTAO HALF" : "OFF";
+    return level == 2 ? "HIGH" : level == 1 ? "LOW" : "OFF";
+}
 
 int ps2xAo11700Wanted(void)
 {
@@ -299,6 +310,16 @@ int ps2xAo11700Pass(void)
         crease = 0.30f;
         power = level == 2 ? 2.0f : 1.6f;
         maxPx = level == 2 ? 96.0f : 48.0f;
+        /* port 12302 (12-24: "I could see it in the daylight parts of the hospital, still very subtle"; outside
+           "I couldn't tell it was there"): stronger and wider: 1.2 m (HALF 1.0 m), power 3.4 (HALF 2.8), the crease
+           allowance 0.15 rad, up to 160 / 80 pixels across. PS2X_12302_OFF=1: as 11700 */
+        if (!ps2xSfx11710Env("PS2X_12302_OFF"))
+        {
+            radius = level == 2 ? 1.2f : 1.0f;
+            crease = 0.15f;
+            power = level == 2 ? 3.4f : 2.8f;
+            maxPx = level == 2 ? 160.0f : 80.0f;
+        }
         ao = level == 2 ? s11700.aoHigh : s11700.aoLow;
         G.UseProgram(ao);
         ps2xSfx11710FrameUniforms(ao);

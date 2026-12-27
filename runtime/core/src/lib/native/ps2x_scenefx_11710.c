@@ -2,9 +2,11 @@
 #include "ps2x_scenefx_11710.h"
 
 #include "ps2x_ao_11700.h"
+#include "ps2x_ssr_11720.h" /* port 11720 */
+#include "ps2x_grade_11730.h" /* port 11730 */
 #include "ps2x_volfog_11790.h" /* port 11790 */
 #include "ps2x_weather_11791.h" /* port 11791 */
-#include "ps2x_grade_11730.h" /* port 11730 */
+#include "ps2x_dof_11793.h" /* port 11793 */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -83,11 +85,14 @@ int ps2xSfx11710Wanted(void)
 {
     if (s_gaveUp11710 || !ps2xSfx11710Available())
         return 0;
-    return ps2xAo11700Wanted() || ps2xVol11790Wanted() || ps2xWeather11791Wanted(); /* (port 11720 adds REFLECTIONS; 11790: + the fog volume; 11791: + the weather) */
+    return ps2xAo11700Wanted() || ps2xSsr11720Wanted() || ps2xVol11790Wanted() || ps2xWeather11791Wanted() || ps2xDof11793Wanted(); /* (port 11720: + REFLECTIONS; 11790: + the fog volume; 11791: + FALLING ASH, BLOOD RAIN; 11793: + CUTSCENE DEPTH OF FIELD) */
 }
 
 /* ---------------------------------------------------------------- OpenGL */
 static int s_glOk11710 = 0;
+
+static int s_realGl14600 = 0; /* port 14600 */
+int ps2xSfx11710RealGl(void) { return s_realGl14600; }
 
 static int loadGl11710(void *(*getProc)(const char *))
 {
@@ -149,6 +154,24 @@ static int loadGl11710(void *(*getProc)(const char *))
     L11710(Uniform1i, "glUniform1i");
     L11710(Uniform4f, "glUniform4f");
 #undef L11710
+    { /* port 14600: optional: blending for the weather's cards, and who draws (a real driver or our translation) */
+        void *p_ = getProc("glBlendFuncSeparate");
+        memcpy(&G.BlendFuncSeparate, &p_, sizeof p_);
+        p_ = getProc("glBlendEquationSeparate");
+        memcpy(&G.BlendEquationSeparate, &p_, sizeof p_);
+        p_ = getProc("glGetString");
+        s_realGl14600 = 0;
+        if (p_ && G.BlendFuncSeparate && G.BlendEquationSeparate)
+        {
+            const unsigned char *(CALL11710 * getString)(GLenum11710);
+            const char *vendor;
+            memcpy(&getString, &p_, sizeof p_);
+            vendor = (const char *)getString(0x1F00 /* GL_VENDOR */);
+            s_realGl14600 = vendor && strncmp(vendor, "ps2x", 4) != 0;
+            fprintf(stderr, "[librw] port 14600: scene effects drawn by %s (%s)\n", vendor ? vendor : "(no vendor)",
+                    s_realGl14600 ? "a real OpenGL driver: weather cards allowed" : "the translation: weather cards with port 14601");
+        }
+    }
     s_glOk11710 = 1;
     return 1;
 }
@@ -471,9 +494,10 @@ static int run11710(const Ps2xSfx11710Frame *f, void *(*getProc)(const char *nam
         {
             /* the passes, in order (each keeps the picture's alpha as it found it) */
             drew |= ps2xAo11700Pass();
-            /* (port 11720: REFLECTIONS) */
+            drew |= ps2xSsr11720Pass(); /* port 11720: REFLECTIONS */
             drew |= ps2xVol11790Pass(); /* port 11790: the fog volume (VOLUMETRIC FOG, FOG STYLE, DISTANCE FOG QUALITY) */
-            drew |= ps2xWeather11791Pass(); /* port 11791: FALLING ASH, BLOOD RAIN (over the fog: they fade into it) */
+            drew |= ps2xWeather11791Pass(); /* port 11791: FALLING ASH, BLOOD RAIN (over the fog: they fade into it themselves) */
+            drew |= ps2xDof11793Pass(); /* port 11793: CUTSCENE DEPTH OF FIELD (last: it softens all of the above) */
 
             /* the alpha back to 1, as the solid meshes left it before these ports */
             G.ColorMask(0, 0, 0, 1);

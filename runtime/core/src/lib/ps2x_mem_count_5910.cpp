@@ -8,6 +8,7 @@
 // writes. The "[mem] where" line shows both; what's left of the heap is the GPU driver's and C libraries'.
 // PS2X_5910_OFF=1: not counted (new / delete are then plain malloc / free; librw back to its own functions).
 #include "ps2x_mem_5900.h"
+#include "native/ps2x_allocs_12401.h" // port 12401: what is asked for per frame (log)
 
 #include <atomic>
 #include <cstdlib>
@@ -229,11 +230,13 @@ namespace
 __attribute__((noinline)) void *operator new(size_t n)
 {
     PS2X_CHAIN5915(n, chain)
+    ps2xAlloc12401Host(n, chain[0]); // port 12401
     return alloc5910(n, false, chain);
 }
 __attribute__((noinline)) void *operator new[](size_t n)
 {
     PS2X_CHAIN5915(n, chain)
+    ps2xAlloc12401Host(n, chain[0]); // port 12401
     return alloc5910(n, false, chain);
 }
 void *operator new(size_t n, const std::nothrow_t &) noexcept

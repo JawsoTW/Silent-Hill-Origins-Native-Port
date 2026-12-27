@@ -103,6 +103,10 @@ cp -f "$(find_exe sho_game.exe)" "$GAMEDIR/sho.exe"
 cp -f "$(find_exe launcher.exe)" "$GAMEDIR/launcher.exe"
 cp -f "$(find_exe sdl3_check.exe)" "$GAMEDIR/sdl3_check.exe"
 mkdir -p "$GAMEDIR/tools"; cp -f "$(find_exe psp_tool.exe)" "$GAMEDIR/tools/psp_tool.exe"
+# the launcher's Import PSP Files and Play check scripts beside psp_tool.exe, with Windows line ends (as build.bat, port 7920)
+for s in import_psp psp_check; do
+  [ -f "$P/core/src/launcher/tools/$s.bat" ] && "$PY" -c "import sys; d = open(sys.argv[1], 'rb').read().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n'); open(sys.argv[2], 'wb').write(d)" "$P/core/src/launcher/tools/$s.bat" "$GAMEDIR/tools/$s.bat"
+done
 G=$(find "$OUT" -type d -path '*/gamedata/hd_fonts' | head -n 1)
 [ -d "$GAMEDIR/gamedata/hd_fonts" ] || { [ -n "$G" ] && mkdir -p "$GAMEDIR/gamedata" && cp -r "$G" "$GAMEDIR/gamedata/"; }
 if [ "$DEBUGTOOLS" = "ON" ]; then

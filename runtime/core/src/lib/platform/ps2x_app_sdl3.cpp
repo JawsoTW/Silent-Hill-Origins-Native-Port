@@ -20,6 +20,7 @@
 #endif
 #include <SDL3/SDL.h>
 #include "../native/ps2x_split_8900.h" // port 8900: where each window frame's time goes (log only)
+#include "../native/ps2x_render.h" // port 10510: OpenGL through the shared renderer base
 #if !defined(PS2X_LAUNCHER_9624)
 #include "../native/ps2x_gl46_13900.h" // port 13900: OpenGL 4.6 asked first
 #endif
@@ -51,6 +52,12 @@
 #include "third_party/sinfl.h" // (raylib 5.5's DEFLATE reader / writer: same bytes as before)
 #define SDEFL_IMPLEMENTATION
 #include "third_party/sdefl.h"
+#if defined(PS2X_LAUNCHER_9624) // port 10513: the launcher has no DIRECTX 9 backend (d3d9Native is never set there)
+#define pxrD3d9Resize10513(w, h) ((void)0)
+#define pxrD3d9Vsync10513(on) ((void)0)
+#define pxrD3d9Present10513() ((void)0)
+#define pxrD3d9Stop10513() ((void)0)
+#endif
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
@@ -63,6 +70,8 @@ namespace app = ps2x::app;
 namespace gfx = ps2x::gfx;
 
 unsigned char *ps2xDecodePngRgba7404(const unsigned char *data, int size, int *w, int *h); // ps2x_gfx_ogl.cpp
+// port 11001: set by ps2x_sweep.cpp in automatic test runs only (outside the unnamed namespace below: ps2x_sweep.cpp links to it)
+bool (*g_ps2xShotHook11001)(std::string &path) = nullptr;
 
 namespace
 {
@@ -149,6 +158,7 @@ struct Core
     SDL_GLContext gl = nullptr;
     bool gpu = false; // port 6622: drawing on SDL_GPU (glgpu), no OpenGL context
     bool vkNative = false; // port 8501: drawing on Vulkan itself (ps2x_gfx_vk.h)
+    bool d3d9Native = false; // port 10513: DIRECTX 9 as the shared base's own backend (ps2x_render_d3d9.cpp)
     SDL_WindowID winId = 0;
     bool ready = false, shouldClose = false;
     unsigned int flags = 0;
@@ -567,6 +577,8 @@ void windowResized() // (raylib: SetupViewport + screen / framebuffer sizes from
     if (C.gpu)
         ps2x::glgpu::windowResized(w, h);
 #endif
+    if (C.d3d9Native) // port 10513
+        pxrD3d9Resize10513(w, h);
     C.screenW = w;
     C.screenH = h;
 }
@@ -596,6 +608,11 @@ void setSwapInterval(int on) // port 6622: OpenGL's swap interval, or the SDL_GP
         return;
     }
 #endif
+    if (C.d3d9Native) // port 10513
+    {
+        pxrD3d9Vsync10513(on);
+        return;
+    }
     SDL_GL_SetSwapInterval(on);
 }
 
@@ -604,7 +621,7 @@ char g_gpuDriver[32] = {}; // port 6622: app::SetGraphicsDriver ("" = OpenGL)
 // port 8900 (12-12: CPU-bound, GPU-bound or waiting?): its GPU timestamps on the OpenGL renderer only
 bool gl8900()
 {
-    if (C.gpu || C.vkNative || !ps2xSplit8900On())
+    if (C.gpu || C.vkNative || C.d3d9Native || !ps2xSplit8900On()) // (port 10513: no OpenGL on DIRECTX 9)
         return false;
     static bool s_gl = false;
     if (!s_gl)
@@ -616,6 +633,9 @@ bool gl8900()
     }
     return true;
 }
+
+// port 10603 (log only): which part of the window frame this thread is in, read by the launcher's stuck-window log
+extern "C" const char *volatile ps2xWindowPhase10603 = "starting";
 
 void beginFrame() // (BeginDrawing's timing)
 {
@@ -630,6 +650,7 @@ void endFrame() // (EndDrawing after the batch is drawn: swap, frame wait, event
 {
     if (gl8900()) // port 8900: the frame's drawing is all sent
         ps2xSplit8900Mark(1);
+    ps2xWindowPhase10603 = "swap"; // port 10603
     const double t7600a = app::GetTime(); // port 7600: parts of a slow window frame
     {
         PS2X_ZONE("swap"); // port 6629 (Tracy)
@@ -640,6 +661,9 @@ void endFrame() // (EndDrawing after the batch is drawn: swap, frame wait, event
             ps2x::glgpu::present();
         else
 #endif
+        if (C.d3d9Native) // port 10513
+            pxrD3d9Present10513();
+        else
             SDL_GL_SwapWindow(C.win);
     }
     PS2X_FRAME(); // port 6629: Tracy's frame = one window frame
@@ -670,7 +694,9 @@ void endFrame() // (EndDrawing after the batch is drawn: swap, frame wait, event
         C.timeFrame += waited;
     }
     const double t7600b = app::GetTime();
+    ps2xWindowPhase10603 = "events/pads"; // port 10603
     app::PollInputEvents();
+    ps2xWindowPhase10603 = "after events"; // port 10603
     if (on7600())
     {
         // port 7600: a window frame over 30 ms says which part took it: before drawing (game lock, copies),
@@ -703,6 +729,17 @@ void endFrame() // (EndDrawing after the batch is drawn: swap, frame wait, event
     }
     if (app::IsKeyPressed(app::KEY_F12) && !app::IsKeyDown(app::KEY_LEFT_CONTROL))
         takeScreenshot();
+    if (g_ps2xShotHook11001) // port 11001: a shot an automatic test run's script asked for, of the frame just shown
+    {
+        std::string path11001;
+        if (g_ps2xShotHook11001(path11001))
+        {
+            gfx::Image shot = gfx::LoadImageFromScreen();
+            const bool ok = shot.data != nullptr && gfx::ExportImage(shot, path11001.c_str());
+            gfx::UnloadImage(shot);
+            std::fprintf(stderr, "[sweep] port 11001: shot %s %s (%dx%d)\n", path11001.c_str(), ok ? "saved" : "FAILED", shot.width, shot.height);
+        }
+    }
     ++C.frameCounter;
 }
 
@@ -763,6 +800,8 @@ const char *app::graphicsDriver() // port 6622
 {
     if (C.vkNative) // port 8501 (only ever set in PS2X_GLGPU builds)
         return "vulkan";
+    if (C.d3d9Native) // port 10513
+        return "direct3d9";
 #if defined(PS2X_GLGPU)
     if (C.gpu)
         return ps2x::glgpu::driverName();
@@ -844,6 +883,23 @@ void app::InitWindow(int width, int height, const char *title)
             std::fprintf(stderr, "[pad] port 7607: the pads updated by the game thread only, not by the window's event pump (PS2X_7607_OFF=1: both)\n");
         }
     }
+    // port 11200 (12-20): SDL3 3.4 reads the new Steam Controller itself (USB, its wireless dongle, Bluetooth),
+    // with Steam closed or not installed. PS2X_11200_OFF=1: SDL3 leaves Valve's Steam Controllers alone (Steam Input
+    // only, as with 3.2.26)
+    {
+        const char *off11200 = std::getenv("PS2X_11200_OFF");
+        if (off11200 && *off11200 == '1')
+        {
+            SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_STEAM, "0");
+            std::fprintf(stderr, "[pad] port 11200 off: Steam Controllers only through Steam Input (SDL3 %d.%d.%d)\n",
+                         SDL_MAJOR_VERSION, SDL_MINOR_VERSION, SDL_MICRO_VERSION);
+        }
+        else
+            std::fprintf(stderr, "[pad] port 11200: SDL3 %d.%d.%d%s (PS2X_11200_OFF=1: off)\n", SDL_MAJOR_VERSION,
+                         SDL_MINOR_VERSION, SDL_MICRO_VERSION,
+                         SDL_VERSION_ATLEAST(3, 4, 0) ? ": the new Steam Controller read directly, no Steam needed"
+                                                      : ": too old for the new Steam Controller without Steam");
+    }
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMEPAD))
     {
         logf(LOG_WARNING, "SDL: Failed to initialize SDL (%s)", SDL_GetError());
@@ -879,7 +935,8 @@ void app::InitWindow(int width, int height, const char *title)
             C.vkNative = true;
             C.winId = SDL_GetWindowID(C.win);
             C.ready = true;
-            if (!ps2x::gfxogl::init(nullptr, width, height))
+            // (port 10514: the drawing layer through the shared base's OpenGL front end, as on DIRECTX 9 / OPENGL)
+            if (!ps2x::gfxogl::init(ps2x::gfxvk::layerOnBase10514() ? pxrGlProc : nullptr, width, height))
             {
                 std::fprintf(stderr, "[window] port 8501: the drawing layer could not start on Vulkan\n");
                 C.ready = false;
@@ -895,9 +952,43 @@ void app::InitWindow(int width, int height, const char *title)
             C.win = nullptr;
         }
     }
+#if !defined(PS2X_LAUNCHER_9624) // (the launcher's ImGui draws with OpenGL itself)
+    // port 10513 (12-18: every renderer under the shared base): RENDERER DIRECTX 9 as the base's own backend on
+    // Direct3D 9Ex: no OpenGL and no SDL_GPU; the drawing layer, librw and the universal calls go through the base's
+    // OpenGL front end onto it, as OPENGL (10510) and native VULKAN do. If it can't start (or PS2X_10513_OFF=1):
+    // DIRECTX 9 on SDL_GPU below, as before
+    if (std::strcmp(g_gpuDriver, "direct3d9") == 0 && !C.vkNative && pxrD3d9Wanted10513())
+    {
+        C.win = SDL_CreateWindow(C.title, width, height, wf & ~SDL_WINDOW_OPENGL);
+        void *hwnd10513 = C.win ? SDL_GetPointerProperty(SDL_GetWindowProperties(C.win), "SDL.window.win32.hwnd", nullptr) : nullptr;
+        int pw10513 = width, ph10513 = height;
+        if (C.win)
+            SDL_GetWindowSizeInPixels(C.win, &pw10513, &ph10513);
+        if (hwnd10513 && pxrD3d9Start10513(hwnd10513, pw10513, ph10513, (C.flags & FLAG_VSYNC_HINT) != 0))
+        {
+            C.d3d9Native = true;
+            C.winId = SDL_GetWindowID(C.win);
+            applyImportedIcon7404(C.win); // port 7404
+            C.ready = true;
+            if (!ps2x::gfxogl::init(pxrGlProc, width, height))
+            {
+                std::fprintf(stderr, "[window] port 10513: the drawing layer could not start on DIRECTX 9 (shared base)\n");
+                C.ready = false;
+                return;
+            }
+        }
+        else
+        {
+            std::fprintf(stderr, "[window] port 10513: DIRECTX 9 (shared base) couldn't start: DIRECTX 9 on SDL_GPU is used\n");
+            if (C.win)
+                SDL_DestroyWindow(C.win);
+            C.win = nullptr;
+        }
+    }
+#endif
     // port 6622: RENDERER VULKAN / DIRECTX 12: a window without OpenGL, drawn through SDL_GPU (ps2x_glgpu.h); the drawing
     // layer's OpenGL calls are answered there. If the device or the window's swapchain can't be made: OpenGL, as before
-    if (g_gpuDriver[0] && !C.vkNative) // (port 8501: not when Vulkan itself started above)
+    if (g_gpuDriver[0] && !C.vkNative && !C.d3d9Native) // (port 8501: not when Vulkan itself started above; 10513: nor DIRECTX 9)
     {
         C.win = SDL_CreateWindow(C.title, width, height, wf & ~SDL_WINDOW_OPENGL);
         if (C.win && ps2x::glgpu::start(C.win, g_gpuDriver, (C.flags & FLAG_VSYNC_HINT) != 0))
@@ -911,14 +1002,19 @@ void app::InitWindow(int width, int height, const char *title)
             g_gpuDriver[0] = 0;
         }
     }
-    if (C.vkNative) // port 8501 (started above)
+    if (C.vkNative || C.d3d9Native) // port 8501 / 10513 (started above)
         ;
     else if (C.gpu)
     {
         C.winId = SDL_GetWindowID(C.win);
         applyImportedIcon7404(C.win); // port 7404
         C.ready = true;
-        if (!ps2x::gfxogl::init(ps2x::glgpu::getProc, width, height))
+        void *(*getProc10511)(const char *) = ps2x::glgpu::getProc;
+#if !defined(PS2X_LAUNCHER_9624)
+        if (pxrGpuBase10511(getProc10511)) // port 10511 (test switch PS2X_10511_ON=1): through the shared base too
+            getProc10511 = pxrGlProc;
+#endif
+        if (!ps2x::gfxogl::init(getProc10511, width, height))
         {
             std::fprintf(stderr, "[window] port 6622: the drawing layer could not start on %s\n", ps2x::glgpu::driverName());
             C.ready = false;
@@ -991,8 +1087,15 @@ void app::InitWindow(int width, int height, const char *title)
         applyImportedIcon7404(C.win); // port 7404
         C.ready = true;
         SDL_GL_SetSwapInterval((C.flags & FLAG_VSYNC_HINT) ? 1 : 0);
+        // port 10510: the game's OpenGL through the shared renderer base (its OpenGL backend on this context), as native
+        // VULKAN goes onto Vulkan; PS2X_10510_OFF=1 (or the base can't start): straight to the driver as before
+        void *(*getProc10510)(const char *) = reinterpret_cast<void *(*)(const char *)>(SDL_GL_GetProcAddress);
+#if !defined(PS2X_LAUNCHER_9624) // (the launcher's ImGui draws with OpenGL itself: the launcher stays on the driver)
+        if (pxrGlBase10510(getProc10510))
+            getProc10510 = pxrGlProc;
+#endif
         // (InitWindow: rlglInit + SetupViewport at the asked size, then the built-in font and the shapes texture)
-        if (!ps2x::gfxogl::init(reinterpret_cast<void *(*)(const char *)>(SDL_GL_GetProcAddress), width, height))
+        if (!ps2x::gfxogl::init(getProc10510, width, height))
         {
             std::fprintf(stderr, "[window] port 6612: the drawing layer could not start on this OpenGL context\n");
             C.ready = false;
@@ -1025,6 +1128,9 @@ void app::CloseWindow()
         ps2x::glgpu::stop();
     C.gpu = false;
 #endif
+    if (C.d3d9Native) // port 10513
+        pxrD3d9Stop10513();
+    C.d3d9Native = false;
     for (int i = 0; i < kMaxPads; ++i)
         if (C.pad[i])
         {

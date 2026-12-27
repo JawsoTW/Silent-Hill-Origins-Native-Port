@@ -1,0 +1,5 @@
+# port 12601: the spots the fix checks need (fix_checks.txt), run by autotest_fixes_<renderer>.bat (and in spots_quick).
+# <id> <script> <pictures along the way>
+start
+hospital spot_status.txt status_start pause status_pause status_walk
+puzzle_elevator spot_status_door.txt ride1 ride2 ride3 ride4 arrived status_door status_door2 status_door3

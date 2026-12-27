@@ -58,12 +58,13 @@ file(COPY "${PS2X_LIBRW_DIR}/rw.h" DESTINATION "${PS2X_LIBRW_GL3_DIR}")
 file(COPY "${PS2X_LIBRW_DIR}/src" DESTINATION "${PS2X_LIBRW_GL3_DIR}"
     PATTERN "gl3device.cpp" EXCLUDE
     PATTERN "gl3immed.cpp" EXCLUDE
+    PATTERN "gl3raster.cpp" EXCLUDE # (port 11760)
     PATTERN "glad.c" EXCLUDE
     PATTERN "glad.h" EXCLUDE)
 
 # port 13901: the OpenGL loader is our own glad for OpenGL 4.6 core (cmake/librw_glad46: glad 0.1.36, the same
 # extensions and librw's own changes made again), not librw's 3.3 one, so every OpenGL 4.6 call can be named; asked
-# for 3.3 it loads exactly what librw's did. PS2X_13901_OFF=ON at cmake: librw's own, as before
+# for 3.3 (librw on the shared base) it loads exactly what librw's did. PS2X_13901_OFF=ON at cmake: librw's own, as before
 option(PS2X_13901_OFF "port 13901 off: librw's own OpenGL 3.3 loader" OFF)
 foreach(f glad.c glad.h)
     if(PS2X_13901_OFF)
@@ -75,7 +76,103 @@ foreach(f glad.c glad.h)
     ps2x_librw_write("${PS2X_LIBRW_GL3_DIR}/src/gl/glad/${f}" "${t}")
 endforeach()
 
+# port 11760: TEXTURE QUALITY SHARP: the small copies (mipmaps) librw makes itself for an RGBA 8-bit texture
+# (AUTOMIPMAP) made by ps2x_texq_11760.c instead (linear light, weighted by alpha); ORIGINAL, other formats, or no
+# memory: glGenerateMipmap, as before
+file(READ "${PS2X_LIBRW_DIR}/src/gl/gl3raster.cpp" t)
+ps2x_librw_replace(t "rasterUnlock (port 11760)" "void
+rasterUnlock(Raster *raster, int32 level)
+{" "// port 11760 (ps2x_texq_11760.c): TEXTURE QUALITY SHARP's small copies, uploaded as librw uploads a level
+extern \"C\" int ps2xTexQ11760Mips(const unsigned char *rgba, int w, int h,
+	void (*put)(int level, int w, int h, const unsigned char *rgba, void *user), void *user);
+static void
+ps2xTexQ11760PutGl(int level, int w, int h, const unsigned char *rgba, void *user)
+{
+	Gl3Raster *natras = (Gl3Raster*)user;
+	glTexImage2D(GL_TEXTURE_2D, level, natras->internalFormat, w, h, 0, natras->format, natras->type, rgba);
+}
+
+void
+rasterUnlock(Raster *raster, int32 level)
+{")
+ps2x_librw_replace(t "rasterUnlock's mipmaps (port 11760)" "			if(level == 0 && natras->autogenMipmap)
+				glGenerateMipmap(GL_TEXTURE_2D);" "			if(level == 0 && natras->autogenMipmap &&
+			   (natras->isCompressed || natras->format != GL_RGBA || natras->type != GL_UNSIGNED_BYTE ||
+			    ps2xTexQ11760Mips((const unsigned char*)raster->pixels, raster->width, raster->height,
+			                      ps2xTexQ11760PutGl, natras) == 0))
+				glGenerateMipmap(GL_TEXTURE_2D);")
+ps2x_librw_write("${PS2X_LIBRW_GL3_DIR}/src/gl/gl3raster.cpp" "${t}")
+
 file(READ "${PS2X_LIBRW_DIR}/src/gl/gl3device.cpp" t)
+# port 11740: TEXTURE FILTERING (PC SETTINGS): setFilterMode uses the option's anisotropy for the smooth (linear)
+# filters (ps2x_aniso_11740.c; OFF = the texture's own, as before), clamped to the GPU's most, and sets it whenever the
+# bound raster's record differs (librw set it only when the filter changed as well, so a change never reached a
+# texture already set). PS2X_11740_OFF=1: the texture's own, as before
+ps2x_librw_replace(t "setFilterMode (port 11740)" "static void
+setFilterMode(uint32 stage, int32 filter, int32 maxAniso = 1)
+{
+	if(rwStateCache.texstage[stage].filter != (Texture::FilterMode)filter){
+		rwStateCache.texstage[stage].filter = (Texture::FilterMode)filter;
+		Raster *raster = rwStateCache.texstage[stage].raster;
+		if(raster){
+			Gl3Raster *natras = PLUGINOFFSET(Gl3Raster, rwStateCache.texstage[stage].raster, nativeRasterOffset);
+			if(natras->filterMode != filter){
+				setActiveTexture(stage);
+				if(natras->autogenMipmap || natras->numLevels > 1){
+					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filterConvMap_MIP[filter]);
+					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filterConvMap_NoMIP[filter]);
+				}else{
+					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filterConvMap_NoMIP[filter]);
+					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filterConvMap_NoMIP[filter]);
+				}
+				natras->filterMode = filter;
+			}
+			if(natras->maxAnisotropy != maxAniso){
+				setActiveTexture(stage);
+				glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, (float)maxAniso);
+				natras->maxAnisotropy = maxAniso;
+			}
+		}
+	}
+}" "extern \"C\" int ps2xAniso11740For(int texAniso, int linear); // port 11740 (ps2x_aniso_11740.c)
+static void
+setFilterMode(uint32 stage, int32 filter, int32 maxAniso = 1)
+{
+	// port 11740: TEXTURE FILTERING: the option's anisotropy for the smooth filters (LINEAR, MIPLINEAR,
+	// LINEARMIPLINEAR: even numbers), never above the GPU's most; nearest ones keep the texture's own
+	maxAniso = ps2xAniso11740For(maxAniso, filter > 0 && (filter & 1) == 0);
+	if(maxAnisotropy >= 1.0f && maxAniso > (int32)maxAnisotropy)
+		maxAniso = (int32)maxAnisotropy;
+	if(maxAniso < 1)
+		maxAniso = 1;
+	Raster *raster = rwStateCache.texstage[stage].raster;
+	if(rwStateCache.texstage[stage].filter != (Texture::FilterMode)filter){
+		rwStateCache.texstage[stage].filter = (Texture::FilterMode)filter;
+		if(raster){
+			Gl3Raster *natras = PLUGINOFFSET(Gl3Raster, raster, nativeRasterOffset);
+			if(natras->filterMode != filter){
+				setActiveTexture(stage);
+				if(natras->autogenMipmap || natras->numLevels > 1){
+					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filterConvMap_MIP[filter]);
+					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filterConvMap_NoMIP[filter]);
+				}else{
+					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filterConvMap_NoMIP[filter]);
+					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filterConvMap_NoMIP[filter]);
+				}
+				natras->filterMode = filter;
+			}
+		}
+	}
+	// (port 11740: out of the filter check: the raster's own record says whether it is set already)
+	if(raster){
+		Gl3Raster *natras = PLUGINOFFSET(Gl3Raster, raster, nativeRasterOffset);
+		if(natras->maxAnisotropy != maxAniso){
+			setActiveTexture(stage);
+			glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, (float)maxAniso);
+			natras->maxAnisotropy = maxAniso;
+		}
+	}
+}")
 ps2x_librw_rename_glad(t)
 ps2x_librw_replace(t "openGLFW"
 "static int

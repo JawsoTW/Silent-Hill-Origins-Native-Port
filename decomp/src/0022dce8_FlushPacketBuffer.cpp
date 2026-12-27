@@ -15,6 +15,7 @@
 //    pointers move on from *0x6B3EE4 / *0x6B3EE8 / *0x6B3EEC / *0x6B3EF4, which are cleared.
 // Then the queued kicks run (0x22D380) as above.
 #include "ps2x_decomp.h"
+#include "ps2x_pkt_12408.h" // port 12408
 
 PS2X_DECOMP(0x22DCE8, FlushPacketBuffer, ps2x_decomp::Calls)
 {
@@ -97,10 +98,15 @@ PS2X_DECOMP(0x22DCE8, FlushPacketBuffer, ps2x_decomp::Calls)
         }
         g.st32(0x1000E010u, 0x100u); // D_STAT: clear channel 8
         const uint32_t start = g.ld32(kBufStart), ramEnd = g.ld32(kRamEnd);
-        g.st32(0x1000D080u, start);       // SADR
-        g.st32(0x1000D010u, ramEnd);      // MADR
-        g.st32(0x1000D020u, bytes >> 4);  // QWC
-        g.st32(0x1000D000u, 0x100u);      // CHCR: start
+        if (ps2x_pkt_12408::halvesInRam()) // port 12408: the halves are in main RAM: copied, no scratchpad DMA
+            ps2x_pkt_12408::copyHalf(g, start, ramEnd, bytes);
+        else
+        {
+            g.st32(0x1000D080u, start);       // SADR
+            g.st32(0x1000D010u, ramEnd);      // MADR
+            g.st32(0x1000D020u, bytes >> 4);  // QWC
+            g.st32(0x1000D000u, 0x100u);      // CHCR: start
+        }
         setReg(ctx, 6, 0x100u);           // a2 / a3 / t0 as the game leaves them
         setReg(ctx, 7, ramEnd);
         setReg(ctx, 8, start);
@@ -108,7 +114,7 @@ PS2X_DECOMP(0x22DCE8, FlushPacketBuffer, ps2x_decomp::Calls)
         const uint32_t tag = g.ld32(0x6B4164u); // (always 0 here: cleared above)
         if (tag != 0)
         {
-            if ((tag & 0xFFFFC000u) == 0x70000000u)
+            if (ps2x_pkt_12408::insideHalves(tag))
             {
                 g.st32(0x6B4164u, (ramEnd + (tag - start)) | 0x20000000u);
                 newRamEnd = g.ld32(kRamEnd);

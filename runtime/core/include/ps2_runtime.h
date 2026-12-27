@@ -181,6 +181,8 @@ public:
     // Returns the heap base for the guest.
     uint32_t setupGuestHeapFromGuest(uint32_t base, uint32_t limit);
     uint32_t guestOwnHeapLimit() const;
+    // port 12100: [base, end) of PS2 RAM (the game heap's old range, empty since 9713) added to the runtime's heap
+    void addGuestHeapRange12100(uint32_t base, uint32_t end);
     // the main thread's stack (SetupThread): callback stacks must not be carved out of it
     void setMainThreadStack(uint32_t top, uint32_t size);
 

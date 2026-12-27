@@ -24,6 +24,13 @@ inline uint32_t ps2xRamOff9711(uint32_t addr)
     const uint32_t o = addr & 0x0FFFFFFFu;
     return o < g_ps2xRamBytes9711 ? o : (addr & PS2_RAM_MASK);
 }
+// port 12100: no PS2 size limits left in the native pieces (native/ps2x_limits_12100.h); 0 when PS2X_12100_OFF=1
+extern "C" int g_ps2xLimits12100;
+// port 12100: a guest address as an offset for the debug / log readers: the window rule, or the old 32 MB wrap when off
+inline uint32_t ps2xGuestOff12100(uint32_t addr)
+{
+    return g_ps2xLimits12100 ? ps2xRamOff9711(addr) : (addr & PS2_RAM_MASK); // PS2-LIMIT-KEPT: the old size only with PS2X_12100_OFF=1
+}
 constexpr uint32_t PS2_SCRATCHPAD_BASE = 0x70000000;
 constexpr uint32_t PS2_SCRATCHPAD_ALIAS_BASE = 0xF0000000;
 constexpr uint32_t PS2_SCRATCHPAD_SIZE = 16u * 1024u;  // 16KB

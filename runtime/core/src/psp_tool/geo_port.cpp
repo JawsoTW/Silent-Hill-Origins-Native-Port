@@ -2,7 +2,10 @@
 #include "geo.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
 #include <set>
+#include <unordered_map>
 
 namespace pt
 {
@@ -584,6 +587,597 @@ static NP sector_for(const NP &world, const V3 &p)
     return best;
 }
 
+// ---------------------------------------------------------------------------------------------- port 9800
+// PSP GEOMETRY ported PARTS of PSP objects: a triangle was kept only when its 3 corners were off the PS2 surface AND
+// inside a leftover group's box, so a PSP object the PS2 has a different version of came out as the PSP-only part
+// (ho_1_hallway1: the PSP's 3-drawer filing cabinet, the PS2's 2-drawer one -> the top drawer's front faces hanging
+// in the air) and a prop crossing its group's box came out cut (the phonebook on that cabinet: 3 of 6 triangles,
+// the stretched tan triangle). Now the kept triangles are grown to whole objects: the PSP triangles joined by shared
+// corner positions (round3, all textures). An object is
+//   - dropped when 30% or more of its area is "covered" (the triangle's 3 corners and middle each within TOL of a
+//     PS2 triangle facing the same way: the PS2 has that surface, so its own version of the object) or 25% or more
+//     lies in a group the PS2 rebuilt (rebuilt_on_ps2, left out before too). A prop standing on a floor only has its
+//     underside covered (the iron lungs' wheels: 3-12%; the cabinet: 50%);
+//   - else whole: every triangle of it that is not covered, also outside the group's box;
+//   - as before when it is more than 6 m across (props joined to a room's walls or floor: a room's shell).
+// PSP_TOOL_9800_OFF=1: as before, byte for byte.
+static bool on_9800()
+{
+    static int v = -1;
+    if (v < 0)
+    {
+        const char *e = std::getenv("PSP_TOOL_9800_OFF");
+        v = (e && e[0] == '1') ? 0 : 1;
+    }
+    return v == 1;
+}
+
+static const double SHARE_9800 = 0.30, REBUILT_9800 = 0.25, SIDE_9800 = 6.0;
+
+static bool unit_normal_9800(const V3 &a, const V3 &b, const V3 &c, V3 &n)
+{
+    double u[3], v[3];
+    for (int j = 0; j < 3; j++)
+    {
+        u[j] = b[j] - a[j];
+        v[j] = c[j] - a[j];
+    }
+    n[0] = u[1] * v[2] - u[2] * v[1];
+    n[1] = u[2] * v[0] - u[0] * v[2];
+    n[2] = u[0] * v[1] - u[1] * v[0];
+    double l = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (l <= 1e-12)
+        return false;
+    for (int j = 0; j < 3; j++)
+        n[j] /= l;
+    return true;
+}
+
+static double area_9800(const V3 &a, const V3 &b, const V3 &c)
+{
+    V3 n;
+    double u[3], v[3];
+    for (int j = 0; j < 3; j++)
+    {
+        u[j] = b[j] - a[j];
+        v[j] = c[j] - a[j];
+    }
+    n[0] = u[1] * v[2] - u[2] * v[1];
+    n[1] = u[2] * v[0] - u[0] * v[2];
+    n[2] = u[0] * v[1] - u[1] * v[0];
+    return 0.5 * std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+}
+
+// TriGrid::near, counting only PS2 triangles facing the same way as n (|cos| >= 0.9)
+static bool near_facing_9800(const TriGrid &grid, const V3 &p, const V3 &n, double tol)
+{
+    double t2 = tol * tol;
+    int64_t k0 = py_floor(p[0] / grid.cell), k1 = py_floor(p[1] / grid.cell), k2 = py_floor(p[2] / grid.cell);
+    for (int dx = -1; dx <= 1; dx++)
+        for (int dy = -1; dy <= 1; dy++)
+            for (int dz = -1; dz <= 1; dz++)
+            {
+                auto it = grid.g.find({k0 + dx, k1 + dy, k2 + dz});
+                if (it == grid.g.end())
+                    continue;
+                for (uint32_t ti : it->second)
+                {
+                    const Tri &t = grid.tris[ti];
+                    V3 m;
+                    if (!unit_normal_9800(t[0], t[1], t[2], m))
+                        continue;
+                    if (std::fabs(m[0] * n[0] + m[1] * n[1] + m[2] * n[2]) < 0.9)
+                        continue;
+                    try
+                    {
+                        if (pt_tri(p, t[0], t[1], t[2]) <= t2)
+                            return true;
+                    }
+                    catch (PyError &e)
+                    {
+                        if (e.kind != Exc::ZeroDiv)
+                            throw;
+                    }
+                }
+            }
+    return false;
+}
+
+static bool covered_9800(const TriGrid &grid, const V3 &a, const V3 &b, const V3 &c)
+{
+    V3 n;
+    if (!unit_normal_9800(a, b, c, n))
+        return false;
+    V3 mid = {(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3, (a[2] + b[2] + c[2]) / 3};
+    return near_facing_9800(grid, a, n, TOL) && near_facing_9800(grid, b, n, TOL) && near_facing_9800(grid, c, n, TOL) &&
+           near_facing_9800(grid, mid, n, TOL);
+}
+
+static int find_9800(std::vector<int> &par, int x)
+{
+    while (par[x] != x)
+    {
+        par[x] = par[par[x]];
+        x = par[x];
+    }
+    return x;
+}
+
+// port 9802 (12-17, F9 01 in ho_1_hallway1 with 9800: "there's still a newspaper in that hallway"): 9800 left
+// the PSP's cabinet out (the PS2 has its own, lower) but kept the phonebook lying on the PSP cabinet's top, 0.57 m
+// above the PS2 cabinet, so it floated. Now a kept object (at most 3 m across) whose box touches (2 cm) an object
+// 9800 left out goes with it, and so on through what touches that (the telephone on a wall-phone base the PS2 has,
+// a drink machine's part). PSP_TOOL_9802_OFF=1: this part off (both off: as 9800 + 9801).
+// port 9802, second part (12-17, F9 02 in ho_1_elevator: "on the elevator there are wires but there is no panel"): the
+// PSP's extra wall panel there is 5 pieces; psp_props picked corners of 2 of them (the wires), 9800 made those 2
+// whole, and the other 3 (the panel's plates) had no picked corner, so they stayed out. Now a PSP object no corner
+// of which was picked, at most 1 m across, less than 30% covered by the PS2 and not in a group the PS2 rebuilt,
+// whose box touches (2 cm) a kept object (at most 3 m across) and no left-out one, is kept too (its uncovered
+// triangles, as 9800), and so on (chair and bed legs, the iron lungs' feet). PSP_TOOL_9802_ADD_OFF=1: this part off.
+static bool on_9802()
+{
+    static int v = -1;
+    if (v < 0)
+    {
+        const char *e = std::getenv("PSP_TOOL_9802_OFF");
+        v = (e && e[0] == '1') ? 0 : 1;
+    }
+    return v == 1;
+}
+static bool on_9802_add()
+{
+    static int v = -1;
+    if (v < 0)
+    {
+        const char *e = std::getenv("PSP_TOOL_9802_ADD_OFF");
+        v = (e && e[0] == '1') ? 0 : 1;
+    }
+    return v == 1;
+}
+static const double TOUCH_9802 = 0.02, SIDE_9802 = 3.0, ADDSIDE_9802 = 1.0;
+
+// port 9803 (12-17 after 9802, F9 01 in ho_1_elevator: "the panel doesn't show through the wall, only the
+// wires"): the PSP's extra elevator panel is a box mounted 0.15 m behind where the PS2's car wall is, so in the PS2
+// room the box (1.5 of its 1.9 square metres) is inside the wall and only its edges and wires poke out. Now kept props
+// are joined into groups by touching boxes (2 cm, each at most 3 m across) and a group with 25% or more of its area
+// behind the PS2 level is left out whole. "Behind": a triangle's middle lies more than 1 cm on the back side of the
+// nearest PS2 level triangle (within 0.5 m, the middle inside it seen along its normal); a PS2 triangle's front is the
+// side its corners' stored normals point to (triangles whose normals don't agree with their shape are not used).
+// PSP_TOOL_9803_OFF=1: as 9802.
+static bool on_9803()
+{
+    static int v = -1;
+    if (v < 0)
+    {
+        const char *e = std::getenv("PSP_TOOL_9803_OFF");
+        v = (e && e[0] == '1') ? 0 : 1;
+    }
+    return v == 1;
+}
+static const double BEHIND_9803 = 0.25, REACH_9803 = 0.5, BACK_9803 = 0.01;
+
+static inline V3 sub_9803(const V3 &a, const V3 &b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
+static inline double dot_9803(const V3 &a, const V3 &b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+struct OTri9803
+{
+    V3 a, b, c, n, lo, hi;
+};
+static thread_local const std::vector<OTri9803> *t_level_9803 = nullptr; // the PS2 world psp_props is working on
+
+// the PS2 world's level triangles (its sectors' native meshes: per batch the positions (V3 / V4-32), then the normals
+// (V3-8)), each with its front side's unit normal
+static void oriented_level_9803(const Bytes &ps2_world, std::vector<OTri9803> &out)
+{
+    NP world;
+    try
+    {
+        world = Node::parse1(ps2_world, false);
+    }
+    catch (...)
+    {
+        return;
+    }
+    for (auto &sec : world_sectors(world))
+    {
+        NP ext = sec->find(0x03);
+        NP natn = ext ? ext->find(0x510) : NP();
+        if (!natn)
+            continue;
+        const Bytes &nat = natn->data;
+        if (nat.size() < 16 || u32(nat, 12) != 4)
+            continue;
+        int64_t o = 16;
+        while (o + 8 <= (int64_t)nat.size())
+        {
+            uint32_t size = u32(nat, o);
+            o += 8;
+            int64_t ms = o, me = std::min<int64_t>(o + (int64_t)size, (int64_t)nat.size());
+            o = ms + (int64_t)size;
+            std::vector<V3> pos;
+            auto vif = [&](int64_t s0, int64_t e0) {
+                int64_t q = s0;
+                while (q + 4 <= e0)
+                {
+                    uint32_t code = u32(nat, q);
+                    q += 4;
+                    uint32_t cmd = (code >> 24) & 0x7f, num = (code >> 16) & 0xff, imm = code & 0xffff;
+                    if ((cmd & 0x60) == 0x60)
+                    {
+                        uint32_t vn = (cmd >> 2) & 3, vl = cmd & 3;
+                        int64_t n = num ? num : 256;
+                        int64_t sz = (n * (32 >> vl) * (vn + 1) + 31) / 32 * 4;
+                        if (q + sz > e0)
+                            return;
+                        if (vl == 0 && (vn == 2 || vn == 3))
+                        {
+                            pos.clear();
+                            int64_t st = 4 * (vn + 1);
+                            for (int64_t k = 0; k < n; k++)
+                                pos.push_back({f32(nat, q + st * k), f32(nat, q + st * k + 4), f32(nat, q + st * k + 8)});
+                        }
+                        else if (vl == 2 && vn == 2 && (int64_t)pos.size() == n)
+                        {
+                            for (int64_t k = 0; k + 2 < n; k++)
+                            {
+                                const V3 &a = pos[(size_t)k], &b = pos[(size_t)k + 1], &c = pos[(size_t)k + 2];
+                                V3 u = sub_9803(b, a), w = sub_9803(c, a);
+                                V3 g = {u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]};
+                                double gl = std::sqrt(dot_9803(g, g));
+                                if (gl < 1e-9)
+                                    continue;
+                                V3 sn = {0, 0, 0};
+                                for (int j = 0; j < 3; j++)
+                                    for (int c3 = 0; c3 < 3; c3++)
+                                        sn[c3] += (double)(signed char)nat[(size_t)(q + 3 * (k + j) + c3)] / 127.0;
+                                double sl = std::sqrt(dot_9803(sn, sn));
+                                if (sl < 1e-6)
+                                    continue;
+                                double cs = dot_9803(g, sn) / (gl * sl);
+                                if (std::fabs(cs) < 0.5)
+                                    continue; // the stored normals don't agree with the shape: not used
+                                OTri9803 t;
+                                t.a = a;
+                                t.b = b;
+                                t.c = c;
+                                for (int j = 0; j < 3; j++)
+                                {
+                                    t.n[j] = (cs < 0 ? -g[j] : g[j]) / gl;
+                                    t.lo[j] = std::min(a[j], std::min(b[j], c[j])) - REACH_9803;
+                                    t.hi[j] = std::max(a[j], std::max(b[j], c[j])) + REACH_9803;
+                                }
+                                out.push_back(t);
+                            }
+                        }
+                        q += sz;
+                    }
+                    else if (cmd == 0x20)
+                        q += 4;
+                    else if (cmd == 0x30 || cmd == 0x31)
+                        q += 16;
+                    else if (cmd == 0x4a)
+                        q += (int64_t)(num ? num : 256) * 8;
+                    else if (cmd == 0x50 || cmd == 0x51)
+                        q += (int64_t)(imm ? imm : 65536) * 16;
+                }
+            };
+            int64_t t = ms;
+            for (int it = 0; it < 100000; it++)
+            {
+                if (t + 16 > me)
+                    break;
+                uint32_t lo = u32(nat, t), hi = u32(nat, t + 4);
+                uint32_t qwc = lo & 0xffff, tid = (lo >> 28) & 7, addr = hi & 0x7fffffff;
+                vif(t + 8, t + 16);
+                if (tid == 0 || tid == 3)
+                {
+                    vif(ms + addr, std::min<int64_t>(ms + addr + 16 * (int64_t)qwc, me));
+                    t += 16;
+                }
+                else
+                {
+                    vif(t + 16, std::min<int64_t>(t + 16 + 16 * (int64_t)qwc, me));
+                    t += 16 + 16 * (int64_t)qwc;
+                }
+                if (tid == 0 || tid == 6 || tid == 7)
+                    break;
+            }
+        }
+    }
+}
+
+// a point behind the PS2 level: on the back side (more than 1 cm) of the nearest level triangle it lies over
+static bool behind_9803(const std::vector<OTri9803> &level, const V3 &p)
+{
+    double best = 1e30;
+    bool back = false;
+    for (const OTri9803 &t : level)
+    {
+        if (p[0] < t.lo[0] || p[0] > t.hi[0] || p[1] < t.lo[1] || p[1] > t.hi[1] || p[2] < t.lo[2] || p[2] > t.hi[2])
+            continue;
+        double d = dot_9803(sub_9803(p, t.a), t.n);
+        if (std::fabs(d) > REACH_9803 || std::fabs(d) >= best)
+            continue;
+        V3 q = {p[0] - d * t.n[0], p[1] - d * t.n[1], p[2] - d * t.n[2]};
+        const V3 *e[3][2] = {{&t.a, &t.b}, {&t.b, &t.c}, {&t.c, &t.a}};
+        bool in = true;
+        for (int k = 0; k < 3 && in; k++)
+        {
+            V3 u = sub_9803(*e[k][1], *e[k][0]), w = sub_9803(q, *e[k][0]);
+            V3 cr = {u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]};
+            if (dot_9803(cr, t.n) < -1e-9)
+                in = false;
+        }
+        if (!in)
+            continue;
+        best = std::fabs(d);
+        back = d < -BACK_9803;
+    }
+    return back;
+}
+
+// per mesh, per strip triangle i (vs[i], vs[i+1], vs[i+2]): 1 = kept
+static std::vector<std::vector<char>> whole_objects_9800(const std::vector<std::pair<Bytes, Strip>> &meshes,
+                                                         const std::unordered_set<V3, V3Hash> &inside,
+                                                         const TriGrid &grid, const std::vector<Group> &rebuilt)
+{
+    struct T
+    {
+        size_t mesh, i;
+        int corner[3];
+        bool old;
+        V3 p[3];
+    };
+    std::vector<std::vector<char>> keep(meshes.size());
+    std::unordered_map<V3, int, V3Hash> id;
+    std::vector<T> tris;
+    for (size_t mi = 0; mi < meshes.size(); mi++)
+    {
+        const Strip &vs = meshes[mi].second;
+        keep[mi].assign(vs.size(), 0);
+        for (size_t i = 0; i + 2 < vs.size(); i++)
+        {
+            V3 k[3] = {round3(vs[i].p), round3(vs[i + 1].p), round3(vs[i + 2].p)};
+            if (k[0] == k[1] || k[1] == k[2] || k[0] == k[2])
+                continue;
+            T t;
+            t.mesh = mi;
+            t.i = i;
+            t.old = inside.count(k[0]) && inside.count(k[1]) && inside.count(k[2]);
+            for (int j = 0; j < 3; j++)
+            {
+                auto it = id.find(k[j]);
+                if (it == id.end())
+                    it = id.emplace(k[j], (int)id.size()).first;
+                t.corner[j] = it->second;
+                t.p[j] = vs[i + j].p;
+            }
+            tris.push_back(t);
+        }
+    }
+    std::vector<int> par(id.size());
+    for (size_t x = 0; x < par.size(); x++)
+        par[x] = (int)x;
+    for (auto &t : tris)
+    {
+        int r = find_9800(par, t.corner[0]);
+        par[find_9800(par, t.corner[1])] = r;
+        r = find_9800(par, t.corner[0]);
+        par[find_9800(par, t.corner[2])] = r;
+    }
+    std::unordered_map<int, std::vector<size_t>> objects;
+    std::vector<int> order; // objects by first triangle
+    for (size_t ti = 0; ti < tris.size(); ti++)
+    {
+        int r = find_9800(par, tris[ti].corner[0]);
+        auto it = objects.find(r);
+        if (it == objects.end())
+        {
+            order.push_back(r);
+            it = objects.emplace(r, std::vector<size_t>()).first;
+        }
+        it->second.push_back(ti);
+    }
+    // each object: its box, whether psp_props picked any of it, its covered / rebuilt shares, its covered triangles
+    enum
+    {
+        NONE_9802,
+        SHELL_9802,
+        DROPPED_9802,
+        KEPT_9802,
+        ADDED_9802
+    };
+    struct Obj
+    {
+        int state;
+        bool any_old;
+        V3 lo, hi;
+        double side, cov, reb;
+        std::vector<char> covered;
+    };
+    const bool more = on_9802() || on_9802_add();
+    std::vector<Obj> objs(order.size());
+    for (size_t oi = 0; oi < order.size(); oi++)
+    {
+        const std::vector<size_t> &list = objects[order[oi]];
+        Obj &o = objs[oi];
+        bool any_old = false;
+        V3 lo = {1e30, 1e30, 1e30}, hi = {-1e30, -1e30, -1e30};
+        for (size_t ti : list)
+        {
+            const T &t = tris[ti];
+            any_old = any_old || t.old;
+            for (int c = 0; c < 3; c++)
+                for (int j = 0; j < 3; j++)
+                {
+                    lo[j] = std::min(lo[j], t.p[c][j]);
+                    hi[j] = std::max(hi[j], t.p[c][j]);
+                }
+        }
+        o.any_old = any_old;
+        o.lo = lo;
+        o.hi = hi;
+        o.side = std::max(std::max(hi[0] - lo[0], hi[1] - lo[1]), hi[2] - lo[2]);
+        o.cov = o.reb = 0;
+        o.state = NONE_9802;
+        if (!any_old && !(more && o.side <= ADDSIDE_9802))
+            continue; // not a prop psp_props picked: left out, as before (9802: unless it joins one below)
+        if (any_old && o.side > SIDE_9800)
+        {
+            o.state = SHELL_9802;
+            continue;
+        }
+        double all = 0, cov = 0, reb = 0;
+        o.covered.assign(list.size(), 0);
+        for (size_t k = 0; k < list.size(); k++)
+        {
+            const T &t = tris[list[k]];
+            double a = area_9800(t.p[0], t.p[1], t.p[2]);
+            all += a;
+            o.covered[k] = covered_9800(grid, t.p[0], t.p[1], t.p[2]) ? 1 : 0;
+            if (o.covered[k])
+                cov += a;
+            if (!t.old)
+            {
+                V3 m = {(t.p[0][0] + t.p[1][0] + t.p[2][0]) / 3, (t.p[0][1] + t.p[1][1] + t.p[2][1]) / 3,
+                        (t.p[0][2] + t.p[1][2] + t.p[2][2]) / 3};
+                for (auto &g : rebuilt)
+                {
+                    bool in = true;
+                    for (int j = 0; j < 3; j++)
+                        if (!(g.lo[j] - 1e-3 <= m[j] && m[j] <= g.hi[j] + 1e-3))
+                            in = false;
+                    if (in)
+                    {
+                        reb += a;
+                        break;
+                    }
+                }
+            }
+        }
+        if (all <= 0)
+            all = 1e-9;
+        o.cov = cov / all;
+        o.reb = reb / all;
+        if (any_old)
+            o.state = (o.cov >= SHARE_9800 || o.reb >= REBUILT_9800) ? DROPPED_9802 : KEPT_9802; // dropped: the PS2 has its own version
+    }
+    auto touch = [&](const Obj &a, const Obj &b) {
+        for (int j = 0; j < 3; j++)
+            if (!(a.lo[j] <= b.hi[j] + TOUCH_9802 && b.lo[j] <= a.hi[j] + TOUCH_9802))
+                return false;
+        return true;
+    };
+    if (on_9802()) // port 9802: a kept object goes with a left-out one it touches
+        for (bool ch = true; ch;)
+        {
+            ch = false;
+            for (size_t a = 0; a < objs.size(); a++)
+            {
+                if (objs[a].state != KEPT_9802 || objs[a].side > SIDE_9802)
+                    continue;
+                for (size_t b = 0; b < objs.size(); b++)
+                    if (b != a && objs[b].state == DROPPED_9802 && objs[b].side <= SIDE_9802 && touch(objs[a], objs[b]))
+                    {
+                        objs[a].state = DROPPED_9802;
+                        ch = true;
+                        break;
+                    }
+            }
+        }
+    if (on_9802_add()) // port 9802 (second part): a small never-picked object touching a kept one (and no left-out one) joins it
+        for (bool ch = true; ch;)
+        {
+            ch = false;
+            for (size_t a = 0; a < objs.size(); a++)
+            {
+                Obj &o = objs[a];
+                if (o.state != NONE_9802 || o.any_old || o.covered.empty() || o.side > ADDSIDE_9802 || o.cov >= SHARE_9800 ||
+                    o.reb >= REBUILT_9800)
+                    continue;
+                bool kept_next = false, dropped_next = false;
+                for (size_t b = 0; b < objs.size(); b++)
+                {
+                    if (b == a || objs[b].side > SIDE_9802 || !touch(o, objs[b]))
+                        continue;
+                    if (objs[b].state == KEPT_9802 || objs[b].state == ADDED_9802)
+                        kept_next = true;
+                    else if (objs[b].state == DROPPED_9802)
+                        dropped_next = true;
+                }
+                if (kept_next && !dropped_next)
+                {
+                    o.state = ADDED_9802;
+                    ch = true;
+                }
+            }
+        }
+    if (on_9803() && t_level_9803 && !t_level_9803->empty()) // port 9803: groups largely behind the PS2 level left out
+    {
+        std::vector<int> grp(objs.size(), -1);
+        int ng = 0;
+        for (size_t a = 0; a < objs.size(); a++)
+        {
+            if (grp[a] >= 0 || objs[a].side > SIDE_9802 || (objs[a].state != KEPT_9802 && objs[a].state != ADDED_9802))
+                continue;
+            std::vector<size_t> stack{a};
+            grp[a] = ng;
+            while (!stack.empty())
+            {
+                size_t x = stack.back();
+                stack.pop_back();
+                for (size_t b = 0; b < objs.size(); b++)
+                    if (grp[b] < 0 && objs[b].side <= SIDE_9802 &&
+                        (objs[b].state == KEPT_9802 || objs[b].state == ADDED_9802) && touch(objs[x], objs[b]))
+                    {
+                        grp[b] = ng;
+                        stack.push_back(b);
+                    }
+            }
+            ng++;
+        }
+        std::vector<double> gall(ng, 0.0), gback(ng, 0.0);
+        for (size_t oi = 0; oi < objs.size(); oi++)
+        {
+            if (grp[oi] < 0)
+                continue;
+            const std::vector<size_t> &list = objects[order[oi]];
+            for (size_t k = 0; k < list.size(); k++)
+            {
+                if (objs[oi].covered[k])
+                    continue; // (not kept)
+                const T &t = tris[list[k]];
+                double ar = area_9800(t.p[0], t.p[1], t.p[2]);
+                V3 m = {(t.p[0][0] + t.p[1][0] + t.p[2][0]) / 3, (t.p[0][1] + t.p[1][1] + t.p[2][1]) / 3,
+                        (t.p[0][2] + t.p[1][2] + t.p[2][2]) / 3};
+                gall[grp[oi]] += ar;
+                if (behind_9803(*t_level_9803, m))
+                    gback[grp[oi]] += ar;
+            }
+        }
+        for (size_t oi = 0; oi < objs.size(); oi++)
+            if (grp[oi] >= 0 && gall[grp[oi]] > 0 && gback[grp[oi]] / gall[grp[oi]] >= BEHIND_9803)
+                objs[oi].state = DROPPED_9802;
+    }
+    for (size_t oi = 0; oi < order.size(); oi++)
+    {
+        const std::vector<size_t> &list = objects[order[oi]];
+        const Obj &o = objs[oi];
+        if (o.state == SHELL_9802)
+        {
+            for (size_t ti : list)
+                if (tris[ti].old)
+                    keep[tris[ti].mesh][tris[ti].i] = 1;
+        }
+        else if (o.state == KEPT_9802 || o.state == ADDED_9802)
+        {
+            for (size_t k = 0; k < list.size(); k++)
+                if (!o.covered[k])
+                    keep[tris[list[k]].mesh][tris[list[k]].i] = 1;
+        }
+    }
+    return keep;
+}
+
 // ---------------------------------------------------------------------------------------------- one zone
 using Props = ODict<Bytes, std::vector<Run>>; // texture -> runs
 
@@ -684,12 +1278,18 @@ static std::pair<Props, std::vector<Group>> psp_props(const Bytes &b, const std:
         for (auto &q : m.second)
             pts[round3(q.p)] = m.first;
     std::vector<Group> groups;
+    std::vector<Group> rebuilt; // port 9800: the groups the PS2 has its own version of (left out, as before)
     {
         auto lo = leftovers(pts, ps2_shape);
         if (lo)
             for (auto &c : *lo)
-                if (big(c) && !rebuilt_on_ps2(c, ps2_points, pts))
-                    groups.push_back(c);
+                if (big(c))
+                {
+                    if (!rebuilt_on_ps2(c, ps2_points, pts))
+                        groups.push_back(c);
+                    else
+                        rebuilt.push_back(c);
+                }
     }
     TriGrid grid(ps2_shape);
     std::unordered_set<V3, V3Hash> inside;
@@ -707,15 +1307,21 @@ static std::pair<Props, std::vector<Group>> psp_props(const Bytes &b, const std:
             if (in && !grid.near(p, TOL))
                 inside.insert(p);
         }
+    std::vector<std::vector<char>> keep9800; // port 9800: per mesh, per strip triangle: kept
+    if (on_9800())
+        keep9800 = whole_objects_9800(meshes, inside, grid, rebuilt);
     Props out;
-    for (auto &m : meshes)
+    for (size_t mi = 0; mi < meshes.size(); mi++)
     {
+        auto &m = meshes[mi];
         const Strip &vs = m.second;
         std::vector<V3> keys;
         keys.reserve(vs.size());
         for (auto &q : vs)
             keys.push_back(round3(q.p));
         auto keep = [&](int64_t i) {
+            if (!keep9800.empty())
+                return keep9800[mi][(size_t)i] != 0;
             const V3 &a = keys[i], &b_ = keys[i + 1], &c = keys[i + 2];
             if (a == b_ || b_ == c || a == c)
                 return false;
@@ -759,7 +1365,21 @@ static ZoneProps zone_props(const Bytes &name, const Bytes &ps2_data, const Byte
         if (x.world->all_collision())
             continue;
         auto pp = psp_payload(psp_data, pr.second);
+        std::vector<OTri9803> level9803; // port 9803: the PS2 world's level triangles with their front sides
+        if (on_9803())
+        {
+            try
+            {
+                oriented_level_9803(psp_payload(ps2_data, pr.first).second, level9803);
+            }
+            catch (...)
+            {
+                level9803.clear(); // (no PS2 payload: the rule is not used here)
+            }
+        }
+        t_level_9803 = &level9803;
         auto r = psp_props(pp.second, x.world->shape, x.world->points);
+        t_level_9803 = nullptr;
         if (!r.first.empty())
             z.found.push_back({pr.first, std::move(r.first), std::move(r.second)});
     }
@@ -782,6 +1402,252 @@ static std::optional<Bytes> twin_of(const Member &a, const Bytes &ga)
 
 static Bytes white(const Bytes &) { return Bytes(4, '\xff'); }
 static Bytes own_rgba(const Bytes &c) { return c; }
+
+// ---------------------------------------------------------------------------------------------- port 9801
+// PSP GEOMETRY's props in the PS2 level (not its dark twin) were all vertex colour white (255 255 255 255), while the
+// PS2 level around them carries its baked light in its vertex colours (ho_1_hallway1: about 38 of 255), so in dark
+// rooms the props came out several times too bright. Now each prop vertex gets the colour of the PS2 level next to
+// it: of the level's own vertices within 2 m, the 4 with the highest weight (1 / (distance + 0.1), x 0.25 + 0.75 x
+// how much its normal faces the prop vertex's normal), their colours averaged by weight; none within 2 m: the average
+// colour of the sector the prop goes into (none there: the world's; none at all: white). Alpha stays 255. The twin
+// keeps the PSP's own colours (own_rgba), as before. PSP_TOOL_9801_OFF=1: white, as 9800.
+static bool on_9801()
+{
+    static int v = -1;
+    if (v < 0)
+    {
+        const char *e = std::getenv("PSP_TOOL_9801_OFF");
+        v = (e && e[0] == '1') ? 0 : 1;
+    }
+    return v == 1;
+}
+
+struct LevelVert9801
+{
+    V3 p;
+    double n[3];
+    bool has_n;
+    unsigned char c[4];
+};
+
+// the level's vertices of one sector's native data (0x510 payload): per batch the position unpack (V3 / V4-32), then
+// its colour (V4-8) and normal (V3-8) unpacks; a batch whose counts differ is left out
+static void level_verts_9801(const Bytes &nat, std::vector<LevelVert9801> &out)
+{
+    if (nat.size() < 16 || u32(nat, 12) != 4)
+        return;
+    int64_t o = 16;
+    while (o + 8 <= (int64_t)nat.size())
+    {
+        uint32_t size = u32(nat, o);
+        o += 8;
+        int64_t ms = o, me = std::min<int64_t>(o + (int64_t)size, (int64_t)nat.size());
+        o = ms + (int64_t)size;
+        std::vector<V3> pos;
+        std::vector<std::array<unsigned char, 4>> col;
+        std::vector<std::array<double, 3>> nrm;
+        auto flush = [&]() {
+            if (!pos.empty() && col.size() == pos.size())
+                for (size_t k = 0; k < pos.size(); k++)
+                {
+                    LevelVert9801 v;
+                    v.p = pos[k];
+                    v.has_n = nrm.size() == pos.size();
+                    for (int j = 0; j < 3; j++)
+                        v.n[j] = v.has_n ? nrm[k][j] : 0.0;
+                    for (int j = 0; j < 4; j++)
+                        v.c[j] = col[k][j];
+                    out.push_back(v);
+                }
+            pos.clear();
+            col.clear();
+            nrm.clear();
+        };
+        auto vif = [&](int64_t s, int64_t e) {
+            int64_t q = s;
+            while (q + 4 <= e)
+            {
+                uint32_t code = u32(nat, q);
+                q += 4;
+                uint32_t cmd = (code >> 24) & 0x7f, num = (code >> 16) & 0xff, imm = code & 0xffff;
+                if ((cmd & 0x60) == 0x60)
+                {
+                    uint32_t vn = (cmd >> 2) & 3, vl = cmd & 3;
+                    int64_t n = num ? num : 256;
+                    int64_t sz = (n * (32 >> vl) * (vn + 1) + 31) / 32 * 4;
+                    if (q + sz > e)
+                        return;
+                    if (vl == 0 && (vn == 2 || vn == 3))
+                    {
+                        flush();
+                        int64_t st = 4 * (vn + 1);
+                        for (int64_t k = 0; k < n; k++)
+                            pos.push_back({f32(nat, q + st * k), f32(nat, q + st * k + 4), f32(nat, q + st * k + 8)});
+                    }
+                    else if (vl == 2 && vn == 3 && !pos.empty())
+                    {
+                        col.clear();
+                        for (int64_t k = 0; k < n; k++)
+                            col.push_back({(unsigned char)nat[(size_t)(q + 4 * k)], (unsigned char)nat[(size_t)(q + 4 * k + 1)],
+                                           (unsigned char)nat[(size_t)(q + 4 * k + 2)], (unsigned char)nat[(size_t)(q + 4 * k + 3)]});
+                    }
+                    else if (vl == 2 && vn == 2 && !pos.empty())
+                    {
+                        nrm.clear();
+                        for (int64_t k = 0; k < n; k++)
+                        {
+                            std::array<double, 3> a;
+                            for (int j = 0; j < 3; j++)
+                                a[j] = (double)(signed char)nat[(size_t)(q + 3 * k + j)] / 127.0;
+                            nrm.push_back(a);
+                        }
+                    }
+                    q += sz;
+                }
+                else if (cmd == 0x20)
+                    q += 4;
+                else if (cmd == 0x30 || cmd == 0x31)
+                    q += 16;
+                else if (cmd == 0x4a)
+                    q += (int64_t)(num ? num : 256) * 8;
+                else if (cmd == 0x50 || cmd == 0x51)
+                    q += (int64_t)(imm ? imm : 65536) * 16;
+            }
+        };
+        int64_t t = ms;
+        for (int it = 0; it < 100000; it++)
+        {
+            if (t + 16 > me)
+                break;
+            uint32_t lo = u32(nat, t), hi = u32(nat, t + 4);
+            uint32_t qwc = lo & 0xffff, tid = (lo >> 28) & 7, addr = hi & 0x7fffffff;
+            vif(t + 8, t + 16);
+            if (tid == 0 || tid == 3)
+            {
+                vif(ms + addr, std::min<int64_t>(ms + addr + 16 * (int64_t)qwc, me));
+                t += 16;
+            }
+            else
+            {
+                vif(t + 16, std::min<int64_t>(t + 16 + 16 * (int64_t)qwc, me));
+                t += 16 + 16 * (int64_t)qwc;
+            }
+            if (tid == 0 || tid == 6 || tid == 7)
+                break;
+        }
+        flush();
+    }
+}
+
+struct LevelColours9801
+{
+    std::vector<LevelVert9801> verts;
+    std::unordered_map<std::array<int64_t, 3>, std::vector<uint32_t>, TriGrid::KH> grid; // 2 m cells
+    std::unordered_map<Node *, std::array<double, 4>> sector_avg; // r g b count
+    double world_avg[4] = {0, 0, 0, 0};
+};
+
+static void level_colours_9801(const std::vector<NP> &secs, LevelColours9801 &lc)
+{
+    for (auto &s : secs)
+    {
+        NP ext = s->find(0x03);
+        NP nat = ext ? ext->find(0x510) : NP();
+        if (!nat)
+            continue;
+        size_t first = lc.verts.size();
+        level_verts_9801(nat->data, lc.verts);
+        std::array<double, 4> a = {0, 0, 0, 0};
+        for (size_t k = first; k < lc.verts.size(); k++)
+        {
+            for (int j = 0; j < 3; j++)
+                a[j] += lc.verts[k].c[j];
+            a[3] += 1;
+        }
+        lc.sector_avg[s.get()] = a;
+        for (int j = 0; j < 4; j++)
+            lc.world_avg[j] += a[j];
+    }
+    for (uint32_t k = 0; k < (uint32_t)lc.verts.size(); k++)
+    {
+        const V3 &p = lc.verts[k].p;
+        lc.grid[{py_floor(p[0] / 2.0), py_floor(p[1] / 2.0), py_floor(p[2] / 2.0)}].push_back(k);
+    }
+}
+
+static Bytes colour_at_9801(const LevelColours9801 &lc, Node *sector, const PV &q)
+{
+    struct Cand
+    {
+        double w;
+        uint32_t k;
+    };
+    std::vector<Cand> cands;
+    int64_t k0 = py_floor(q.p[0] / 2.0), k1 = py_floor(q.p[1] / 2.0), k2 = py_floor(q.p[2] / 2.0);
+    double nl = std::sqrt(q.n[0] * q.n[0] + q.n[1] * q.n[1] + q.n[2] * q.n[2]);
+    for (int dx = -1; dx <= 1; dx++)
+        for (int dy = -1; dy <= 1; dy++)
+            for (int dz = -1; dz <= 1; dz++)
+            {
+                auto it = lc.grid.find({k0 + dx, k1 + dy, k2 + dz});
+                if (it == lc.grid.end())
+                    continue;
+                for (uint32_t k : it->second)
+                {
+                    const LevelVert9801 &v = lc.verts[k];
+                    double d = std::sqrt((v.p[0] - q.p[0]) * (v.p[0] - q.p[0]) + (v.p[1] - q.p[1]) * (v.p[1] - q.p[1]) +
+                                         (v.p[2] - q.p[2]) * (v.p[2] - q.p[2]));
+                    if (d > 2.0)
+                        continue;
+                    double facing = 1.0;
+                    if (v.has_n && nl > 1e-6)
+                    {
+                        double vl = std::sqrt(v.n[0] * v.n[0] + v.n[1] * v.n[1] + v.n[2] * v.n[2]);
+                        double dot = vl > 1e-6 ? (v.n[0] * q.n[0] + v.n[1] * q.n[1] + v.n[2] * q.n[2]) / (vl * nl) : 0.0;
+                        facing = 0.25 + 0.75 * std::max(0.0, dot);
+                    }
+                    cands.push_back({facing / (d + 0.1), k});
+                }
+            }
+    double r = 255, g = 255, b = 255;
+    if (!cands.empty())
+    {
+        std::sort(cands.begin(), cands.end(), [](const Cand &x, const Cand &y) { return x.w > y.w || (x.w == y.w && x.k < y.k); });
+        size_t n = std::min<size_t>(4, cands.size());
+        double sw = 0, a[3] = {0, 0, 0};
+        for (size_t i = 0; i < n; i++)
+        {
+            const LevelVert9801 &v = lc.verts[cands[i].k];
+            for (int j = 0; j < 3; j++)
+                a[j] += cands[i].w * v.c[j];
+            sw += cands[i].w;
+        }
+        r = a[0] / sw;
+        g = a[1] / sw;
+        b = a[2] / sw;
+    }
+    else
+    {
+        auto it = lc.sector_avg.find(sector);
+        if (it != lc.sector_avg.end() && it->second[3] > 0)
+        {
+            r = it->second[0] / it->second[3];
+            g = it->second[1] / it->second[3];
+            b = it->second[2] / it->second[3];
+        }
+        else if (lc.world_avg[3] > 0)
+        {
+            r = lc.world_avg[0] / lc.world_avg[3];
+            g = lc.world_avg[1] / lc.world_avg[3];
+            b = lc.world_avg[2] / lc.world_avg[3];
+        }
+    }
+    Bytes out(4, '\xff');
+    out[0] = (char)(unsigned char)std::lround(std::max(0.0, std::min(255.0, r)));
+    out[1] = (char)(unsigned char)std::lround(std::max(0.0, std::min(255.0, g)));
+    out[2] = (char)(unsigned char)std::lround(std::max(0.0, std::min(255.0, b)));
+    return out;
+}
 
 static std::pair<std::optional<Bytes>, std::set<Bytes>> port_zone(const Bytes &name, const Bytes &ps2_data, const ZoneProps &zp,
                                                                   const Rename &rename, const Log &log)
@@ -847,6 +1713,10 @@ static std::pair<std::optional<Bytes>, std::set<Bytes>> port_zone(const Bytes &n
                     per_sector[sector_for(world, c).get()].push_back({kv.first, &run});
                 }
             }
+            const bool lit9801 = !tg.second && on_9801(); // port 9801: the level's own colours, not white
+            LevelColours9801 lc9801;
+            if (lit9801)
+                level_colours_9801(secs, lc9801);
             int64_t T = 0, V = 0;
             for (auto &s : secs)
             {
@@ -859,7 +1729,11 @@ static std::pair<std::optional<Bytes>, std::set<Bytes>> port_zone(const Bytes &n
                 std::vector<std::pair<int64_t, Strip>> meshes;
                 for (auto &kv : bytex)
                     meshes.push_back({matmap.at(kv.first), join_runs(kv.second)});
-                auto tv = append_meshes(s, meshes, tu.first, tu.second, w_value, colour);
+                if (lit9801)
+                    for (auto &ms : meshes)
+                        for (auto &q : ms.second)
+                            q.rgba = colour_at_9801(lc9801, s.get(), q);
+                auto tv = append_meshes(s, meshes, tu.first, tu.second, w_value, lit9801 ? Colour(own_rgba) : colour);
                 T += tv.first;
                 V += tv.second;
             }

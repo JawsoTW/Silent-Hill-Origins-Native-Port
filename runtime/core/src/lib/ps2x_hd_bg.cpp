@@ -1,5 +1,6 @@
 // port 2804: the menu backdrops (see ps2x_hd_bg.h); port 2807: no HD pictures, only which draw is a backdrop
 #include "ps2x_hd_bg.h"
+#include "runtime/ps2_memory_constants.h" // port 11300: ps2xRamOff9711
 #include "runtime/ps2x_ui2d.h"
 
 #include <algorithm>
@@ -155,8 +156,9 @@ void ps2xHdBgOnLoadName(const uint8_t *rdram, uint32_t ramSize, uint32_t name)
 {
     if (!rdram || ramSize < 0x100000u)
         return;
-    const uint32_t mask = ramSize - 1u;
-    name &= mask;
+    // port 11300: 9713's RAM window isn't a power of two; cut addresses like 10001 does (the CONTROLS page's HD
+    // controller and wide menu backdrops were never recognised)
+    name = ps2xRamOff9711(name);
     std::string s;
     if (name >= 0x1000u)
         for (uint32_t i = 0; i < 128u && name + i < ramSize && rdram[name + i] != 0u; ++i)
@@ -328,13 +330,12 @@ void ps2xHdBgOnRasterFromImage(const uint8_t *rdram, uint32_t ramSize, uint32_t 
     }
     if (!rdram || ramSize < 0x100000u)
         return;
-    const uint32_t mask = ramSize - 1u;
-    image &= mask;
+    image = ps2xRamOff9711(image); // (port 11300)
     if (image < 0x1000u || image + 0x18u > ramSize)
         return;
-    auto rd32 = [&](uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & mask), 4); return v; };
+    auto rd32 = [&](uint32_t a) { uint32_t v; std::memcpy(&v, rdram + a, 4); return v; }; // (port 11300: only inside the image header, checked above)
     const int w = static_cast<int>(rd32(image + 4u)), h = static_cast<int>(rd32(image + 8u)), depth = static_cast<int>(rd32(image + 0xCu));
-    const uint32_t stride = rd32(image + 0x10u), pixels = rd32(image + 0x14u) & mask;
+    const uint32_t stride = rd32(image + 0x10u), pixels = ps2xRamOff9711(rd32(image + 0x14u)); // (port 11300)
     if (depth != 32 || w != 512 || (h != 512 && h != 448) || stride < static_cast<uint32_t>(w) * 4u || pixels < 0x1000u ||
         static_cast<uint64_t>(pixels) + static_cast<uint64_t>(stride) * static_cast<uint32_t>(h) > ramSize)
     {

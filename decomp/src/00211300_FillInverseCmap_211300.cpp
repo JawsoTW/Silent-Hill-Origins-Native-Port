@@ -3,6 +3,7 @@
 // for each of them the box's distances stepped incrementally (64-bit; first squares through muldi3 0x1F9390), keeping
 // the nearest colour per cell; the histogram (cquantize +0x18; 64-byte rows of 16-bit cells) gets colour + 1.
 #include "ps2x_decomp.h"
+#include "ps2x_br64_10804.h" // port 10804
 
 PS2X_DECOMP(0x211300, FillInverseCmap, ps2x_decomp::Calls)
 {
@@ -56,8 +57,8 @@ PS2X_DECOMP(0x211300, FillInverseCmap, ps2x_decomp::Calls)
         call(rdram, ctx, runtime, 0x1F9390u, {}); // muldi3
         return static_cast<int64_t>(reg64(ctx, 2));
     };
-    // PS2RECOMP-QUIRK: blez on the colour count looks at its low 32 bits (the loop's slt then compares all 64)
-    if (static_cast<int32_t>(numColors) > 0)
+    // (was PS2RECOMP-QUIRK, now port 10804: br64 tests all 64 bits as the EE does) blez on the colour count looks at its low 32 bits (the loop's slt then compares all 64)
+    if (br64(numColors) > 0)
     {
         for (int64_t i = 0; i < numColors; ++i)
         {

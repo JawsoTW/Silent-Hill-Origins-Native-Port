@@ -116,6 +116,7 @@ typedef struct
     uint8_t foreign;      /* port 9999c: made by the drawing layer, not here (not counted, not ours to size) */
     size_t bytes; /* port 8503: its room on the graphics chip, counted toward pxrVramUsed */
     int vramKind;
+    uint8_t shrink; /* port 10512: kept this many halvings smaller (the platform's VRAM budget); w / h are the kept size */
 } Tex8503;
 typedef struct
 {
@@ -171,6 +172,42 @@ TABLE8503(Shader8503, g_sh)
 TABLE8503(Prog8503, g_prog)
 TABLE8503(Rb8503, g_rb)
 TABLE8503(BufSz8503, g_bufSz)
+/* port 11502 (12-23, Linux Vulkan play-through; 12-20 log: "VRAM through the renderer base" depth part grew from
+   2 MB to 829 MB over 2 hours while textures stayed at 360-450 MB). The drawing layer's render pictures get a depth
+   renderbuffer (LoadRenderTexture), and UnloadRenderTexture frees it only through glGetFramebufferAttachmentParameteriv
+   (which depth is attached, and what kind), as raylib does. This front end answered 0 to that, so no depth buffer of
+   a freed picture was ever deleted: every remade picture (the light picture at each 16:9 <-> 16:10 shape change, menu
+   and copy pictures) left its depth behind on the GPU, on every renderer that goes through the shared base (Vulkan,
+   OpenGL base, DirectX 9). Now each frame buffer remembers what is attached to it and the query answers it, so the
+   depth buffer is deleted with its picture. Plain C. PS2X_11502_OFF=1: answers 0, as before */
+typedef struct
+{
+    GLuint color, depth;
+    uint8_t colorIsRb, depthIsRb;
+} Fbo11502;
+TABLE8503(Fbo11502, g_fbo11502)
+static int on11502(void)
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *e = getenv("PS2X_11502_OFF");
+        on = (e && e[0] == '1') ? 0 : 1;
+        fprintf(stderr, "[gpu] port 11502: frame buffers tell what is attached, so a freed picture's depth buffer is deleted%s\n",
+                on ? " (PS2X_11502_OFF=1: off)" : " - OFF (PS2X_11502_OFF)");
+    }
+    return on;
+}
+static void note11502(GLuint f, GLenum point, GLuint obj, int isRb)
+{
+    Fbo11502 *b = on11502() ? g_fbo11502At(f, 1) : NULL;
+    if (!b)
+        return;
+    if (point == 0x8CE0u /* GL_COLOR_ATTACHMENT0 */)
+        b->color = obj, b->colorIsRb = (uint8_t)isRb;
+    else if (point == 0x8D00u /* GL_DEPTH_ATTACHMENT */ || point == 0x821Au /* GL_DEPTH_STENCIL_ATTACHMENT */)
+        b->depth = obj, b->depthIsRb = (uint8_t)isRb;
+}
 
 static struct
 {
@@ -262,8 +299,14 @@ GLFN8503(const GLubyte *, x_glGetString, (GLenum n))
     switch (n)
     {
     case K_VERSION: return (const GLubyte *)G8503.version;
-    case K_RENDERER: return (const GLubyte *)G8503.renderer;
-    case K_VENDOR: return (const GLubyte *)"ps2x";
+    case K_RENDERER: /* port 10510: on OPENGL the driver's own names (the GPU's name in the log, 4438's cache key, AMD checks) */
+        if (pxr() && pxr()->driverString && pxr()->driverString(n))
+            return (const GLubyte *)pxr()->driverString(n);
+        return (const GLubyte *)G8503.renderer;
+    case K_VENDOR:
+        if (pxr() && pxr()->driverString && pxr()->driverString(n))
+            return (const GLubyte *)pxr()->driverString(n);
+        return (const GLubyte *)"ps2x";
     case K_SHADING_LANGUAGE_VERSION: return (const GLubyte *)"3.30";
     case K_EXTENSIONS: return (const GLubyte *)"GL_ps2x_shared_base";
     default: return NULL;
@@ -334,7 +377,7 @@ GLFN8503(void, x_glGetIntegerv, (GLenum n, GLint *v))
     case K_MAX_SAMPLES: *v = 1; break;
     case K_MAX_UNIFORM_BUFFER_BINDINGS: *v = PXR_UBOS; break;
     case K_UNIFORM_BUFFER_OFFSET_ALIGNMENT: *v = 256; break;
-    case K_NUM_PROGRAM_BINARY_FORMATS: *v = 0; break; /* (no program binaries: each program is built from its text) */
+    case K_NUM_PROGRAM_BINARY_FORMATS: *v = pxr() && pxr()->progBinary ? 1 : 0; break; /* (port 10510: OpenGL's; else none) */
     default: *v = 0; break;
     }
 }
@@ -682,6 +725,101 @@ static uint8_t *convertIn(const Tex8503 *t, int w, int h, GLenum format, GLenum 
     return out;
 }
 
+/* port 10512 (12-17: the 3DS port under 6 MB of VRAM; one budget per platform, PXR_VRAM_BUDGET_MB / PS2X_VRAM_BUDGET_MB,
+ * 0 = none: the PC as before): a picture that would take the count past the budget is kept smaller, halved as often
+ * as it takes (down to 32 pixels a side, at most 3 times; as a console drops a texture's top levels). Only pictures
+ * given with their pixels and read filtered (8-bit colour formats; never targets, depth, floats or palette indices);
+ * the game is told their full size and its later changes to them are halved the same way. PS2X_10512_OFF=1: never */
+static int off10512(void)
+{
+    static int off = -1;
+    if (off < 0)
+    {
+        const char *e = getenv("PS2X_10512_OFF");
+        off = e && e[0] && e[0] != '0';
+    }
+    return off;
+}
+static size_t texBytes10512(int format, int w, int h, int levels)
+{
+    size_t b = 0;
+    for (int l = 0; l < (levels > 0 ? levels : 1); ++l)
+    {
+        b += (size_t)w * (size_t)h * (size_t)pxrFormatBytes(format);
+        w = w > 1 ? w / 2 : 1, h = h > 1 ? h / 2 : 1;
+    }
+    return b;
+}
+static int shrinkFor10512(int format, int w, int h)
+{
+    const size_t budget = pxrVramBudget();
+    if (budget == 0u || off10512() || (format != PXR_RGBA8 && format != PXR_R8 && format != PXR_RG8))
+        return 0;
+    const size_t used = pxrVramUsed(-1);
+    int k = 0;
+    while (k < 3 && (w >> k) >= 64 && (h >> k) >= 64 && used + texBytes10512(format, w >> k, h >> k, 1) > budget)
+        ++k;
+    return k;
+}
+/* pixels (GPU layout, rows packed) halved k times, a 2 x 2 average each time (8-bit channels); malloc'd */
+static uint8_t *halve10512(const uint8_t *in, int w, int h, int bpp, int k, int *ow, int *oh)
+{
+    uint8_t *cur = (uint8_t *)malloc((size_t)w * h * bpp);
+    if (!cur)
+        return NULL;
+    memcpy(cur, in, (size_t)w * h * bpp);
+    for (int i = 0; i < k; ++i)
+    {
+        const int nw = w > 1 ? w / 2 : 1, nh = h > 1 ? h / 2 : 1;
+        uint8_t *n = (uint8_t *)malloc((size_t)nw * nh * bpp);
+        if (!n)
+            break;
+        for (int y = 0; y < nh; ++y)
+            for (int x = 0; x < nw; ++x)
+                for (int c = 0; c < bpp; ++c)
+                {
+                    const int x0 = x * 2 < w ? x * 2 : w - 1, x1 = x * 2 + 1 < w ? x * 2 + 1 : w - 1;
+                    const int y0 = y * 2 < h ? y * 2 : h - 1, y1 = y * 2 + 1 < h ? y * 2 + 1 : h - 1;
+                    const int sum = cur[((size_t)y0 * w + x0) * bpp + c] + cur[((size_t)y0 * w + x1) * bpp + c] +
+                                    cur[((size_t)y1 * w + x0) * bpp + c] + cur[((size_t)y1 * w + x1) * bpp + c];
+                    n[((size_t)y * nw + x) * bpp + c] = (uint8_t)((sum + 2) / 4);
+                }
+        free(cur);
+        cur = n, w = nw, h = nh;
+    }
+    *ow = w, *oh = h;
+    return cur;
+}
+static unsigned g_shrunk10512;
+/* an upload to a kept-smaller texture: its region and pixels halved alike (level: the game's) */
+static void upload10512(GLuint id, const Tex8503 *t, int level, int x, int y, int w, int h, const uint8_t *g)
+{
+    int k = t->shrink, lv = level - k;
+    if (lv < 0) /* (a level above the kept ones: only the top one is kept, from level 0's pixels) */
+    {
+        if (level != 0)
+            return;
+        lv = 0;
+    }
+    else
+        k = 0; /* (a level kept as it is, one place up) */
+    if (k == 0 && lv == level)
+    {
+        pxr()->texUpload(id, level, 0, x, y, w, h, g);
+        return;
+    }
+    if (k == 0)
+    {
+        pxr()->texUpload(id, lv, 0, x, y, w, h, g);
+        return;
+    }
+    int nw = 0, nh = 0;
+    uint8_t *small = halve10512(g, w, h, pxrFormatBytes(t->format), k, &nw, &nh);
+    if (small)
+        pxr()->texUpload(id, 0, 0, x >> k, y >> k, nw, nh, small);
+    free(small);
+}
+
 GLFN8503(void, x_glGenTextures, (GLsizei n, GLuint *ids))
 {
     ready8503();
@@ -746,18 +884,24 @@ GLFN8503(void, x_glTexImage2D, (GLenum target, GLint level, GLint internalFormat
     if (level == 0)
     {
         /* (made again only when the size or format changes; a texture whose other levels were given keeps room for them) */
-        if (!t->made || t->w != w || t->h != h || t->internal != (GLenum)internalFormat || t->layers)
+        const int k = px ? shrinkFor10512(pxrFormatOf((GLenum)internalFormat), w, h) : 0; /* (port 10512) */
+        if (!t->made || (t->w << t->shrink) != w || (t->h << t->shrink) != h || t->internal != (GLenum)internalFormat || t->layers ||
+            t->shrink != k)
         {
-            makeTex(id, t, (GLenum)internalFormat, w, h, 0, 1);
+            makeTex(id, t, (GLenum)internalFormat, w >> k, h >> k, 0, 1);
+            t->shrink = (uint8_t)k;
             t->defined = 0;
+            if (k && ++g_shrunk10512 <= 16u)
+                fprintf(stderr, "[gfx] port 10512: texture %u (%dx%d) kept at %dx%d: VRAM %.1f of the %.1f MB budget%s\n", id, w, h, w >> k,
+                        h >> k, pxrVramUsed(-1) / 1048576.0, pxrVramBudget() / 1048576.0, g_shrunk10512 == 16u ? " (no more of these lines)" : "");
         }
     }
     else if (!t->made)
         return;
-    else if (level >= t->levels) /* a level the texture hasn't room for: room for the whole chain (levels given kept) */
+    else if (level - t->shrink >= t->levels) /* a level the texture hasn't room for: room for the whole chain (levels given kept) */
     {
         const int full = levelsFor(t->w, t->h);
-        if (level >= full)
+        if (level - t->shrink >= full)
             return;
         t->levels = full;
         pxr()->texImage(id, t->format, t->w, t->h, 0, full);
@@ -766,7 +910,9 @@ GLFN8503(void, x_glTexImage2D, (GLenum target, GLint level, GLint internalFormat
     if (t->format != PXR_DEPTH && t->format != PXR_DEPTH24 && px && w > 0 && h > 0)
     {
         uint8_t *g = convertIn(t, w, h, format, type, px);
-        if (g)
+        if (g && t->shrink)
+            upload10512(id, t, level, 0, 0, w, h, g); /* (port 10512) */
+        else if (g)
             pxr()->texUpload(id, level, 0, 0, 0, w, h, g);
         free(g);
     }
@@ -815,7 +961,9 @@ GLFN8503(void, x_glTexSubImage2D, (GLenum target, GLint level, GLint x, GLint y,
     if (!t || !t->made || !px || !pxr())
         return;
     uint8_t *g = convertIn(t, w, h, format, type, px);
-    if (g)
+    if (g && t->shrink)
+        upload10512(id, t, level, x, y, w, h, g); /* (port 10512) */
+    else if (g)
         pxr()->texUpload(id, level, 0, x, y, w, h, g);
     free(g);
 }
@@ -835,6 +983,11 @@ GLFN8503(void, x_glCopyImageSubData, (GLuint srcName, GLenum st, GLint srcLevel,
     if (s->format != t->format)
     {
         note8503("glCopyImageSubData between formats (not copied)");
+        return;
+    }
+    if (s->shrink != t->shrink) /* (port 10512) */
+    {
+        note8503("a copy from a texture kept smaller for the VRAM budget (not copied)");
         return;
     }
     pxr()->texCopy(srcName, srcLevel, srcX, srcY, srcZ, dstName, dstLevel, dstX, dstY, dstZ, w, h, d);
@@ -1330,7 +1483,7 @@ GLFN8503(void, x_glGetProgramiv, (GLuint pid, GLenum n, GLint *v))
     case K_ACTIVE_ATTRIBUTES: *v = linked ? countInfo(pid, 0, &maxName) : 0; break;
     case K_ACTIVE_UNIFORM_MAX_LENGTH: countInfo(pid, 1, &maxName), *v = maxName; break;
     case K_ACTIVE_ATTRIBUTE_MAX_LENGTH: countInfo(pid, 0, &maxName), *v = maxName; break;
-    case K_PROGRAM_BINARY_LENGTH: *v = 0; break;
+    case K_PROGRAM_BINARY_LENGTH: *v = !foreign && linked && pxr() && pxr()->progBinary ? pxr()->progBinary(pid, NULL, 0, NULL) : 0; break;
     default: break;
     }
 }
@@ -1518,22 +1671,24 @@ GLFN8503(void, x_glGetFloatv, (GLenum n, GLfloat *v))
     }
     }
 }
-/* program binaries: none (each program is built from its text); one "loaded" from a binary isn't linked */
-GLFN8503(void, x_glProgramParameteri, (GLuint a, GLenum b, GLint c)) { (void)a, (void)b, (void)c; }
+/* program binaries: the backend's when it has them (port 10510: OpenGL, for 4438's disk cache); else none (each program
+ * is built from its text) and one "loaded" from a binary isn't linked */
+GLFN8503(void, x_glProgramParameteri, (GLuint a, GLenum b, GLint c)) { (void)a, (void)b, (void)c; } /* (the backend asks
+                                                                                                      for it itself) */
 GLFN8503(void, x_glGetProgramBinary, (GLuint pid, GLsizei max, GLsizei *len, GLenum *format, void *out))
 {
-    (void)pid, (void)max, (void)out;
+    uint32_t f = 0;
+    const int n = pxr() && pxr()->progBinary && out && max > 0 ? pxr()->progBinary(pid, out, max, &f) : 0;
     if (len)
-        *len = 0;
+        *len = n;
     if (format)
-        *format = 0;
+        *format = f;
 }
 GLFN8503(void, x_glProgramBinary, (GLuint pid, GLenum f, const void *b, GLsizei n))
 {
-    (void)f, (void)b, (void)n;
     Prog8503 *p = g_progAt(pid, 0);
     if (p && p->live)
-        p->linked = 0;
+        p->linked = pxr() && pxr()->progLoadBinary && b && n > 0 ? pxr()->progLoadBinary(pid, f, b, n) != 0 : 0;
 }
 GLFN8503(GLuint, x_glGetUniformBlockIndex, (GLuint pid, const GLchar *name))
 {
@@ -1564,6 +1719,11 @@ GLFN8503(void, x_glDeleteFramebuffers, (GLsizei n, const GLuint *ids))
             continue;
         if (pxr())
             pxr()->targetDelete(ids[i]);
+        {
+            Fbo11502 *b = g_fbo11502At(ids[i], 0); /* (port 11502: forgotten with it) */
+            if (b)
+                memset(b, 0, sizeof *b);
+        }
         if (G8503.drawFbo == ids[i])
             G8503.drawFbo = 0;
         if (G8503.readFbo == ids[i])
@@ -1595,6 +1755,7 @@ GLFN8503(void, x_glFramebufferTexture2D, (GLenum target, GLenum point, GLenum te
     if (level != 0)
         note8503("drawing into a texture level other than 0 (level 0 used)");
     attach(target, point, tex);
+    note11502(target == K_READ_FRAMEBUFFER ? G8503.readFbo : G8503.drawFbo, point, tex, 0); /* (port 11502) */
 }
 GLFN8503(void, x_glGenRenderbuffers, (GLsizei n, GLuint *ids))
 {
@@ -1644,6 +1805,7 @@ GLFN8503(void, x_glFramebufferRenderbuffer, (GLenum target, GLenum point, GLenum
     (void)rbTarget;
     Rb8503 *r = g_rbAt(rb, 0);
     attach(target, point, r && r->live ? r->tex : 0);
+    note11502(target == K_READ_FRAMEBUFFER ? G8503.readFbo : G8503.drawFbo, point, r && r->live ? rb : 0u, 1); /* (port 11502) */
 }
 GLFN8503(GLenum, x_glCheckFramebufferStatus, (GLenum target))
 {
@@ -1658,8 +1820,23 @@ GLFN8503(GLenum, x_glCheckFramebufferStatus, (GLenum target))
 }
 GLFN8503(void, x_glGetFramebufferAttachmentParameteriv, (GLenum a, GLenum b, GLenum c, GLint *v))
 {
-    (void)a, (void)b, (void)c;
     *v = 0;
+    if (!on11502()) /* (as before 11502) */
+        return;
+    ready8503();
+    const Fbo11502 *f = g_fbo11502At(a == K_READ_FRAMEBUFFER ? G8503.readFbo : G8503.drawFbo, 0);
+    if (!f)
+        return;
+    GLuint obj = 0;
+    int isRb = 0;
+    if (b == K_COLOR_ATTACHMENT0)
+        obj = f->color, isRb = f->colorIsRb;
+    else if (b == K_DEPTH_ATTACHMENT || b == K_DEPTH_STENCIL_ATTACHMENT)
+        obj = f->depth, isRb = f->depthIsRb;
+    if (c == 0x8CD0u) /* GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE: GL_RENDERBUFFER / GL_TEXTURE / GL_NONE */
+        *v = obj == 0u ? 0 : isRb ? 0x8D41 : 0x1702;
+    else if (c == 0x8CD1u) /* GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME */
+        *v = (GLint)obj;
 }
 GLFN8503(void, x_glBlitFramebuffer, (GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLint dy0, GLint dx1, GLint dy1,
                                      GLbitfield mask, GLenum filter))
@@ -1862,6 +2039,11 @@ GLFN8503(void, x_glGetTexLevelParameteriv, (GLenum target, GLint level, GLenum p
         pxr()->texInfo(id, &format, &w, &h, &layers, &levels);
     if (level < 0)
         level = 0;
+    {
+        const Tex8503 *k = g_texAt(id, 0); /* port 10512: one kept smaller for the VRAM budget: the size the game gave */
+        if (k && k->live && !k->foreign && k->shrink)
+            w <<= k->shrink, h <<= k->shrink;
+    }
     switch (pname)
     {
     case 0x1003: *out = internalOf10500(format); break; /* TEXTURE_INTERNAL_FORMAT */

@@ -10,7 +10,8 @@ namespace ps2_stubs
     {
         uint32_t sanitizeMemTransferSize(uint32_t size, const char *op)
         {
-            constexpr uint32_t kMaxTransfer = PS2_RAM_SIZE;
+            // port 12100: the window's part in use (32 MB + the game heap), not the PS2's 32 MB
+            const uint32_t kMaxTransfer = g_ps2xLimits12100 ? g_ps2xRamBytes9711 : PS2_RAM_SIZE; // PS2-LIMIT-KEPT: the old size only with PS2X_12100_OFF=1
             if (size <= kMaxTransfer)
             {
                 return size;

@@ -1,0 +1,9 @@
+# port 12602: the spots of a split run (autotest_split.bat): DIRECTX 9's wrong spots first (spots_dx9_wrong.txt), then a
+# few plain rooms. <id> <script>
+hospital_boss spot_split.txt
+puzzle_prop spot_split.txt
+theater spot_split.txt
+theater_boss spot_split.txt
+hospital spot_split.txt
+burning_house spot_split.txt
+streets_hospital spot_split.txt

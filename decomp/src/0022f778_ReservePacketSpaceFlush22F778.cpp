@@ -1,4 +1,4 @@
-// 0x22F778 ReservePacketSpaceFlush22F778(size, flush): 0x22F680 with more effort. size is rounded to 64 bytes (128
+// 0x22F778 ReservePacketSpace(size, flush): 0x22F680 with more effort. size is rounded to 64 bytes (128
 // above 0x7F); the room left below the buffer end (0x6B3ED8, rounded the same way) is returned when it is above
 // the minimum (0x6B3EDC), as 0x22F680 does (0x6B3ED0 = the end, gp - 0x7198 = the room). Else, unless even a
 // fresh buffer could not hold it (size + the used part of the RAM buffer, 0x6B3EDC - 0x6B3EAC + 0x9F rounded to
@@ -7,9 +7,10 @@
 // ...). Then it tries again. With flush, each try first sends the current scratchpad half to RAM as 0x22F4F8 does
 // (the write pointer read through gp - 0x6F44, the game's 0x6B412C).
 #include "ps2x_decomp.h"
+#include "ps2x_pkt_12408.h" // port 12408
 #include <cstring>
 
-PS2X_DECOMP(0x22F778, ReservePacketSpaceFlush22F778, ps2x_decomp::Calls)
+PS2X_DECOMP(0x22F778, ReservePacketSpace, ps2x_decomp::Calls)
 {
     using namespace ps2x_decomp;
     const Guest g{rdram, ctx, runtime};
@@ -44,14 +45,19 @@ PS2X_DECOMP(0x22F778, ReservePacketSpaceFlush22F778, ps2x_decomp::Calls)
                 waitScratchDma();
                 g.st32(kStat, 0x100);
                 const uint32_t from = g.ld32(half), to = g.ld32(ramBuffer);
-                g.st32(kSadr, from);
-                g.st32(kMadr, to);
-                g.st32(kQwc, bytes >> 4);
-                g.st32(kChcr, 0x100);
+                if (ps2x_pkt_12408::halvesInRam()) // port 12408: the halves are in main RAM: copied, no scratchpad DMA
+                    ps2x_pkt_12408::copyHalf(g, from, to, bytes);
+                else
+                {
+                    g.st32(kSadr, from);
+                    g.st32(kMadr, to);
+                    g.st32(kQwc, bytes >> 4);
+                    g.st32(kChcr, 0x100);
+                }
                 setReg64(ctx, 7, sext(to)); // a3 (the fakes see it)
                 const uint32_t p = g.ld32(pending);
                 uint32_t ramBufferNow;
-                if (p != 0 && (p & 0xFFFFC000u) != 0x70000000u)
+                if (p != 0 && !ps2x_pkt_12408::insideHalves(p))
                     ramBufferNow = g.ld32(gp - 0x71C4u); // the game's gp - 0x71C4 is 0x6B3EAC
                 else
                 {

@@ -6,7 +6,15 @@
 #include "sho_debug_internal.h"
 
 #include <cstdarg>
+#include <cstddef>
 #include <cstdio>
+
+// port 12800: the in-game debugger (sho_dbg_12800.c, plain C)
+extern "C" void shoDbgInstall12800(const Ps2xDebugHost *host);
+extern "C" void shoDbgStart12800(void);
+extern "C" void shoDbgOverlay12800(void);
+extern "C" void shoDbgGuestCall12800(uint32_t target, uint32_t source, const uint32_t args[8], float f12);
+extern "C" void shoDbgShutdown12800(void);
 
 namespace shodebug
 {
@@ -34,11 +42,12 @@ namespace
 {
     Ps2xDebugTools g_tools{};
 
-    void onStart() {}
+    void onStart() { shoDbgStart12800(); } // port 12800
     void onFrame(uint64_t) {}
     void onKey(int) {}
     void onShutdown()
     {
+        shoDbgShutdown12800();      // port 12800: a paused game let go
         shodebug::replayShutdown(); // port 6402: the replay's sound file and saves
     }
 }
@@ -66,5 +75,12 @@ const Ps2xDebugTools *ShoDebugInit(const Ps2xDebugHost *host)
     g_tools.onKey = onKey;
     g_tools.onShutdown = onShutdown;
     shodebug::installTools(g_tools);
+    // port 12800: the in-game debugger (F1), when this sho.exe offers its part of the host table
+    if (host->size >= offsetof(Ps2xDebugHost, spotSave) + sizeof(host->spotSave))
+    {
+        shoDbgInstall12800(host);
+        g_tools.onOverlay = shoDbgOverlay12800;
+        g_tools.onGuestCall = shoDbgGuestCall12800;
+    }
     return &g_tools;
 }

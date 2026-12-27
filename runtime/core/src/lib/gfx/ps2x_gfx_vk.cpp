@@ -124,6 +124,7 @@ struct Prog
     VkPipelineLayout layout = VK_NULL_HANDLE;
     uint32_t serial = 0;
     uint64_t src9999k = 0; // port 9999k: its shaders' code, as a number (the same in every run)
+    VkPipeline vsLib10529 = VK_NULL_HANDLE, fsLib10529[2] = {}; // port 10529: its shaders, built once (fs: without / with depth)
     // port 8503: as an OpenGL program object
     std::vector<unsigned> attached;
     std::vector<std::pair<std::string, int>> boundAttribs;
@@ -256,6 +257,17 @@ bool diag9999d()
         const char *e = std::getenv("PS2X_9999D_OFF");
         if (e && e[0] == '1')
             return d.on = false;
+        // port 10535 (12-20, Vulkan autotest run 008: ~70 ms hitches at 2, 5, 10, 20, 40, 60 and 90 s, each right after a
+        // "port 9999d" line: its window / busiest picture check reads the whole picture back and waits for the GPU):
+        // a diagnostic, so OFF by default now (12-19: source diagnostics off, with a toggle). On with
+        // sho_pc.ini vulkanpicturetest=1 (PS2X_10518_ON=1) or PS2X_9999D_ON=1. PS2X_10535_OFF=1: on, as before
+        {
+            const char *off10535 = std::getenv("PS2X_10535_OFF"), *on = std::getenv("PS2X_9999D_ON"), *pic = std::getenv("PS2X_10518_ON");
+            const bool asked = (on && on[0] == '1') || (pic && pic[0] == '1') || (off10535 && off10535[0] == '1');
+            say("port 10535: the native VULKAN draw count and picture check (9999d) %s", asked ? "on" : "off (vulkanpicturetest=1 or PS2X_9999D_ON=1: on)");
+            if (!asked)
+                return d.on = false;
+        }
         d.t0 = d.lastLog = now;
         // port 9999g (12-18: after 9999e the menus show, but in play only the film grain; the 20 s log ended
         // before play began): the log runs 120 s (PS2X_9999D_SECS=N), with pixels at 2, 5, 10, 20, 40, 60, 90 s
@@ -1042,8 +1054,210 @@ void frame10505End(double handMs)
     }
 }
 
+// port 10529 (12-19, native VULKAN "still drops frames on new things"; run 1219a: 18.9 s of pipelines built while
+// playing, almost all the big 3D programs 23/24/25, 1-5 s EACH, every time one of them met a new mix of the settings
+// a pipeline still holds: blend, colour mask, picture format, vertex formats, primitive type). With the driver's
+// VK_EXT_graphics_pipeline_library a pipeline is joined from four parts: the vertex shader and the pixel shader (each
+// built ONCE per program, when it is linked: the shader warm-up at boot), the vertex input setup and the output
+// setup (blend / mask / format; tiny, shared by every program). A new mix then only joins parts (well under a
+// millisecond), nothing compiled again. Only with 9999m's dynamic state (cull / depth set per draw). The pictures are
+// the same. PS2X_10529_OFF=1: whole pipelines, as before
+struct Gpl10529
+{
+    std::unordered_map<uint64_t, VkPipeline> vi, fo; // the shared parts by their settings
+    unsigned joined = 0, lines = 0;
+    double joinMs = 0.0, libMs = 0.0;
+};
+Gpl10529 g_gpl10529;
+uint64_t fnv10529(uint64_t h, const void *data, size_t n)
+{
+    const auto *b = static_cast<const uint8_t *>(data);
+    for (size_t i = 0; i < n; ++i)
+        h = (h ^ b[i]) * 1099511628211ull;
+    return h;
+}
+VkPipeline lib10529(VkGraphicsPipelineCreateInfo &ci, VkGraphicsPipelineLibraryFlagsEXT part, VkPipelineRenderingCreateInfo &rinfo)
+{
+    VkGraphicsPipelineLibraryCreateInfoEXT li{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT};
+    li.flags = part;
+    li.pNext = &rinfo;
+    ci.pNext = &li;
+    ci.flags |= VK_PIPELINE_CREATE_LIBRARY_BIT_KHR;
+    VkPipeline out = VK_NULL_HANDLE;
+    const uint64_t t0 = SDL_GetTicksNS();
+    if (f.vkCreateGraphicsPipelines(vk::device(), vk::pipelineCache(), 1, &ci, nullptr, &out) != VK_SUCCESS)
+        out = VK_NULL_HANDLE;
+    const double ms = static_cast<double>(SDL_GetTicksNS() - t0) / 1e6;
+    g_gpl10529.libMs += ms;
+    if (ms >= 30.0)
+        vk::cacheDirty10529();
+    return out;
+}
+// the program's two shader parts (vertex: the pre-rasterisation part; pixel: by depth attachment or not)
+bool shaders10529(Prog &p, bool hasDepth)
+{
+    VkPipelineShaderStageCreateInfo st{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+    st.pName = "main";
+    VkPipelineRenderingCreateInfo rinfo{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    if (!p.vsLib10529)
+    {
+        st.stage = VK_SHADER_STAGE_VERTEX_BIT;
+        st.module = p.vs;
+        VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+        vp.viewportCount = 1;
+        vp.scissorCount = 1;
+        VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+        rs.polygonMode = VK_POLYGON_MODE_FILL;
+        rs.lineWidth = 1.0f;
+        const VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_CULL_MODE,
+                                      VK_DYNAMIC_STATE_FRONT_FACE, VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE};
+        VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+        dy.dynamicStateCount = 6;
+        dy.pDynamicStates = dyn;
+        VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+        ci.stageCount = 1;
+        ci.pStages = &st;
+        ci.pViewportState = &vp;
+        ci.pRasterizationState = &rs;
+        ci.pDynamicState = &dy;
+        ci.layout = p.layout;
+        p.vsLib10529 = lib10529(ci, VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT, rinfo);
+    }
+    VkPipeline &fsLib = p.fsLib10529[hasDepth ? 1 : 0];
+    if (!fsLib)
+    {
+        st.stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+        st.module = p.fs;
+        rinfo.depthAttachmentFormat = hasDepth ? kDepthFormat : VK_FORMAT_UNDEFINED;
+        VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+        const VkDynamicState dyn[] = {VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE, VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP};
+        VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+        dy.dynamicStateCount = 3;
+        dy.pDynamicStates = dyn;
+        VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+        ci.stageCount = 1;
+        ci.pStages = &st;
+        ci.pMultisampleState = &ms;
+        ci.pDepthStencilState = &ds;
+        ci.pDynamicState = &dy;
+        ci.layout = p.layout;
+        fsLib = lib10529(ci, VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT, rinfo);
+    }
+    return p.vsLib10529 && fsLib;
+}
+VkPipeline join10529(Prog &p, const PipeKey &k, const VkFormat *fmts)
+{
+    if (!shaders10529(p, k.hasDepth != 0))
+        return VK_NULL_HANDLE;
+    // the vertex input part: the inputs' slots + formats and the primitive type
+    std::vector<VkVertexInputBindingDescription> binds;
+    std::vector<VkVertexInputAttributeDescription> attrs;
+    for (const auto &[name, loc] : p.p.inputs)
+    {
+        (void)name;
+        const uint32_t b = static_cast<uint32_t>(binds.size());
+        binds.push_back({b, 0, VK_VERTEX_INPUT_RATE_VERTEX});
+        attrs.push_back({static_cast<uint32_t>(loc), b, fmts[b], 0});
+    }
+    uint64_t hv = fnv10529(1469598103934665603ull, &k.topology, 1);
+    for (const auto &a : attrs)
+        hv = fnv10529(hv, &a, sizeof a);
+    VkPipeline &vi = g_gpl10529.vi[hv];
+    if (!vi)
+    {
+        VkPipelineVertexInputStateCreateInfo vis{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        vis.vertexBindingDescriptionCount = static_cast<uint32_t>(binds.size());
+        vis.pVertexBindingDescriptions = binds.data();
+        vis.vertexAttributeDescriptionCount = static_cast<uint32_t>(attrs.size());
+        vis.pVertexAttributeDescriptions = attrs.data();
+        VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+        ia.topology = static_cast<VkPrimitiveTopology>(k.topology);
+        const VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE};
+        VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+        dy.dynamicStateCount = 1;
+        dy.pDynamicStates = dyn;
+        VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+        ci.pVertexInputState = &vis;
+        ci.pInputAssemblyState = &ia;
+        ci.pDynamicState = &dy;
+        VkPipelineRenderingCreateInfo rinfo{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+        vi = lib10529(ci, VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT, rinfo);
+    }
+    // the output part: blend, colour mask, the picture's formats
+    VkPipelineColorBlendAttachmentState cb{};
+    cb.blendEnable = k.blendOn;
+    cb.srcColorBlendFactor = bf(k.src);
+    cb.dstColorBlendFactor = bf(k.dst);
+    cb.colorBlendOp = bop(k.eq);
+    cb.srcAlphaBlendFactor = bf(k.srcA);
+    cb.dstAlphaBlendFactor = bf(k.dstA);
+    cb.alphaBlendOp = bop(k.eqA);
+    cb.colorWriteMask = k.colorMask;
+    uint64_t ho = fnv10529(1469598103934665603ull, &cb, sizeof cb);
+    ho = fnv10529(ho, &k.color, sizeof k.color);
+    ho = fnv10529(ho, &k.hasDepth, 1);
+    VkPipeline &fo = g_gpl10529.fo[ho];
+    VkPipelineRenderingCreateInfo rinfo{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    rinfo.colorAttachmentCount = k.color != VK_FORMAT_UNDEFINED ? 1 : 0;
+    rinfo.pColorAttachmentFormats = &k.color;
+    rinfo.depthAttachmentFormat = k.hasDepth ? kDepthFormat : VK_FORMAT_UNDEFINED;
+    if (!fo)
+    {
+        VkPipelineColorBlendStateCreateInfo cbs{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+        cbs.attachmentCount = rinfo.colorAttachmentCount;
+        cbs.pAttachments = &cb;
+        VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+        ci.pColorBlendState = &cbs;
+        ci.pMultisampleState = &ms;
+        fo = lib10529(ci, VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT, rinfo);
+    }
+    if (!vi || !fo)
+        return VK_NULL_HANDLE;
+    // joined (no link-time optimisation: that would compile again)
+    const VkPipeline libs[4] = {vi, p.vsLib10529, p.fsLib10529[k.hasDepth ? 1 : 0], fo};
+    VkPipelineLibraryCreateInfoKHR lci{VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR};
+    lci.libraryCount = 4;
+    lci.pLibraries = libs;
+    VkPipelineCreationFeedback fb10505{};
+    VkPipelineCreationFeedbackCreateInfo fci10505{VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO};
+    fci10505.pPipelineCreationFeedback = &fb10505;
+    if (!off10505())
+        lci.pNext = &fci10505;
+    VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    ci.pNext = &lci;
+    ci.layout = p.layout;
+    const uint64_t t0 = SDL_GetTicksNS();
+    VkPipeline pipe = VK_NULL_HANDLE;
+    if (f.vkCreateGraphicsPipelines(vk::device(), vk::pipelineCache(), 1, &ci, nullptr, &pipe) != VK_SUCCESS)
+        return VK_NULL_HANDLE;
+    const double ms = static_cast<double>(SDL_GetTicksNS() - t0) / 1e6;
+    if (!off10505())
+        pipe10505(p.serial, fb10505, ms);
+    Gpl10529 &g = g_gpl10529;
+    ++g.joined;
+    g.joinMs += ms;
+    if (g.lines < 40 && (g.lines < 10 || ms >= 5.0))
+    {
+        ++g.lines;
+        say("port 10529: pipeline of program %u joined from built parts: %.2f ms (%u joined, %.0f ms; parts %.0f ms in all)", p.serial, ms, g.joined,
+            g.joinMs, g.libMs);
+    }
+    return pipe;
+}
+
 VkPipeline makePipe9999k(Prog &p, const PipeKey &k, const VkFormat *fmts)
 {
+    if (k.pad8503[0] == 1 && vk::gpl10529()) // port 10529: joined from parts (whole, below, if that fails)
+        if (VkPipeline j = join10529(p, k, fmts))
+        {
+            S.pipes[k] = j;
+            return j;
+        }
 
     VkPipelineShaderStageCreateInfo st[2]{};
     st[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
@@ -1140,8 +1354,11 @@ VkPipeline makePipe9999k(Prog &p, const PipeKey &k, const VkFormat *fmts)
     VkPipeline pipe = VK_NULL_HANDLE;
     if (f.vkCreateGraphicsPipelines(vk::device(), vk::pipelineCache(), 1, &ci, nullptr, &pipe) != VK_SUCCESS)
         say("a pipeline couldn't be made (program %u)", p.serial);
+    const double ms10529 = static_cast<double>(SDL_GetTicksNS() - t10505) / 1e6;
     if (!off10505())
-        pipe10505(p.serial, fb10505, static_cast<double>(SDL_GetTicksNS() - t10505) / 1e6);
+        pipe10505(p.serial, fb10505, ms10529);
+    if (ms10529 >= 30.0) // port 10529: saved to disk soon, not only at exit
+        vk::cacheDirty10529();
     S.pipes[k] = pipe;
     return pipe;
 }
@@ -1645,6 +1862,9 @@ void destroyProg(Prog &p)
         std::vector<VkPipeline> pipes;
     };
     auto *d = new Dead{p.vs, p.fs, {p.sets[0], p.sets[1], p.sets[2], p.sets[3]}, p.layout, {}};
+    for (VkPipeline lib : {p.vsLib10529, p.fsLib10529[0], p.fsLib10529[1]}) // port 10529
+        if (lib)
+            d->pipes.push_back(lib);
     for (auto it = S.pipes.begin(); it != S.pipes.end();)
         if (it->first.serial == p.serial)
         {
@@ -1701,6 +1921,7 @@ void clearByDraw(PxrTarget fb, const PxrState *s, const float rgba[4], int depth
 
 namespace ps2x::gfxvk
 {
+static bool g_base10514 = false; // port 10514 (see layer() below)
 bool wanted()
 {
     if (flagOn("PS2X_8501_OFF"))
@@ -1726,6 +1947,7 @@ bool wanted()
 bool start(SDL_Window *window, bool vsync)
 {
     S = State{};
+    g_base10514 = false;
     S.window = window;
     S.vsync = vsync;
     vk::Options o;
@@ -1777,11 +1999,22 @@ bool start(SDL_Window *window, bool vsync)
     {
         pxrUse(pxrVulkan());
         say("port 8503: the shared renderer base runs on Vulkan: librw draws the 3D here (PS2X_8503_OFF=1: off)");
+        g_base10514 = !flagOn("PS2X_10514_OFF");
+        say(g_base10514 ? "port 10514: the drawing layer goes through the shared base too (PS2X_10514_OFF=1: its own Vulkan path)"
+                        : "port 10514: the drawing layer on its own Vulkan path (PS2X_10514_OFF=1)");
     }
     return true;
 }
 
 bool on() { return S.on; }
+
+// port 10514 (12-18 1:08 AM CT: game code and features call only the universal calls; each renderer only
+// answers them): the drawing layer (menus, 2D, its pictures, the window paste) had its own Vulkan path here, the last
+// renderer-specific drawing above the base. Now it goes through the shared base's OpenGL front end onto this
+// device's base backend, as on OPENGL (10510) and DIRECTX 9 (10513): one path for every renderer. PS2X_10514_OFF=1
+// (or PS2X_8503_OFF=1): the drawing layer's own Vulkan path, as before
+bool layer() { return S.on && !g_base10514; }
+bool layerOnBase10514() { return S.on && g_base10514; }
 
 void stop()
 {
@@ -1825,6 +2058,11 @@ void stop()
             f.vkDestroyQueryPool(vk::device(), p.ts, nullptr);
     }
     Q9 = Queries10500{};
+    for (auto *m : {&g_gpl10529.vi, &g_gpl10529.fo}) // port 10529: the shared parts
+        for (auto &[h, lib] : *m)
+            if (lib)
+                f.vkDestroyPipeline(vk::device(), lib, nullptr);
+    g_gpl10529 = Gpl10529{};
     S.progs.clear();
     vk::stop();
     S = State{};
@@ -2054,6 +2292,8 @@ bool linkInto(Prog *p, const std::string &vsCode, const std::string &fsCode, con
             h = (h ^ 0xFFu) * 1099511628211ull;
         }
         p->src9999k = h;
+        if (dyn9999m() && vk::gpl10529()) // port 10529: its shaders built now (the warm-up), once
+            shaders10529(*p, true);
         ahead9999k(*p);
     }
     return true;
@@ -3105,7 +3345,10 @@ void texImage(PxrTex id, int format, int w, int h, int layers, int levels)
     VkImageUsageFlags use = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     use |= depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     vk::Image n;
-    if (!vk::makeImage(n, vf, static_cast<uint32_t>(w), static_cast<uint32_t>(h), static_cast<uint32_t>(levels), use, static_cast<uint32_t>(layers)))
+    vk::vramSkip10509(true); // (port 10509: the OpenGL front end counts these itself)
+    const bool made = vk::makeImage(n, vf, static_cast<uint32_t>(w), static_cast<uint32_t>(h), static_cast<uint32_t>(levels), use, static_cast<uint32_t>(layers));
+    vk::vramSkip10509(false);
+    if (!made)
         return;
     if (same && levels > static_cast<int>(t->img.levels) && ensureFrame()) // (room for more levels: the ones given are kept)
     {
@@ -3452,6 +3695,18 @@ void blitTargets(PxrTarget src, PxrTarget dst, const int s[4], const int d[4], i
 }
 int readPixels(PxrTarget fb, int x, int y, int w, int h, void *out)
 {
+    // port 10514: the whole window read between frames (after the swap: F12 screenshot, a test's picture) gives the
+    // picture just shown, as the drawing layer's own read (gfxvk::readScreen) did, not the next frame's empty one
+    if (fb == 0 && !vk::inFrame() && x == 0 && y == 0 && w == static_cast<int>(vk::windowExtent().width) &&
+        h == static_cast<int>(vk::windowExtent().height))
+    {
+        unsigned char *px = ps2x::gfxvk::readScreen(w, h);
+        if (!px)
+            return 0;
+        std::memcpy(out, px, static_cast<size_t>(w) * h * 4);
+        std::free(px);
+        return 1;
+    }
     if (!ensureFrame())
         return 0;
     Target t = targetOf(fb);
@@ -3765,83 +4020,6 @@ void uniforms9999h(const Prog &p, const PxrDraw *d)
     say("port 9999h: prog %u blocks:%s", d->prog, line.c_str());
 }
 
-// port 10502 (12-18, native VULKAN on the Ally: 10501's pictures show the window's full-screen quad right in one
-// triangle and turned over the diagonal in the other; the same kind of fault in prog 39's 512x448 picture into target 8):
-// with 9999d's draw line, each vertex input of that draw: name, location, buffer, type, size, stride, offset, the
-// Vulkan format used, and its values for the draw's first 6 vertices. 40 lines at most. PS2X_10502_OFF=1: none
-void attribs10502(const Prog &p, const PxrDraw *d)
-{
-    static int lines = 0;
-    static const bool off = [] {
-        const char *e = std::getenv("PS2X_10502_OFF");
-        return e && e[0] == '1';
-    }();
-    if (off || lines >= 40)
-        return;
-    ++lines;
-    std::string line;
-    char b[160];
-    std::snprintf(b, sizeof b, "first %u count %u index %u", d->first, d->count, d->index);
-    line += b;
-    // the draw's first vertices (an indexed draw: by its first indices)
-    uint32_t verts[6];
-    const uint32_t nv = std::min<uint32_t>(6, d->count);
-    for (uint32_t v = 0; v < nv; ++v)
-        verts[v] = d->first + v;
-    if (d->index)
-    {
-        const State::PBuf *ib = pbufOf(d->index);
-        const size_t isz = d->indexType == 0x1405 ? 4 : 2;
-        for (uint32_t v = 0; v < nv; ++v)
-        {
-            const size_t at = d->indexOffset + (static_cast<size_t>(d->first) + v) * isz;
-            uint32_t x = 0;
-            if (ib && at + isz <= ib->data.size())
-                std::memcpy(&x, &ib->data[at], isz);
-            verts[v] = x;
-        }
-    }
-    for (const auto &[name, loc] : p.p.inputs)
-    {
-        const PxrAttrib *at = loc >= 0 && loc < PXR_ATTRIBS ? &d->attribs[loc] : nullptr;
-        if (!at)
-            continue;
-        const State::PBuf *buf = at->buf ? pbufOf(at->buf) : nullptr;
-        const uint32_t stride = at->stride ? at->stride : typeBytes(at->type) * at->size;
-        std::snprintf(b, sizeof b, " | %s@%d buf %u (%zu bytes) type %x size %d norm %d stride %u (given %u) offset %u vk %d:", name.c_str(), loc,
-                      at->buf, buf ? buf->data.size() : static_cast<size_t>(0), at->type, at->size, at->norm, stride, at->stride, at->offset,
-                      static_cast<int>(at->buf ? vertexFormat(at->type, at->size, at->norm != 0) : VK_FORMAT_R32G32B32A32_SFLOAT));
-        line += b;
-        if (!buf)
-        {
-            std::snprintf(b, sizeof b, " value %.3g %.3g %.3g %.3g", at->value[0], at->value[1], at->value[2], at->value[3]);
-            line += b;
-            continue;
-        }
-        for (uint32_t v = 0; v < nv; ++v)
-        {
-            const size_t pos = at->offset + static_cast<size_t>(verts[v]) * stride;
-            line += " (";
-            for (int c = 0; c < at->size; ++c)
-            {
-                if (at->type == 0x1406 && pos + 4 * (c + 1) <= buf->data.size())
-                {
-                    float x;
-                    std::memcpy(&x, &buf->data[pos + 4 * c], 4);
-                    std::snprintf(b, sizeof b, c ? " %.3g" : "%.3g", x);
-                }
-                else if (at->type == 0x1401 && pos + c + 1 <= buf->data.size())
-                    std::snprintf(b, sizeof b, c ? " %u" : "%u", buf->data[pos + c]);
-                else
-                    std::snprintf(b, sizeof b, c ? " ?" : "?");
-                line += b;
-            }
-            line += ")";
-        }
-    }
-    say("port 10502: %s", line.c_str());
-}
-
 void drawFor(PxrTarget fb, const PxrState *s, const PxrDraw *d)
 {
     if (!ensureFrame())
@@ -3887,7 +4065,6 @@ void drawFor(PxrTarget fb, const PxrState *s, const PxrDraw *d)
             s->depthTest, s->depthFunc, s->depthWrite, s->cull, u0, tw, th, tf, a0.buf, a0.type, a0.size, v0[0], v0[1], v0[2]);
         if (mesh9999g)
             uniforms9999h(*p, d);
-        attribs10502(*p, d); // (port 10502)
     }
     // vertex inputs, in the order of the program's inputs
     std::vector<In> in;

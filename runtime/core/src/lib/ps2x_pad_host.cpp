@@ -57,6 +57,13 @@ namespace
                 SDL_SetHint(SDL_HINT_JOYSTICK_RAWINPUT, "0");
         }
 #endif
+        // port 11200: the new Steam Controller is read by SDL3 3.4 itself (no Steam needed). PS2X_11200_OFF=1: SDL3
+        // leaves Valve's Steam Controllers alone (seen only through Steam Input, as before)
+        {
+            const char *off11200 = std::getenv("PS2X_11200_OFF");
+            if (off11200 && *off11200 == '1')
+                SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_STEAM, "0");
+        }
         if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD))
         {
             std::fprintf(stderr, "[pad] SDL3 controllers did not start (%s): the window layer's instead (port 6503)\n", SDL_GetError());
@@ -70,6 +77,18 @@ namespace
                      SDL_MAJOR_VERSION, SDL_MINOR_VERSION, SDL_MICRO_VERSION);
         g_state = 1;
         return true;
+    }
+
+    // port 11200: a Valve Steam Controller (the new one, also the old one / a Hori one if SDL3 opens it) that SDL3
+    // reads itself. Not Steam Input's stand-in (that one is an Xbox pad to SDL3). Needs SDL3 3.4 (SDL_GAMEPAD_TYPE_STEAM)
+    bool isSteamPad11200(SDL_Gamepad *p)
+    {
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+        return p && SDL_GetGamepadType(p) == SDL_GAMEPAD_TYPE_STEAM;
+#else
+        (void)p;
+        return false;
+#endif
     }
 
     // at most every 2 ms (one pad read asks for each controller and button in turn); new and removed controllers
@@ -109,6 +128,12 @@ namespace
                     {
                         const char *nm = SDL_GetGamepadName(g_pads[i]);
                         g_names[i] = nm ? nm : "?";
+                        // port 11200: which controller went in which slot, and whether it is a Steam Controller
+                        // read by SDL3 itself
+                        const bool steam = isSteamPad11200(g_pads[i]);
+                        std::fprintf(stderr, "[pad] slot %d: \"%s\" (vendor %04x product %04x)%s (port 11200)\n", i,
+                                     g_names[i].c_str(), SDL_GetGamepadVendor(g_pads[i]), SDL_GetGamepadProduct(g_pads[i]),
+                                     steam ? ": a Steam Controller read directly, no Steam needed; vibration through SDL3" : "");
                     }
                     break;
                 }
@@ -226,7 +251,26 @@ int ps2xPadKind(int i)
     }
 }
 
+// port 11200: called by PadRumble.cpp's worker with the motors it sends (after VIBRATION STRENGTH). Its own ways
+// (XInput, DualShock 4 / DualSense USB HID, Linux evdev) can't reach a Steam Controller that SDL3 reads itself, so
+// those get the same motors through SDL_RumbleGamepad: large -> low-frequency (heavy) motor, small -> high-frequency
+// motor. Other pads are left to PadRumble as before (no double vibration). The worker refreshes a running motor every
+// 0.5 s, so 1 s is enough; SDL3 stops it itself if the refreshes stop.
+void ps2xPadRumbleSdl11200(unsigned small, unsigned large)
+{
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    if (g_state <= 0) // SDL3 pads not started (or PS2X_PADS_RAYLIB=1): nothing of ours to vibrate
+        return;
+    const Uint16 lo = static_cast<Uint16>((large > 255u ? 255u : large) * 257u);
+    const Uint16 hi = static_cast<Uint16>((small > 255u ? 255u : small) * 257u);
+    for (SDL_Gamepad *p : g_pads)
+        if (isSteamPad11200(p))
+            SDL_RumbleGamepad(p, lo, hi, 1000);
+}
+
 #else // Windows, macOS, or no SDL3: raylib's, as before
+
+void ps2xPadRumbleSdl11200(unsigned, unsigned) {}
 
 bool ps2xPadAvailable(int i) { return app::IsGamepadAvailable(i); }
 const char *ps2xPadName(int i) { return app::GetGamepadName(i); }

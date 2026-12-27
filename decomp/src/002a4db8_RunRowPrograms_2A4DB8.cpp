@@ -1,4 +1,4 @@
-// 0x2A4DB8 RunRowPrograms_2A4DB8(a, keys2, counts, blocks, indices, keys, slot t2, lane t3, scale f12): feeds
+// 0x2A4DB8 FeedRowsToVu0Programs(a, keys2, counts, blocks, indices, keys, slot t2, lane t3, scale f12): feeds
 // rows from the scratchpad to the VU0 programs, for the two entries of slot t2. Each 12-byte argument (blocks: 20
 // bytes, four block starts then the block count) is copied to the stack first. For entry i (0, 1): idx =
 // indices->+0[slot * 2 + i] (-1: skipped), key = keys->+0[slot * 2 + i]; the block is the last one whose start is
@@ -16,9 +16,10 @@
 // PS2Recomp's code does; on the PS2 the VU0 runs it in parallel with the EE, and the vnop waits for it (see
 // RECOMP_QUIRKS.md).
 #include "ps2x_decomp.h"
+#include "ps2x_work_12409.h" // port 12409
 #include "ps2_runtime_macros.h"
 
-PS2X_DECOMP(0x2A4DB8, RunRowPrograms_2A4DB8, ps2x_decomp::Leaf | ps2x_decomp::Void)
+PS2X_DECOMP(0x2A4DB8, FeedRowsToVu0Programs, ps2x_decomp::Leaf | ps2x_decomp::Void)
 {
     using namespace ps2x_decomp;
     const Guest g{rdram, ctx, runtime};
@@ -40,7 +41,7 @@ PS2X_DECOMP(0x2A4DB8, RunRowPrograms_2A4DB8, ps2x_decomp::Leaf | ps2x_decomp::Vo
     g.st32(at(0x40), g.ld32(blocks + 0x10));
     copy12(0x50, indices);
     copy12(0x60, keys);
-    const uint32_t SCRATCH = 0x70000000u;
+    const uint32_t SCRATCH = ps2x_work_12409::collisionWorkBlock(); // port 12409: where PackAndPlace packed (was the scratchpad 0x70000000)
     auto start = [&](uint32_t block) { return g.ld32(at(0x30) + 4 * block); }; // block -1 reads the word before
     // the last block whose start is <= *key (the key read again at each step), or -1
     auto findBlock = [&](auto key) {

@@ -1,7 +1,12 @@
 // sho patch 0072: the disc read from its .iso image; see runtime/ps2_iso.h.
+#include <atomic> // port 11026
+#include "native/ps2x_rec_12600.h" // port 12600
 #include "runtime/ps2_iso.h"
 #include "runtime/ps2_pak_v2.h"
 #include "native/ps2x_mem_9700.h" // port 9702
+#include "native/ps2x_drive_13200.h" // port 13200
+#include "native/ps2x_live_12700.h" // port 12700
+#include "ps2x_mem_5900.h"          // port 12700: the room-load count (5908)
 
 #include <algorithm>
 #include <cctype>
@@ -54,7 +59,18 @@ namespace
         bool fixesAvailable = false; // sho patch 0156: the sound fixes for this disc are there (SH_psp_v2.pak)
         // sho-decomp-clean port 3302: the PSP data in one file (sound/SH_psp_v2.pak), in place of the 0153 paks
         ps2_pak_v2::PakPtr v2;
+        // port 13200: the disc is a PS2 disc in the PC's DVD drive (file stays null; readFile reads the drive)
+        Ps2xDisc13200 *drive = nullptr;
+        // port 12700: what a PSP setting switched while playing needs: the disc's own header + table, what the PSP
+        // data file holds, the mix laid out now, and the room-load count when a switch was last put in
+        std::vector<uint8_t> discHead12700;
+        uint32_t has12700 = 0;
+        ps2_pak_v2::Combo combo12700;
+        uint64_t appliedLoads12700 = ~0ull;
     };
+
+    // port 13200: the drive in use, for readFile's reads of the disc (its callers hand it state().file, null then)
+    Ps2xDisc13200 *g_drive13200 = nullptr;
 
     std::string lowerAscii(std::string s)
     {
@@ -110,9 +126,9 @@ namespace
     {
         if (got)
             *got = 0u;
-        if (!s.file)
+        if (!s.file && !s.drive) // (port 13200: or the drive)
             return false;
-        if (s.overrideFile && offset + n > s.size)
+        if ((s.overrideFile || s.v2) && offset + n > s.size) // (port 13200: v2 alone too; on a drive there is no FILE)
         {
             // sho patch 0150: past the image: the gap reads as zeros, then the replacement SH.ARC
             uint8_t *out = static_cast<uint8_t *>(dst);
@@ -151,6 +167,13 @@ namespace
     {
         if (got)
             *got = 0u;
+        if (!file) // port 13200: the disc's own bytes from the DVD drive (the image's FILE is null then)
+        {
+            if (!g_drive13200)
+                return false;
+            ps2xMemOpen9702(dst, n);
+            return ps2xDisc13200Read(g_drive13200, offset, dst, n, got) != 0;
+        }
 #if defined(_WIN32)
         if (_fseeki64(file, static_cast<int64_t>(offset), SEEK_SET) != 0)
 #else
@@ -158,6 +181,7 @@ namespace
 #endif
             return false;
         ps2xMemOpen9702(dst, n); // port 9702: pages a memory check locked are opened first
+        ps2xRecRead12600(offset, n); // port 12600 (nothing while the recorder is off)
         const size_t r = n ? std::fread(dst, 1u, n, file) : 0u;
         if (got)
             *got = r;
@@ -180,12 +204,97 @@ namespace
         return readFile(static_cast<IsoState *>(user)->file, offset, dst, n, &got) && got == n;
     }
 
+}
+extern std::atomic<uint32_t> g_ps2xStack7637[128]; // ps2_runtime.cpp (port 7637: the game thread's calls)
+extern std::atomic<int> g_ps2xDepth7637;
+std::string ps2xGuestNameText(uint32_t addr);      // ps2x_names.cpp (0128)
+namespace
+{
+    // port 11023 (12-23: "a test against all of the assets that we have that are getting used on PSP mode
+    // actually that are getting overwritten by the PS2 ones"): a read of the disc's own copy of a file that the PSP
+    // settings in use serve from SH_psp_v2.pak (the game should only ever reach the PSP version, through the new
+    // table) is logged once per file: "[iso] port 11023: PS2 COPY READ: <name> (entry N), PSP copy for <settings>
+    // in use". At most 100 lines. PS2X_11023_OFF=1: not checked
+    void check11023(IsoState &s, uint64_t o, size_t n)
+    {
+        // port 11026 (PSP Vulkan run 023: 9-10 PS2 COPY READ lines at start-up, GlobalStream, IntroRoad, AudioPlayer ...,
+        // and one sound file in a room; who reads them wasn't known): the line also gives the read's size and what
+        // the game thread was running then (its last 8 calls, port 7637's stack), and the file's own disc range. A read
+        // that STARTS before the file (a buffered read of the file before it running on into it: the PSP thread's
+        // reading of run 023, the pairs 16 / 17 and 487 / 489 sit side by side) is a spill-over the game never uses:
+        // not a PS2 COPY READ, only counted ("[iso] port 11026: ... spill-over"). PS2X_11026_OFF=1: as 11023's
+        static const bool off = [] { const char *e = std::getenv("PS2X_11023_OFF"); return e && *e == '1'; }();
+        // port 11028 (PSP thread, run 030: five reads still started INSIDE a moved file's disc copy): a buffered read
+        // of the file before it can end exactly at the moved file's start, and the NEXT buffer then starts inside it.
+        // So a read that starts where the last disc read ended, when that chain of reads began before this file, is
+        // a read-ahead spill-over too. PS2X_11028_OFF=1: as 11026
+        static const bool off11028 = [] { const char *e = std::getenv("PS2X_11028_OFF"); return e && *e == '1'; }();
+        static uint64_t s_lastEnd11028 = ~0ull, s_chainStart11028 = 0;
+        const uint64_t chainStart = (o == s_lastEnd11028) ? s_chainStart11028 : o;
+        s_lastEnd11028 = o + n;
+        s_chainStart11028 = chainStart;
+        uint32_t entry = 0, dims = 0, nameOff = 0;
+        if (off || !s.v2 || n == 0u || !ps2_pak_v2::psp11023Replaced(*s.v2, o, n, entry, dims, nameOff))
+            return;
+        static const bool off11026a = [] { const char *e = std::getenv("PS2X_11026_OFF"); return e && *e == '1'; }();
+        uint64_t fOff = 0, fEnd = 0;
+        if (!off11026a && ps2_pak_v2::psp11026Range(*s.v2, entry, fOff, fEnd) && (o < fOff || (!off11028 && chainStart < fOff)))
+        {
+            static int s_spill = 0;
+            if (++s_spill <= 20)
+                std::cerr << "[iso] port 11026: a read from " << o << " (" << n << " bytes) ran on into entry " << entry << "'s disc copy at "
+                          << fOff << ": a spill-over of the file before it, not used (" << s_spill << " so far)" << std::endl;
+            return;
+        }
+        static std::vector<uint32_t> s_seen;
+        static int s_lines = 0;
+        if (s_lines >= 100 || std::find(s_seen.begin(), s_seen.end(), entry) != s_seen.end())
+            return;
+        s_seen.push_back(entry);
+        ++s_lines;
+        const std::vector<uint8_t> &head = ps2_pak_v2::prefix(*s.v2);
+        char name[65] = {};
+        size_t got = 0;
+        if (head.size() >= 16u)
+        {
+            const uint8_t *h = head.data() + 12; const uint32_t namesOff = h[0] | (h[1] << 8) | (h[2] << 16) | (static_cast<uint32_t>(h[3]) << 24);
+            if (readFile(s.file, s.discArcOffset + namesOff + nameOff, name, 64, &got))
+                name[std::min<size_t>(got, 64u)] = '\0';
+        }
+        std::string what;
+        for (int d = 0; d < 9; ++d)
+            if (dims >> d & 1u)
+                what += (what.empty() ? "" : ", ") + std::string(ps2_pak_v2::psp11023DimName(d));
+        std::string more11026;
+        static const bool off11026 = [] { const char *e = std::getenv("PS2X_11026_OFF"); return e && *e == '1'; }();
+        if (!off11026)
+        {
+            int d = g_ps2xDepth7637.load(std::memory_order_relaxed);
+            d = d < 0 ? 0 : d > 128 ? 128 : d;
+            more11026 = ", " + std::to_string(n) + " bytes, the file's disc copy " + std::to_string(fOff) + ".." + std::to_string(fEnd) +
+                        "; the game thread in:";
+            for (int i = d > 8 ? d - 8 : 0; i < d; ++i)
+            {
+                char b[16];
+                const uint32_t pc = g_ps2xStack7637[i].load(std::memory_order_relaxed) & ~3u;
+                std::snprintf(b, sizeof b, " 0x%X", pc);
+                more11026 += b + ps2xGuestNameText(pc);
+            }
+            if (d == 0)
+                more11026 += " (nothing: not inside game code)";
+        }
+        std::cerr << "[iso] port 11023: PS2 COPY READ: " << (name[0] ? name : "?") << " (entry " << entry << ", bytes at " << o
+                  << more11026 << "): its PSP copy (" << what << ") is the one in use" << std::endl;
+    }
+
     bool readOverride(IsoState &s, uint64_t o, uint8_t *dst, size_t n, size_t *got)
     {
         if (s.v2)
         {
             // port 3302: the new header + table, the disc's SH.ARC, zeros, then the changed files (ps2_pak_v2.cpp)
             const std::vector<uint8_t> &head = ps2_pak_v2::prefix(*s.v2);
+            if (!s.discHead12700.empty()) // port 12700: which files the game has read, and when
+                ps2_pak_v2::noteRead12700(*s.v2, o, n, ps2xRoomLoadCount5908());
             const uint64_t base = ps2_pak_v2::appendedBase(*s.v2);
             size_t done = 0;
             while (done < n && o < s.overrideSize)
@@ -198,7 +307,10 @@ namespace
                     std::memcpy(dst + done, head.data() + o, k);
                 }
                 else if (o < s.discArcSize)
+                {
                     ok = readFile(s.file, s.discArcOffset + o, dst + done, k = static_cast<size_t>(std::min<uint64_t>(n - done, s.discArcSize - o)), &g);
+                    check11023(s, o, k); // port 11023
+                }
                 else if (o < base)
                 {
                     k = g = static_cast<size_t>(std::min<uint64_t>(n - done, base - o));
@@ -408,6 +520,14 @@ namespace
         const std::string an = ps2xIniGet(ps2xUserDir() + "sho_pc.ini", "psp_character_animations");
         if (!an.empty() && an[0] == '1')
             c |= 1024u;
+        // port 11607 (12-24: "Monster animations actually have a noticeable difference"): MONSTER ANIMATIONS
+        // (psp_monster_animations=1): + 2048, the monsters' and bosses' PSP animations apart from the rest; an older
+        // sho_pc.ini without it: as ANIMATIONS
+        std::string am = ps2xIniGet(ps2xUserDir() + "sho_pc.ini", "psp_monster_animations");
+        if (am.empty())
+            am = an;
+        if (!am.empty() && am[0] == '1')
+            c |= 2048u;
         // sho patch 0169: PSP SKY DOMES (psp_skydomes=1): + 16
         const std::string k = ps2xIniGet(ps2xUserDir() + "sho_pc.ini", "psp_skydomes");
         if (!k.empty() && k[0] == '1')
@@ -417,6 +537,34 @@ namespace
         if (!t.empty() && t[0] == '1')
             c |= 32u;
         return c;
+    }
+
+    // port 12700: the mix of PSP files the settings in sho_pc.ini want, of what the PSP data file holds (has)
+    ps2_pak_v2::Combo comboWanted12700(uint32_t has)
+    {
+        const uint32_t content = pspGeometryContentWanted();
+        ps2_pak_v2::Combo c;
+        c.sound = (has & 2u) && pspSoundsWanted() ? 2 : (has & 1u) && ps2FixesWanted() ? 1 : 0;
+        c.geo = (has & 8u) && (content & 2u) ? 2 : (has & 4u) && (content & 1u) ? 1 : 0;
+        c.sky = (has & 16u) && (content & 16u) ? 1 : 0;
+        c.items = (has & 32u) && (content & 128u) ? 1 : 0;
+        c.chars = (has & 64u) && (content & 64u) ? 1 : 0;
+        c.textures = (has & 128u) && (content & 32u) ? 1 : 0;
+        c.travis = (has & 256u) && (content & 256u) ? 1 : 0;     // port 3307
+        c.monsters = (has & 512u) && (content & 512u) ? 1 : 0;
+        c.anims = (has & 1024u) && (content & 1024u) ? 1 : 0;
+        return c;
+    }
+    bool sameCombo12700(const ps2_pak_v2::Combo &a, const ps2_pak_v2::Combo &b)
+    {
+        return a.sound == b.sound && a.geo == b.geo && a.sky == b.sky && a.items == b.items && a.chars == b.chars &&
+               a.textures == b.textures && a.travis == b.travis && a.monsters == b.monsters && a.anims == b.anims;
+    }
+    // what the layout holds, as ps2IsoPspContent() gives it (sho patch 0161 / port 3307 bits)
+    uint32_t contentOf12700(const ps2_pak_v2::Combo &c)
+    {
+        return (c.geo == 2 ? 2u : c.geo == 1 ? 1u : 0u) | (c.sky ? 16u : 0u) | (c.textures ? 32u : 0u) | (c.chars ? 64u : 0u) |
+               (c.items ? 128u : 0u) | (c.travis ? 256u : 0u) | (c.monsters ? 512u : 0u) | (c.anims ? 1024u : 0u);
     }
 
     // sho-decomp-clean port 3302: SH.ARC from sound/SH_psp_v2.pak (tools/psp/pak_v2.py, Import PSP Files): every PSP
@@ -458,23 +606,25 @@ namespace
         s.fixesAvailable = s.fixesAvailable || (has & 1u);
         s.pspSoundsAvailable = s.pspSoundsAvailable || (has & 2u);
         s.pspGeometryAvailable = s.pspGeometryAvailable || (has & 0x7FCu); // (port 3307: + Travis, monsters, animations)
-        const uint32_t content = pspGeometryContentWanted();
-        ps2_pak_v2::Combo c;
-        c.sound = (has & 2u) && pspSoundsWanted() ? 2 : (has & 1u) && ps2FixesWanted() ? 1 : 0;
-        c.geo = (has & 8u) && (content & 2u) ? 2 : (has & 4u) && (content & 1u) ? 1 : 0;
-        c.sky = (has & 16u) && (content & 16u) ? 1 : 0;
-        c.items = (has & 32u) && (content & 128u) ? 1 : 0;
-        c.chars = (has & 64u) && (content & 64u) ? 1 : 0;
-        c.textures = (has & 128u) && (content & 32u) ? 1 : 0;
-        c.travis = (has & 256u) && (content & 256u) ? 1 : 0;     // port 3307
-        c.monsters = (has & 512u) && (content & 512u) ? 1 : 0;
-        c.anims = (has & 1024u) && (content & 1024u) ? 1 : 0;
+        const ps2_pak_v2::Combo c = comboWanted12700(has); // (port 12700: the same mix, from one place)
         uint32_t changed = 0;
-        const uint64_t size = ps2_pak_v2::layout(*p, c, head, &changed);
+        uint64_t size = ps2_pak_v2::layout(*p, c, head, &changed);
         if (size > 0xFFFFFFFFull)
         {
             std::cerr << "[iso] psp/SH_psp_v2.pak: the archive would pass 4 GB; not used" << std::endl;
             return false;
+        }
+        // port 12700: the game is told the archive's size for its largest mix of PSP files, so a setting switched
+        // while playing never needs a bigger archive than the one the game opened (the part past this layout's end
+        // reads as zeros); the disc's header + table kept for the new layouts
+        if (!ps2xLive12700Off())
+        {
+            const uint64_t most = ps2_pak_v2::maxTotal12700(*p);
+            if (most > size && most <= 0xFFFFFFFFull)
+                size = most;
+            s.discHead12700 = head;
+            s.has12700 = has;
+            s.combo12700 = c;
         }
         const uint64_t base = ((s.size + kSector - 1u) / kSector + 16u) * kSector;
         Ps2IsoEntry e;
@@ -501,12 +651,15 @@ namespace
         s.discArcOffset = at;
         s.discArcSize = discArcSize;
         s.soundPak = c.sound;
-        s.pspContent = (c.geo == 2 ? 2u : c.geo == 1 ? 1u : 0u) | (c.sky ? 16u : 0u) | (c.textures ? 32u : 0u) |
-                       (c.chars ? 64u : 0u) | (c.items ? 128u : 0u) | (c.travis ? 256u : 0u) | (c.monsters ? 512u : 0u) |
-                       (c.anims ? 1024u : 0u); // port 3307
+        s.pspContent = contentOf12700(c); // port 3307 (port 12700: the same bits, from one place)
         s.pspGeometry = s.pspContent != 0u;
         s.pspRooms = c.geo == 2;
         s.v2 = std::move(p);
+        if (ps2IsoPspMonsterAnims11607(c)) // port 11607: MONSTER ANIMATIONS in this mix: + 2048
+        {
+            s.pspContent |= 2048u;
+            s.pspGeometry = true;
+        }
         s.overrideFile = s.file; // (readAt goes to readOverride past the image; ps2_pak_v2.cpp reads the v2 file itself)
         static const char *const kSound[] = {"the disc's sound", "the sound fixes", "the PSP's sound"};
         std::cerr << "[iso] SH.ARC with " << kSound[c.sound]
@@ -634,27 +787,61 @@ namespace
             const char *env = std::getenv("PS2X_ISO");
             if (!env || !*env)
                 return;
-            s.image = std::filesystem::path(env);
             std::error_code ec;
-            s.image = std::filesystem::absolute(s.image, ec).lexically_normal();
-#if defined(_WIN32)
-            s.file = ::_wfopen(s.image.c_str(), L"rb");
-#else
-            s.file = std::fopen(s.image.string().c_str(), "rb");
-#endif
-            if (!s.file)
+            if (ps2xDrive13200IsDrivePath(env)) // port 13200: a PS2 disc in the PC's DVD drive
             {
-                std::cerr << "[iso] can't open " << s.image.string() << std::endl;
-                return;
+                char why[700] = "";
+                s.drive = ps2xDisc13200Open(env, why, sizeof why);
+                if (!s.drive)
+                {
+                    std::cerr << "[iso] port 13200: can't read the disc drive " << env << ": " << why << std::endl;
+                    return;
+                }
+                char name[512] = "", tag[64] = "";
+                ps2xDrive13200Normalize(env, name, sizeof name);
+                ps2xDrive13200Tag(name, tag, sizeof tag);
+                // the image's name is a made-up file in gamedata, so everything kept next to the disc image (psp\,
+                // hd_fonts\, the PSP light files) is looked for in gamedata; nothing opens this name (a drive is
+                // read through ps2IsoRead)
+                std::filesystem::path side;
+                if (const char *g = std::getenv("PS2X_DISC_SIDE_13200"); g && *g)
+                    side = std::filesystem::path(std::u8string(reinterpret_cast<const char8_t *>(g)));
+                else
+                    side = std::filesystem::path(ps2xUserDir()) / "gamedata";
+                s.image = (std::filesystem::absolute(side, ec) / (std::string("disc drive ") + tag + ".drive")).lexically_normal();
+                s.size = ps2xDisc13200Size(s.drive);
+                g_drive13200 = s.drive;
+                std::cerr << "[iso] port 13200: reading the disc in the DVD drive " << name << " (" << s.size / 1048576u
+                          << " MB); files kept next to the disc are looked for in " << s.image.parent_path().string()
+                          << " (PS2X_13200_OFF=1: drives are never read)" << std::endl;
             }
-            s.size = std::filesystem::file_size(s.image, ec);
+            else
+            {
+                s.image = std::filesystem::path(env);
+                s.image = std::filesystem::absolute(s.image, ec).lexically_normal();
+#if defined(_WIN32)
+                s.file = ::_wfopen(s.image.c_str(), L"rb");
+#else
+                s.file = std::fopen(s.image.string().c_str(), "rb");
+#endif
+                if (!s.file)
+                {
+                    std::cerr << "[iso] can't open " << s.image.string() << std::endl;
+                    return;
+                }
+                s.size = std::filesystem::file_size(s.image, ec);
+            }
             uint8_t pvd[kSector];
             size_t got = 0;
             if (!readAt(s, 16u * kSector, pvd, kSector, &got) || got != kSector || pvd[0] != 1u || std::memcmp(pvd + 1, "CD001", 5) != 0)
             {
                 std::cerr << "[iso] " << s.image.string() << " isn't an ISO 9660 disc image" << std::endl;
-                std::fclose(s.file);
+                if (s.file)
+                    std::fclose(s.file);
                 s.file = nullptr;
+                ps2xDisc13200Close(s.drive); // port 13200
+                s.drive = nullptr;
+                g_drive13200 = nullptr;
                 return;
             }
             const uint8_t *root = pvd + 156;
@@ -674,6 +861,7 @@ namespace
 }
 
 bool ps2IsoEnabled() { return state().enabled; }
+bool ps2IsoIsDrive() { return state().drive != nullptr; } // port 13200
 int ps2IsoSoundPak() { return state().soundPak; }                         // sho patch 0153
 bool ps2IsoPspSoundsAvailable() { return state().pspSoundsAvailable; }    // sho patch 0153
 bool ps2IsoPspGeometryAvailable() { return state().pspGeometryAvailable; } // sho patch 0155
@@ -681,6 +869,24 @@ bool ps2IsoPspGeometry() { return state().pspGeometry; }                   // sh
 bool ps2IsoPspRooms() { return state().pspRooms; }                         // sho patch 0158
 uint32_t ps2IsoPspContent() { return state().pspContent; }                 // sho patch 0161
 bool ps2IsoFixesAvailable() { return state().fixesAvailable; }             // sho patch 0156
+
+// port 11607 (12-24: "Monster animations actually have a noticeable difference"): MONSTER ANIMATIONS apart
+// from CHARACTER ANIMATIONS. Asked by ps2_pak_v2::layout() each time it lays the PSP data out (so a mix put together
+// anywhere, also one switched while playing, gets it), unless the mix already says. PS2X_11607_OFF=1: the monsters'
+// animations follow ANIMATIONS, as before
+int ps2IsoPspMonsterAnims11607(const ps2_pak_v2::Combo &c)
+{
+    static const bool off = []
+    {
+        const char *e = std::getenv("PS2X_11607_OFF");
+        return e && *e == '1';
+    }();
+    if (c.animsMonsters >= 0)
+        return c.animsMonsters;
+    if (off)
+        return c.anims;
+    return (pspGeometryContentWanted() & 2048u) ? 1 : 0;
+}
 // sho-decomp-clean port 3103: the disc's own SH.ARC (its real sectors and size), when a pak replaced it
 bool ps2IsoDiscArc(Ps2IsoEntry &out)
 {
@@ -773,7 +979,7 @@ const std::filesystem::path &ps2IsoImage() { return state().image; }
 uint64_t ps2IsoSize()
 {
     const IsoState &s = state();
-    return s.overrideFile ? s.overrideBase + s.overrideSize : s.size; // sho patch 0150: with the replacement SH.ARC
+    return (s.overrideFile || s.v2) ? s.overrideBase + s.overrideSize : s.size; // sho patch 0150: with the replacement SH.ARC (13200: v2 on a drive)
 }
 
 bool ps2IsoFind(std::string_view discPath, Ps2IsoEntry &out, bool leafFallback)
@@ -808,3 +1014,82 @@ bool ps2IsoRead(uint64_t offset, void *destination, size_t size, size_t *bytesRe
     std::lock_guard<std::mutex> lock(s.mutex);
     return readAt(s, offset, destination, size, bytesRead);
 }
+
+// port 12700 (12-24: "All settings should be right away except for a few like renderer swap and GPU swap"): the
+// PSP settings and BUG FIXES in sho_pc.ini laid out now, while the game runs. SH.ARC is laid out again for the new mix
+// and the game's own copy of its table (read once at boot) gets the new places and sizes, so every file it loads from
+// now on (the next room's) is the new version. Files the game already holds stay as they are until it loads them
+// again; the log names those it read before (whose old version it may keep). Returns 0 when nothing changed, the
+// copies of the table changed (1 or more), or -1 when it can't be done now (off, no PSP data file, the game's table
+// not found, or the new mix bigger than the archive the game opened): then the setting waits for the next start.
+int ps2IsoPspApplyNow12700(uint8_t *ram, uint32_t ramBytes)
+{
+    IsoState &s = state();
+    if (ps2xLive12700Off() || !s.v2 || s.discHead12700.empty())
+        return -1;
+    std::lock_guard<std::mutex> lock(s.mutex);
+    const ps2_pak_v2::Combo want = comboWanted12700(s.has12700);
+    if (sameCombo12700(want, s.combo12700))
+        return 0;
+    const ps2_pak_v2::Combo was = s.combo12700;
+    const std::vector<uint8_t> oldHead = ps2_pak_v2::prefix(*s.v2);
+    const uint32_t count = oldHead.size() >= 8u ? (oldHead[4] | (oldHead[5] << 8) | (oldHead[6] << 16) | (static_cast<uint32_t>(oldHead[7]) << 24)) : 0u;
+    uint32_t changed = 0;
+    const uint64_t total = ps2_pak_v2::layout(*s.v2, want, s.discHead12700, &changed);
+    const std::vector<uint8_t> &newHead = ps2_pak_v2::prefix(*s.v2);
+    uint32_t at = 0;
+    const int copies = total <= s.overrideSize && newHead.size() == oldHead.size() && 20u + 16ull * count <= oldHead.size()
+                           ? ps2xLiveArcTable12700(ram, ramBytes, oldHead.data(), newHead.data(), count, &at)
+                           : 0;
+    if (copies <= 0)
+    {
+        ps2_pak_v2::layout(*s.v2, was, s.discHead12700, nullptr); // (back to the mix the game's table has)
+        std::cerr << "[iso] port 12700: the new PSP settings can't be put in while playing ("
+                  << (total > s.overrideSize ? "the archive would be bigger than the one the game opened" : "the game's SH.ARC table wasn't found in its memory")
+                  << "): they wait for the next start" << std::endl;
+        return -1;
+    }
+    s.combo12700 = want;
+    s.soundPak = want.sound;
+    s.pspContent = contentOf12700(want);
+    s.pspGeometry = s.pspContent != 0u;
+    s.pspRooms = want.geo == 2;
+    const uint64_t loads = ps2xRoomLoadCount5908();
+    s.appliedLoads12700 = loads;
+    // the files whose place changed that the game read before (it may hold their old version until it loads them
+    // again: most belong to rooms, read again on entering them; a file read only at the start may need a restart)
+    const uint32_t namesOff = oldHead[12] | (oldHead[13] << 8) | (oldHead[14] << 16) | (static_cast<uint32_t>(oldHead[15]) << 24);
+    uint32_t moved = 0, readBefore = 0, readAtStart = 0;
+    std::string names;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        if (std::memcmp(&oldHead[20u + 16u * i + 4u], &newHead[20u + 16u * i + 4u], 12) == 0)
+            continue;
+        ++moved;
+        const uint64_t last = ps2_pak_v2::lastRead12700(*s.v2, i);
+        if (last == 0u)
+            continue;
+        ++readBefore;
+        if (last == 1u)
+            ++readAtStart;
+        if (readBefore <= 12u)
+        {
+            const uint32_t nameOff = oldHead[20u + 16u * i] | (oldHead[21u + 16u * i] << 8) | (oldHead[22u + 16u * i] << 16) |
+                                     (static_cast<uint32_t>(oldHead[23u + 16u * i]) << 24);
+            char name[49] = {};
+            size_t got = 0;
+            if (readFile(s.file, s.discArcOffset + namesOff + nameOff, name, 48, &got))
+                name[std::min<size_t>(got, 48u)] = '\0';
+            names += std::string(names.empty() ? "" : ", ") + (name[0] ? name : "?") + (last == 1u ? " (start)" : "");
+        }
+    }
+    std::cerr << "[iso] port 12700: PSP settings put in while playing: " << changed << " PSP files in the new layout, "
+              << moved << " files moved, the game's table changed at 0x" << std::hex << at << std::dec << " (" << copies
+              << (copies == 1 ? " copy" : " copies") << "); the next files the game loads are the new ones. Read before "
+              << "in their old version: " << readBefore << " (" << readAtStart << " only before the first room)"
+              << (names.empty() ? "" : ": ") << names << (readBefore > 12u ? ", ..." : "") << std::endl;
+    return copies;
+}
+
+// port 12700: the room-load count when PSP settings were last put in while playing (~0 = never this run)
+uint64_t ps2IsoPspAppliedLoads12700() { return state().appliedLoads12700; }

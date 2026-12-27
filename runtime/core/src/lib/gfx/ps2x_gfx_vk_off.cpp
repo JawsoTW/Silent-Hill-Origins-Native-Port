@@ -8,6 +8,8 @@ namespace ps2x::gfxvk
 bool wanted() { return false; }
 bool start(SDL_Window *, bool) { return false; }
 bool on() { return false; }
+bool layer() { return false; }
+bool layerOnBase10514() { return false; }
 void stop() {}
 void setVsync(bool) {}
 void windowResized(int, int) {}

@@ -4,6 +4,7 @@
 // the signs anded). Otherwise the smaller operand's fraction is shifted right (keeping a sticky bit; dropped past
 // 64 places), the fractions added or subtracted by sign, and the result normalised into tmp, which is returned.
 #include "ps2x_decomp.h"
+#include "ps2x_br64_10804.h" // port 10804
 
 PS2X_DECOMP(0x1F73C8, FpAddParts, ps2x_decomp::Calls)
 {
@@ -101,8 +102,8 @@ PS2X_DECOMP(0x1F73C8, FpAddParts, ps2x_decomp::Calls)
     {
         const uint64_t d = aSign != 0 ? bFrac - aFrac : aFrac - bFrac;
         g.st32(tmp + 8u, static_cast<uint32_t>(exp));
-        // PS2RECOMP-QUIRK: bltz tests only the low 32 bits of the 64-bit difference
-        if (static_cast<int32_t>(d) < 0)
+        // (was PS2RECOMP-QUIRK, now port 10804: br64 tests all 64 bits as the EE does) bltz tests only the low 32 bits of the 64-bit difference
+        if (br64(d) < 0)
         {
             g.st64(tmp + 0x10u, 0u - d);
             g.st32(tmp + 4u, 1u);

@@ -1,0 +1,10 @@
+# port 11001: one spot of an automatic test run (ps2x_sweep.cpp's pad script). LEVEL SELECT is set by autotest.bat
+# (PS2X_LEVEL_SELECT), so New Game starts in the spot's room.
+include spot_newgame.txt
+waitroom 300s
+# port 11011: wait out the room's cutscenes and movies (until none has played for 2 s)
+waitplay 240s
+wait 10s            # the room fades in and settles
+shot
+wait 3s
+exit

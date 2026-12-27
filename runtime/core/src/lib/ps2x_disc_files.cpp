@@ -23,6 +23,8 @@
 //   (port 3700: the old step 1, a disc_files\ mods folder whose loose files replaced the disc's, is gone. 11-25:
 //    no mods load in the game until PS2Recomp is gone completely; the mod loader comes back then. PS2X_DISC_FILES and
 //    disc_files= in sho_pc.ini do nothing now.)
+//   (port 13300 / 13301: mod loading is back now PS2Recomp is gone: a file in an on mod's disc_files\ folder comes
+//    first, top mod first (mods\<mod>\disc_files\<disc path>); 13302: single files inside SH.ARC from mods too.)
 //   1. the disc image (.iso), through ps2_iso.cpp, SH.ARC with the PSP data ps2_iso.cpp put in (sound/SH_psp_v2.pak
 //      since ports 3302 / 3304: the bug fixes, PSP sounds, characters, rooms, textures) (port 3301). The
 //      hospital loading loop that made 3103 serve the disc's own SH.ARC was the paks' content: the tools stored the
@@ -36,11 +38,14 @@
 // files=iop in sho_pc.ini, or PS2X_FILES=iop, leaves all of this off: the IOP reads the files as before (the reference).
 // [files] lines in sho_run.log say what happens (each file the first time it's opened, and anything not found).
 
+#include "native/ps2x_rec_12600.h" // port 12600
 #include "ps2_runtime.h"
 #include "runtime/ps2_iso.h"
 #include "runtime/ps2_memory.h"
 #include "native/ps2x_disc_9850.h" // port 9850
 #include "native/ps2x_cpu_9980.h" // port 9980: file reads timed
+#include "native/ps2x_mods_13300.h" // port 13300: the mod loader
+#include "native/ps2x_modarc_13302.h" // port 13302: single files inside SH.ARC from mods
 
 #include <algorithm>
 #include <atomic>
@@ -68,6 +73,15 @@ namespace ps2_stubs
     bool dispatchSifCommand(uint8_t *rdram, PS2Runtime *runtime, uint32_t commandId, const void *packet, size_t packetSize) noexcept;
 }
 
+// port 13300: the mods in mods\ next to sho.exe (Linux: PS2X_HOME), read once, at the first file the game or our PC
+// code asks for (ps2x_mods_13300.h). Every user of mod files (13301 disc files, 13302 archive files, 13303 HD files)
+// calls this first.
+void ps2xModsReady13300()
+{
+    static std::once_flag s_once;
+    std::call_once(s_once, [] { ps2xMods13300Init(ps2xUserDir().c_str()); });
+}
+
 namespace
 {
     namespace fs = std::filesystem;
@@ -85,6 +99,9 @@ namespace
         uint64_t size = 0;      // bytes
         uint32_t sectors = 0;   // size rounded up
         uint32_t sector = 0;    // where the next read starts
+        // port 13302: an archive (SH.ARC) with files from mods in it: its table changed, the mods' files past its end
+        std::shared_ptr<void> modArc13302;
+        uint64_t baseSize13302 = 0; // the archive's own size (size is the one with the mods' files)
     };
 
     struct State
@@ -106,6 +123,25 @@ namespace
     {
         static State s;
         return s;
+    }
+
+    // port 13302: the archive's own bytes (the disc image's, the PSP data's in it, or a mod's whole copy), for 13302
+    int readBase13302(void *user, unsigned long long off, void *dst, size_t n)
+    {
+        File &f = *static_cast<File *>(user);
+        if (off + n > f.baseSize13302)
+            return 0;
+        if (f.fromIso)
+        {
+            size_t got = 0;
+            return ps2IsoRead(f.isoBase + off, dst, n, &got) && got == n ? 1 : 0;
+        }
+        if (!f.loose)
+            return 0;
+        f.loose->clear();
+        f.loose->seekg(static_cast<std::streamoff>(off));
+        f.loose->read(static_cast<char *>(dst), static_cast<std::streamsize>(n));
+        return static_cast<size_t>(f.loose->gcount()) == n ? 1 : 0;
     }
 
     std::string lower(std::string s)
@@ -213,9 +249,10 @@ namespace
                 std::fprintf(stderr, "[files] SH.ARC: the disc's own, as the IOP read it, files_pak=0; the sound / PSP pak is not used "
                                      "for it (port 3301)\n");
         }
-        std::fprintf(stderr, "[files] the game's files are read natively, not by the IOP (port 3101): %s%s; no mods folder (port 3700)\n",
+        ps2xModsReady13300(); // port 13300 (3700's "no mods folder" is over: mods load again, PS2Recomp is gone)
+        std::fprintf(stderr, "[files] the game's files are read natively, not by the IOP (port 3101): %s%s; %d mod(s) (port 13300)\n",
                      ps2IsoEnabled() ? "from the disc image " : "from the folder ",
-                     ps2IsoEnabled() ? ps2IsoImage().string().c_str() : s.folder.string().c_str());
+                     ps2IsoEnabled() ? ps2IsoImage().string().c_str() : s.folder.string().c_str(), ps2xMods13300Count());
     }
 
     bool on()
@@ -272,6 +309,7 @@ namespace
 
     int32_t openFile(const std::string &rawPath)
     {
+        ps2xRecEvent12600(PS2X_REC_OPEN, rawPath.c_str(), 0u, 0u); // port 12600 (nothing while the recorder is off)
         State &s = state();
         if (s.handles == 0u)
             s.handles = 16u; // command 1 not seen: rtfssiop's table would be there by now; any number works for the EE
@@ -288,7 +326,44 @@ namespace
         f.discPath = rawPath;
         const std::vector<std::string> parts = discParts(rawPath);
         const char *from = nullptr;
-        if (ps2IsoEnabled())
+        // port 13301: a whole disc file from the top on mod that has it (mods\<mod>\disc_files\<disc path>), in place of
+        // the disc's: served as a loose file, as the folder mode serves one. PS2X_13301_OFF=1: the disc's files only
+        static const bool off13301 = [] { const char *e = std::getenv("PS2X_13301_OFF"); return e && *e == '1'; }();
+        std::string fromMod13301;
+        ps2xModsReady13300();
+        if (!off13301 && ps2xMods13300Count() > 0 && !parts.empty())
+        {
+            std::string rel;
+            for (const std::string &p : parts)
+                rel += (rel.empty() ? "" : "/") + p;
+            char found[1024];
+            const int m = ps2xMods13300Find("disc_files", rel.c_str(), found, sizeof found);
+            if (m >= 0)
+            {
+                const std::string u = found;
+                const fs::path p(std::u8string(u.begin(), u.end()));
+                f.loose = std::make_unique<std::ifstream>(p, std::ios::binary);
+                std::error_code ec;
+                f.size = fs::file_size(p, ec);
+                if (*f.loose && !ec)
+                {
+                    fromMod13301 = std::string("mod ") + ps2xMods13300Id(m) + " (" + u + ")";
+                    from = fromMod13301.c_str();
+                    if (s.logged.find("mod13301|" + lower(rawPath)) == s.logged.end())
+                    {
+                        s.logged.insert("mod13301|" + lower(rawPath));
+                        std::fprintf(stderr, "[mods] port 13301: %s from mod %s: %s (%llu bytes)\n", rawPath.c_str(), ps2xMods13300Id(m), u.c_str(),
+                                     static_cast<unsigned long long>(f.size));
+                    }
+                }
+                else
+                {
+                    f.loose.reset();
+                    f.size = 0;
+                }
+            }
+        }
+        if (!from && ps2IsoEnabled())
         {
             Ps2IsoEntry entry;
             if (ps2IsoFind(rawPath, entry) && !entry.directory)
@@ -320,6 +395,23 @@ namespace
                 std::fprintf(stderr, "[files] not found: %s (the game gets -1, as from the disc) (port 3101)\n", rawPath.c_str());
             return -1;
         }
+        // port 13302: an archive (.ARC): single files inside it from mods (mods\<mod>\disc_files\SH.ARC\<name>);
+        // PS2X_13302_LIST=1 also writes its file names to mods\<archive>_names.txt (once a run)
+        if (!parts.empty() && parts.back().size() > 4u && lower(parts.back()).compare(parts.back().size() - 4u, 4u, ".arc") == 0)
+        {
+            static const bool list13302 = [] { const char *e = std::getenv("PS2X_13302_LIST"); return e && *e == '1'; }();
+            std::string listPath;
+            std::error_code ec;
+            if (list13302 && fs::is_directory(fs::path(ps2xUserDir()) / "mods", ec) && s.logged.insert("list13302|" + lower(parts.back())).second)
+                listPath = (fs::path(ps2xUserDir()) / "mods" / (parts.back() + "_names.txt")).string();
+            f.baseSize13302 = f.size;
+            unsigned long long newSize = f.size;
+            if (void *arc = ps2xModArc13302Build(parts.back().c_str(), f.size, readBase13302, &f, listPath.empty() ? nullptr : listPath.c_str(), &newSize))
+            {
+                f.modArc13302 = std::shared_ptr<void>(arc, ps2xModArc13302Free);
+                f.size = newSize;
+            }
+        }
         f.open = true;
         f.sectors = static_cast<uint32_t>((f.size + kSector - 1u) / kSector);
         ++s.opens;
@@ -343,6 +435,8 @@ namespace
     {
         const uint64_t start = static_cast<uint64_t>(f.sector) * kSector;
         const uint64_t want = static_cast<uint64_t>(count) * kSector;
+        if (f.modArc13302) // port 13302: the archive with the mods' files (zeros past its end)
+            return ps2xModArc13302Read(f.modArc13302.get(), start, dest, static_cast<size_t>(want), readBase13302, &f) != 0;
         if (f.fromIso)
         {
             size_t got = 0;

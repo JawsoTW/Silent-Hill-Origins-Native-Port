@@ -476,8 +476,11 @@ using Want = std::function<bool(const Bytes &, double)>; // want(n, lm) (the oth
 
 // port 8304: force: textures given the PSP's picture even where the PS2's can't be read to compare (a 32-bit one:
 // Sad Daddy's tongue)
+// port 11601: psp_all: a name the PSP doesn't keep in this file is looked up in every PSP TXD file (the game draws one
+// picture per name, so the PSP's picture is the one for every file that has the name)
 static std::optional<Bytes> swap_textures(const Bytes &member, const Bytes &data, const Bytes &psp_data, const TexLib &ps2_lib,
-                                          const Want &want, const std::set<Bytes> *force = nullptr)
+                                          const Want &want, const std::set<Bytes> *force = nullptr,
+                                          const TexLib *psp_all = nullptr)
 {
     struct Src
     {
@@ -495,8 +498,9 @@ static std::optional<Bytes> swap_textures(const Bytes &member, const Bytes &data
                 psp[lower(n)] = {txd, std::get<1>(t), std::get<2>(t)};
         }
     }
-    if (psp.empty())
+    if (psp.empty() && !psp_all)
         return std::nullopt;
+    std::vector<std::shared_ptr<const Bytes>> kept11601; // (the other files' TXDs, while their textures are used)
     ODict<Bytes, Bytes> new_payloads;
     std::optional<Bytes> new_file;
     for (auto &gt : tex_dicts(member, data))
@@ -508,6 +512,22 @@ static std::optional<Bytes> swap_textures(const Bytes &member, const Bytes &data
             const Bytes &n = std::get<0>(t);
             int64_t s = std::get<1>(t), e = std::get<2>(t);
             auto si = psp.find(lower(n));
+            if (si == psp.end() && psp_all) // port 11601
+            {
+                auto li = psp_all->by_name.find(lower(n));
+                if (li != psp_all->by_name.end())
+                {
+                    try
+                    {
+                        auto d = psp_all->members.get(li->second.m);
+                        kept11601.push_back(d);
+                        si = psp.emplace(lower(n), Src{d, li->second.s, li->second.e}).first;
+                    }
+                    catch (PyError &)
+                    {
+                    }
+                }
+            }
             if (si == psp.end())
                 continue;
             auto a = ps2_decode(txd, s, e);
@@ -555,6 +575,55 @@ static std::optional<Bytes> swap_textures(const Bytes &member, const Bytes &data
         return rebuild_stream(data, new_payloads);
     return std::nullopt;
 }
+
+// port 11600: PSP AUDIT (psp_tool --audit, audit.cpp): the same texture tests swap_textures makes, for the audit's
+// report of what PSP mode still shows from the PS2 disc
+TexCompare11600 tex_compare11600(const Bytes &ps2_txd, int64_t s, int64_t e, const Bytes &psp_txd, int64_t ps, int64_t pe)
+{
+    TexCompare11600 r;
+    std::shared_ptr<Tex> a, b;
+    try
+    {
+        a = ps2_decode(ps2_txd, s, e);
+    }
+    catch (PyError &)
+    {
+        a = nullptr;
+    }
+    try
+    {
+        b = psp_texture(psp_txd, ps, pe);
+    }
+    catch (PyError &)
+    {
+        b = nullptr;
+    }
+    r.ps2_read = a != nullptr;
+    r.psp_read = b != nullptr;
+    if (!a || !b)
+        return r;
+    r.same_size = a->w == b->w && a->h == b->h;
+    r.w = a->w;
+    r.h = a->h;
+    r.pw = b->w;
+    r.ph = b->h;
+    try
+    {
+        r.diff = r.same_size ? picture_diff(*a, *b) : 99.0;
+        r.layout = layout_match(*a, *b);
+    }
+    catch (PyError &)
+    {
+    }
+    return r;
+}
+std::vector<std::pair<std::optional<Bytes>, Bytes>> tex_dicts11600(const Bytes &member, const Bytes &data)
+{
+    return tex_dicts(member, data);
+}
+bool keep_ps2_texture11600(const Bytes &member, const Bytes &lower_name) { return keep_ps2_texture(member, lower_name); }
+bool is_2d_picture11600(const Bytes &member, const Bytes &name) { return is_2d_picture(member, name); }
+double layout_min11600(bool picture2d) { return picture2d ? LAYOUT_2D_MIN : LAYOUT_MIN; }
 
 // ---------------------------------------------------------------------------------------------- sky domes (0169)
 struct EntHead
@@ -1612,6 +1681,159 @@ static Bytes model_kind(const Bytes &m)
 
 static bool caught(const PyError &e, std::initializer_list<Exc> ks) { return is(e, ks); }
 
+// port 11601: ONE PICTURE PER NAME (12-23: "a PSP texture must always win over the PS2 one, wherever a PSP copy
+// exists"; "We should definitely do an overall fix"). The game draws one picture per texture name (the bridge's
+// ps2xLibrwPreviewTexture: the dictionary loaded last wins), and the PS2 disc keeps many textures in several files (a
+// zone's TXD, its doorway TXDs, the props' and characters' own). This build gave some of those copies the PSP's
+// picture (a PSP room's, a PSP model's, PSP TEXTURES') and left the others the PS2's, so whichever loaded last showed:
+// the PS2 picture came back when a neighbour's dictionary loaded (windows, the stair railing). Now every other copy of
+// that same PS2 picture (same name, same pixels and palette) gets the same PSP picture, in every file. A texture of the
+// same name with other pixels (the PS2's own different picture) is left alone. PSP_TOOL_11601_OFF=1 when psp_tool runs:
+// as before.
+static Bytes pic_key11601(const Bytes &txd, int64_t s, int64_t e)
+{
+    std::shared_ptr<Raster> r;
+    try
+    {
+        r = ps2_raster(txd, s, e);
+    }
+    catch (PyError &)
+    {
+        r = nullptr;
+    }
+    if (!r)
+        return Bytes();
+    auto h = sha1(fmt("%d,%d,%d,%u:", r->w, r->h, r->depth, (unsigned)r->fmt) + r->pix + "|" + r->pal);
+    return Bytes((const char *)h.data(), h.size());
+}
+
+static void one_picture_per_name11601(const Members &ps2_members, std::map<Bytes, Bytes> &changed, const Log &log)
+{
+    struct Pic
+    {
+        Bytes chunk, name, from;
+    };
+    // (lower name, the PS2 picture it replaced) -> the new texture chunk
+    std::map<std::pair<Bytes, Bytes>, Pic> made;
+    for (auto &kv : changed)
+    try
+    {
+        if (kv.second.empty() || !ps2_members.has(kv.first))
+            continue;
+        auto orig = ps2_members.get(kv.first);
+        std::map<Bytes, const Bytes *> was;
+        auto od = tex_dicts(kv.first, *orig);
+        for (auto &t : od)
+            was[t.first ? *t.first : Bytes("(file)")] = &t.second;
+        for (auto &t : tex_dicts(kv.first, kv.second))
+        {
+            auto wi = was.find(t.first ? *t.first : Bytes("(file)"));
+            if (wi == was.end())
+                continue;
+            std::unordered_map<Bytes, std::pair<int64_t, int64_t>> old;
+            for (auto &x : txd_textures(*wi->second))
+                old[lower(std::get<0>(x))] = {std::get<1>(x), std::get<2>(x)};
+            for (auto &x : txd_textures(t.second))
+            {
+                const Bytes ln = lower(std::get<0>(x));
+                auto oi = old.find(ln);
+                if (oi == old.end())
+                    continue;
+                Bytes now = sl(t.second, std::get<1>(x), std::get<2>(x));
+                if (now == sl(*wi->second, oi->second.first, oi->second.second))
+                    continue;
+                Bytes k = pic_key11601(*wi->second, oi->second.first, oi->second.second);
+                if (k.empty())
+                    continue;
+                made.emplace(std::make_pair(ln, k), Pic{now, std::get<0>(x), kv.first});
+            }
+        }
+    }
+    catch (PyError &e) // (a file it can't read: left out of the rule)
+    {
+        log("  " + kv.first + ": pictures not compared (" + exc_name(e.kind) + ") (port 11601)");
+    }
+    if (made.empty())
+        return;
+    std::set<Bytes> names;
+    for (auto &kv : made)
+        names.insert(kv.first.first);
+    int files = 0, textures = 0;
+    for (auto &m : ps2_members.names())
+    try
+    {
+        std::shared_ptr<const Bytes> base;
+        auto ci = changed.find(m);
+        try
+        {
+            base = ci != changed.end() && !ci->second.empty() ? std::make_shared<const Bytes>(ci->second) : ps2_members.get(m);
+        }
+        catch (PyError &)
+        {
+            continue;
+        }
+        const Bytes &data = *base;
+        if (!(ends(m, ".txd") || has(data, "rwID_TEXDICTIONARY")))
+            continue;
+        ODict<Bytes, Bytes> new_payloads;
+        std::optional<Bytes> new_file;
+        for (auto &gt : tex_dicts(m, data))
+        {
+            const Bytes &txd = gt.second;
+            std::unordered_map<Bytes, Bytes> rep;
+            for (auto &x : txd_textures(txd))
+            {
+                const Bytes ln = lower(std::get<0>(x));
+                if (!names.count(ln))
+                    continue;
+                const Bytes k = pic_key11601(txd, std::get<1>(x), std::get<2>(x));
+                auto it = made.find(std::make_pair(ln, k));
+                if (k.empty() || it == made.end())
+                    continue; // (already the new picture, or another picture of that name)
+                Bytes ch = it->second.chunk;
+                if (std::get<0>(x) != it->second.name) // the name as this file spells it
+                {
+                    std::shared_ptr<Tex> t;
+                    try
+                    {
+                        t = ps2_decode(ch, 0, (int64_t)ch.size());
+                    }
+                    catch (PyError &)
+                    {
+                        t = nullptr;
+                    }
+                    if (!t)
+                        continue;
+                    ch = ps2_texture_chunk(*t, std::get<0>(x), Template{ch, ps2_raster(ch, 0, (int64_t)ch.size())});
+                }
+                rep[ln] = ch;
+            }
+            if (rep.empty())
+                continue;
+            textures += (int)rep.size();
+            Bytes nt = txd_replace(txd, rep);
+            if (!gt.first)
+                new_file = nt;
+            else
+                new_payloads[*gt.first] = psp_payload(data, *gt.first).first + nt;
+        }
+        if (new_file)
+            changed[m] = *new_file;
+        else if (!new_payloads.empty())
+            changed[m] = rebuild_stream(data, new_payloads);
+        else
+            continue;
+        files++;
+    }
+    catch (PyError &e) // (as above: this file keeps its pictures)
+    {
+        log("  " + m + ": pictures not given the PSP's (" + exc_name(e.kind) + ") (port 11601)");
+    }
+    if (textures)
+        log(fmt("  %d copies of %zu PS2 pictures in %d files given the PSP picture their twin got (port 11601)", textures,
+                names.size(), files));
+}
+
 std::map<Bytes, Bytes> port_game(const Members &ps2_members, const Members &psp_members, const Log &log, uint32_t content)
 {
     bool rooms = content & CONTENT_ROOMS;
@@ -1947,12 +2169,15 @@ std::map<Bytes, Bytes> port_game(const Members &ps2_members, const Members &psp_
         }
     }
     bool tex_all = content & CONTENT_TEXTURES;
+    static const bool on11601 = [] { const char *e = std::getenv("PSP_TOOL_11601_OFF"); return !(e && *e == '1'); }();
     if (tex_all || !mesh_tex.empty())
     {
         log("textures ...");
         for (auto &m : ps2_members.names())
         {
-            if (!psp_members.has(m) || !(tex_all || mesh_tex.count(m)))
+            // port 11601: with PSP TEXTURES, every PS2 file with a TXD (its pictures from any PSP TXD file), not only
+            // the ones the PSP has too
+            if (!(psp_members.has(m) || (on11601 && tex_all)) || !(tex_all || mesh_tex.count(m)))
                 continue;
             static const std::set<Bytes> none;
             auto mi = mesh_tex.find(m);
@@ -1972,7 +2197,10 @@ std::map<Bytes, Bytes> port_game(const Members &ps2_members, const Members &psp_
                 if (!(ends(m, ".txd") || has(*ap, "rwID_TEXDICTIONARY")))
                     continue;
                 auto f8 = force8304.find(m); // port 8304
-                out = swap_textures(m, *ap, *psp_members.get(m), ps2_lib, want, f8 == force8304.end() ? nullptr : &f8->second);
+                static const Bytes none11601;
+                auto bp = psp_members.has(m) ? psp_members.get(m) : nullptr;
+                out = swap_textures(m, *ap, bp ? *bp : none11601, ps2_lib, want, f8 == force8304.end() ? nullptr : &f8->second,
+                                    on11601 && tex_all ? &psp_lib : nullptr); // port 11601
 
             }
             catch (PyError &e)
@@ -1986,5 +2214,7 @@ std::map<Bytes, Bytes> port_game(const Members &ps2_members, const Members &psp_
                 changed[m] = *out;
         }
     }
+    if (on11601) // port 11601
+        one_picture_per_name11601(ps2_members, changed, log);
     return changed;
 }

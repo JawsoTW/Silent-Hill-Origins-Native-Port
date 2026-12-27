@@ -301,6 +301,75 @@ bool off5903()
     static const bool v = [] { const char *e = std::getenv("PS2X_5903_OFF"); return e && e[0] == '1'; }();
     return v;
 }
+// port 12418: THE 2D CALLS' LISTS REUSED. Every Im2D call (hundreds a frame: each letter is one) made its own vertex
+// list (and a 4831 letter its own uv list), each frame its own call list, and all were freed again four frames later:
+// the steadiest PC memory asker left in play. Now a frame that drops out of the kept four, when nothing else holds it
+// any more, gives its lists back (emptied, their memory kept) and the next calls and frames refill them. The same
+// values in the same order. PS2X_12418_OFF=1: made fresh, as before.
+bool on12418()
+{
+    static const bool v = [] { const char *e = std::getenv("PS2X_12418_OFF"); return !(e && e[0] == '1'); }();
+    return v;
+}
+constexpr size_t kSpareLists12418 = 8192u, kSpareFrames12418 = 8u;
+std::vector<std::vector<Ps2xIm2DVert>> g_spareTris12418; // (guarded by g_m)
+std::vector<std::vector<float>> g_spareUv12418;
+std::vector<std::vector<Ps2xIm2DCall>> g_spareCalls12418;
+thread_local std::vector<Ps2xIm2DVert> t_nextTris12418; // the next call's vertex list on this thread (refilled in pushCall)
+thread_local std::vector<float> t_nextUv12418;
+// (under g_m) a frame leaving the kept ones: its lists back to the spares when no one else holds it
+void recycleLocked12418(std::shared_ptr<const Ps2xIm2DFrame> &&frame)
+{
+    if (!on12418() || !frame || frame.use_count() != 1)
+        return; // (a reader still has it: it goes when the reader lets go, as before)
+    // (made as a non-const frame below, so taking its lists back is allowed)
+    const std::shared_ptr<Ps2xIm2DFrame> f = std::const_pointer_cast<Ps2xIm2DFrame>(frame);
+    frame.reset();
+    for (Ps2xIm2DCall &c : f->calls)
+    {
+        if (c.tris.capacity() != 0u && g_spareTris12418.size() < kSpareLists12418)
+        {
+            c.tris.clear();
+            g_spareTris12418.push_back(std::move(c.tris));
+        }
+        if (c.ownUv.capacity() != 0u && g_spareUv12418.size() < kSpareLists12418)
+        {
+            c.ownUv.clear();
+            g_spareUv12418.push_back(std::move(c.ownUv));
+        }
+    }
+    if (f->calls.capacity() != 0u && g_spareCalls12418.size() < kSpareFrames12418)
+    {
+        f->calls.clear();
+        g_spareCalls12418.push_back(std::move(f->calls));
+    }
+}
+// (under g_m) the frame being made starts again: with a spare call list when there is one
+void startFrameLocked12418()
+{
+    if (on12418() && !g_spareCalls12418.empty())
+    {
+        g_cur.calls = std::move(g_spareCalls12418.back());
+        g_spareCalls12418.pop_back();
+        g_cur.calls.clear();
+    }
+}
+// (under g_m) this thread's next call gets spare lists
+void refillLocked12418()
+{
+    if (!on12418())
+        return;
+    if (t_nextTris12418.capacity() == 0u && !g_spareTris12418.empty())
+    {
+        t_nextTris12418 = std::move(g_spareTris12418.back());
+        g_spareTris12418.pop_back();
+    }
+    if (t_nextUv12418.capacity() == 0u && !g_spareUv12418.empty())
+    {
+        t_nextUv12418 = std::move(g_spareUv12418.back());
+        g_spareUv12418.pop_back();
+    }
+}
 }
 
 void ps2xUi2DCallsOnIm2D(const uint8_t *rdram, uint32_t pc, uint32_t returnPc, const uint32_t *gpr)
@@ -308,6 +377,15 @@ void ps2xUi2DCallsOnIm2D(const uint8_t *rdram, uint32_t pc, uint32_t returnPc, c
     if (!rdram || !gpr)
         return;
     Ps2xIm2DCall c;
+    if (on12418()) // port 12418: a spare vertex / uv list from a frame gone by (empty; its memory kept)
+    {
+        c.tris = std::move(t_nextTris12418);
+        c.tris.clear();
+        c.ownUv = std::move(t_nextUv12418);
+        c.ownUv.clear();
+        t_nextTris12418 = std::vector<Ps2xIm2DVert>();
+        t_nextUv12418 = std::vector<float>();
+    }
     c.entry = pc;
     c.from = returnPc;
     c.flipNo = g_ps2xGsDisplayFlips.load(std::memory_order_relaxed);
@@ -457,6 +535,7 @@ void pushLocked(Ps2xIm2DCall &&c);
 void pushCall(Ps2xIm2DCall &&c)
 {
     std::lock_guard<std::mutex> lock(g_m);
+    refillLocked12418(); // port 12418: spare lists for this thread's next call
     if (g_hold6800 > 0) // port 6800: the map screen drawing: held back until its draw ends
     {
         c.map6800 = true;
@@ -485,11 +564,15 @@ void pushLocked(Ps2xIm2DCall &&c)
     {
         if (!g_cur.calls.empty() || g_cur.dropped)
         {
-            g_done.push_back(std::make_shared<const Ps2xIm2DFrame>(std::move(g_cur)));
+            g_done.push_back(std::make_shared<Ps2xIm2DFrame>(std::move(g_cur))); // (port 12418: made non-const, kept const)
             while (g_done.size() > kKeep)
+            {
+                recycleLocked12418(std::move(g_done.front())); // port 12418
                 g_done.pop_front();
+            }
         }
         g_cur = Ps2xIm2DFrame{};
+        startFrameLocked12418(); // port 12418
         g_cur.flipNo = c.flipNo;
         g_curVerts = 0;
     }
@@ -508,11 +591,15 @@ void closeLocked6901(uint64_t flip, bool always)
     if (always || !g_cur.calls.empty() || g_cur.dropped)
     {
         g_cur.flipNo = flip;
-        g_done.push_back(std::make_shared<const Ps2xIm2DFrame>(std::move(g_cur)));
+        g_done.push_back(std::make_shared<Ps2xIm2DFrame>(std::move(g_cur))); // (port 12418: made non-const, kept const)
         while (g_done.size() > kKeep)
+        {
+            recycleLocked12418(std::move(g_done.front())); // port 12418
             g_done.pop_front();
+        }
     }
     g_cur = Ps2xIm2DFrame{};
+    startFrameLocked12418(); // port 12418
     g_cur.flipNo = flip;
     g_curVerts = 0;
 }

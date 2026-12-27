@@ -149,6 +149,12 @@ typedef struct PxrBackend
     void (*queryEnd)(uint32_t q);
     void (*queryTimestamp)(uint32_t q);
     int (*queryResult)(uint32_t q, uint64_t *value);
+    /* port 10510: OpenGL's program binaries (null: none; Vulkan keeps its own pipeline cache). progBinary: out null
+     * gives the length; returns the bytes (0: none). progLoadBinary: 1 when the program is linked from it */
+    int (*progBinary)(PxrProg p, void *out, int max, uint32_t *format);
+    int (*progLoadBinary)(PxrProg p, uint32_t format, const void *data, int bytes);
+    /* port 10510: the driver's own name strings (OpenGL VENDOR / RENDERER), null: none */
+    const char *(*driverString)(uint32_t name);
 } PxrBackend;
 
 void pxrUse(const PxrBackend *b); /* the backend the calls below go to */
@@ -158,6 +164,30 @@ const PxrBackend *pxrVulkan(void); /* ps2x_gfx_vk.cpp (null when native Vulkan i
 /* ps2x_render_gl.c: OpenGL through these function pointers (the real driver's, or SDL_GPU's OpenGL layer for
  * DIRECTX 9 / VULKAN-through-SDL_GPU). getProc: the loader */
 const PxrBackend *pxrOpenGL(void *(*getProc)(const char *name));
+/* port 10510 (12-18: OpenGL is the reference and runs through the universal calls first): RENDERER OPENGL with
+ * the game's OpenGL (the drawing layer, librw, ps2x_librw_draw.cpp, the universal calls) going through the base's
+ * OpenGL front end (pxrGlProc) onto the OpenGL backend, as native VULKAN does onto Vulkan: one path for every
+ * renderer, a bug fixed above the backend fixed for all. Started once on the window's thread with its context current
+ * (realProc: the driver's loader); 0 when off (PS2X_10510_OFF=1, or the driver lacks a function): OpenGL as before.
+ * pxrGlBaseOn10510: started. pxrGlBaseDirty10510: something drew with OpenGL itself (the F1 panel's ImGui): what the
+ * backend keeps of OpenGL's state is asked again */
+int pxrGlBase10510(void *(*realProc)(const char *name));
+int pxrGlBaseOn10510(void);
+int pxrGpuBase10511(void *(*gpuProc)(const char *name)); /* port 10511: the same onto SDL_GPU's OpenGL layer (DIRECTX 9) */
+void pxrGlBaseDirty10510(void);
+/* port 10513 (12-18: OpenGL, DirectX 9 and Vulkan all under the shared base): RENDERER DIRECTX 9 as the base's
+ * own backend on Direct3D 9Ex (ps2x_render_d3d9.cpp, Windows only): the game's OpenGL goes through the front end
+ * (pxrGlProc) onto it, as on OPENGL (10510) and native VULKAN; texture arrays are port 9952's atlas. Started on the
+ * window (its HWND) instead of SDL_GPU; 0 when it can't start (DIRECTX 9 as before then). pxrD3d9Wanted10513: 0 with
+ * PS2X_10513_OFF=1 (or not on Windows). Present / Resize / Vsync: the window's; Stop: everything let go */
+int pxrD3d9Wanted10513(void);
+int pxrD3d9Start10513(void *hwnd, int w, int h, int vsync);
+int pxrD3d9On10513(void);
+void pxrD3d9Present10513(void);
+void pxrD3d9Resize10513(int w, int h);
+void pxrD3d9Vsync10513(int on);
+void pxrD3d9Stop10513(void);
+void pxrGlBaseMark10513(int on); /* (ps2x_render_gl.c: the front end's "started" mark) */
 
 /* ps2x_render_glapi.c (port 8503): OpenGL 3.3, the part librw's OpenGL 3 driver and ps2x_librw_draw.cpp use (the
  * function list SDL_GPU's OpenGL layer answers, 6625), answered on the backend in use: what the game's OpenGL code

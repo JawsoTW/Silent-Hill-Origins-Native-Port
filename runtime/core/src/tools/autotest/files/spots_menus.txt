@@ -1,0 +1,6 @@
+# port 11001: menu screens (spot_menus.txt script: the room, then the inventory, the map and the pause menu)
+# port 11005: after the id, the pictures taken along the way (compared too, as <id>_<name>)
+hospital inventory map pause
+sanitarium inventory map pause
+theater inventory map pause
+motel inventory map pause

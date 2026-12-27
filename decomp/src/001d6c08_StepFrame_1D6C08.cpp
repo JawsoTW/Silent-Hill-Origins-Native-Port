@@ -14,6 +14,7 @@
 // (0x1ADDB0, +4), releases handle C0, updates [0x338BC4] when [0x339CE0] (Update_1992D0, +8), releases handle C8
 // and the entries and runs 0x1FF298 on 0x701A80. Returns what the last call returned (f0 the restored +8).
 #include "ps2x_decomp.h"
+#include "ps2x_br64_10804.h" // port 10804
 #include "upper_fpu.h"
 
 PS2X_DECOMP(0x1D6C08, StepFrame, ps2x_decomp::Calls)
@@ -108,8 +109,8 @@ PS2X_DECOMP(0x1D6C08, StepFrame, ps2x_decomp::Calls)
     const uint64_t ticks = now - before;
     // PS2RECOMP-QUIRK: add.s / mul.s / div.s (by zero) / c.lt.s / c.le.s / cvt.s.w / cvt.w.s with host float rules
     float t;
-    // PS2RECOMP-QUIRK: bltz on the 64-bit tick count tests only its low 32 bits, as the recompiler emits it
-    if (static_cast<int32_t>(ticks) >= 0)
+    // (was PS2RECOMP-QUIRK, now port 10804: br64 tests all 64 bits as the EE does) bltz on the 64-bit tick count tests only its low 32 bits, as the recompiler emits it
+    if (br64(ticks) >= 0)
     {
         setReg64(ctx, 4, ticks);
         callAt(0x1F6B40u); // FloatDiSf

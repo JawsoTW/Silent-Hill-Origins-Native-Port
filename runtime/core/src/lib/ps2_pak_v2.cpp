@@ -173,6 +173,19 @@ namespace ps2_pak_v2
         uint32_t adlerNow = 1u;
         std::unordered_map<uint32_t, uint32_t> adlers; // entry -> its file's Adler-32, once worked out (this layout)
         std::unique_ptr<uint8_t[]> scratch;
+        struct Moved11023 // port 11023: a disc file this layout serves from the PSP data (sorted by off)
+        {
+            uint64_t off = 0, end = 0;
+            uint32_t entry = 0, dims = 0, nameOff = 0;
+        };
+        std::vector<Moved11023> moved11023;
+        struct Span12700 // port 12700: every entry's bytes in the layout in use (sorted by off), for the read record
+        {
+            uint64_t off = 0, end = 0;
+            uint32_t entry = 0;
+        };
+        std::vector<Span12700> spans12700;
+        std::vector<uint64_t> lastRead12700; // by entry: the room-load count + 1 when the game last read it (0 = never)
         bool warned5704 = false;
         // (speed) a file whose reads went back, or skipped ahead past its end check, is put together whole the old
         // way from then on (5701's cache), so no read is ever slower than before
@@ -320,7 +333,66 @@ namespace ps2_pak_v2
     }
 
     uint32_t present(const Pak &p) { return p.presentBits; }
+    const char *psp11023DimName(int dim)
+    {
+        static const char *const k[kDims] = {"sound", "rooms / props", "sky domes", "item models", "characters", "textures", "Travis", "monsters", "animations"};
+        return dim >= 0 && dim < kDims ? k[dim] : "?";
+    }
+    bool psp11026Range(const Pak &p, uint32_t entry, uint64_t &off, uint64_t &end)
+    {
+        for (const Pak::Moved11023 &m : p.moved11023)
+            if (m.entry == entry)
+            {
+                off = m.off, end = m.end;
+                return true;
+            }
+        return false;
+    }
+    bool psp11023Replaced(const Pak &p, uint64_t o, uint64_t n, uint32_t &entry, uint32_t &dims, uint32_t &nameOff)
+    {
+        const auto &v = p.moved11023;
+        auto it = std::upper_bound(v.begin(), v.end(), o, [](uint64_t x, const Pak::Moved11023 &m) { return x < m.off; });
+        if (it != v.begin())
+            --it;
+        for (; it != v.end() && it->off < o + n; ++it)
+            if (o < it->end)
+            {
+                entry = it->entry, dims = it->dims, nameOff = it->nameOff;
+                return true;
+            }
+        return false;
+    }
     bool matches(const Pak &p, uint32_t discArcEntries) { return p.count == discArcEntries; }
+    // port 12700: the biggest the archive can be for any mix of PSP settings (each changed file at its largest
+    // version), so the size the game is told at the start never has to grow when a setting is switched while playing
+    uint64_t maxTotal12700(const Pak &p)
+    {
+        uint64_t at = p.base;
+        for (const Member &m : p.members)
+        {
+            uint64_t most = 0;
+            for (uint32_t slot : m.slots)
+                if (slot != kNone && slot < p.recipes.size())
+                    most = std::max<uint64_t>(most, storedSize(p.recipes[slot].size));
+            if (most)
+                at = (at + most + 2047u) & ~2047ull;
+        }
+        return at;
+    }
+    // port 12700: the game read bytes o .. o + n of the archive: every file they fall in is marked as read now
+    void noteRead12700(Pak &p, uint64_t o, uint64_t n, uint64_t roomLoads)
+    {
+        const auto &v = p.spans12700;
+        if (v.empty() || n == 0u)
+            return;
+        auto it = std::upper_bound(v.begin(), v.end(), o, [](uint64_t x, const Pak::Span12700 &sp) { return x < sp.off; });
+        if (it != v.begin())
+            --it;
+        for (; it != v.end() && it->off < o + n; ++it)
+            if (o < it->end && it->entry < p.lastRead12700.size())
+                p.lastRead12700[it->entry] = roomLoads + 1u;
+    }
+    uint64_t lastRead12700(const Pak &p, uint32_t entry) { return entry < p.lastRead12700.size() ? p.lastRead12700[entry] : 0u; }
     uint64_t appendedBase(const Pak &p) { return p.base; }
     const std::vector<uint8_t> &prefix(const Pak &p) { return p.head; }
 
@@ -349,17 +421,49 @@ namespace ps2_pak_v2
         p.base = (static_cast<uint64_t>(p.discSize) + 2047u) & ~2047ull;
         uint64_t at = p.base;
         uint32_t n = 0;
+        uint32_t kept11023 = 0, byDim11023[kDims] = {}; // port 11023
+        p.moved11023.clear();
+        const int am11607 = ps2IsoPspMonsterAnims11607(c); // port 11607: MONSTER ANIMATIONS (ps2_iso.cpp)
         for (const Member &m : p.members)
         {
+            // port 11607: a monster's file (it has PSP animations but no Travis or character version: dims bit 8
+            // anims, bits 6 travis / 4 chars) takes MONSTER ANIMATIONS instead of CHARACTER ANIMATIONS
+            int vm11607[kDims];
+            for (int d = 0; d < kDims; ++d)
+                vm11607[d] = v[d];
+            if ((m.dims >> 8 & 1u) && !(m.dims >> 6 & 1u) && !(m.dims >> 4 & 1u))
+                vm11607[8] = am11607;
             uint32_t k = 0, mul = 1;
             for (int d = 0; d < kDims; ++d)
                 if (m.dims >> d & 1u)
                 {
-                    k += static_cast<uint32_t>(std::clamp(v[d], 0, kRadix[d] - 1)) * mul;
+                    k += static_cast<uint32_t>(std::clamp(vm11607[d], 0, kRadix[d] - 1)) * mul;
                     mul *= static_cast<uint32_t>(kRadix[d]);
                 }
+            // port 11023: the PSP settings that change this file in this layout (on, and the file has a version for them)
+            uint32_t wanted11023 = 0;
+            for (int d = 0; d < kDims; ++d)
+                if ((m.dims >> d & 1u) && vm11607[d] > 0) // (port 11607: the monster animations setting for a monster's)
+                    wanted11023 |= 1u << d;
             if (k >= m.slots.size() || m.slots[k] == kNone)
+            {
+                if (wanted11023)
+                    ++kept11023;
                 continue;
+            }
+            if (wanted11023 && 20u + 16u * m.entry + 16u <= disc.size())
+            {
+                const uint8_t *de = &disc[20u + 16u * m.entry];
+                Pak::Moved11023 mv;
+                mv.off = rd32(de + 4);
+                mv.end = mv.off + rd32(de + 8);
+                mv.entry = m.entry, mv.dims = wanted11023, mv.nameOff = rd32(de);
+                if (mv.end > mv.off)
+                    p.moved11023.push_back(mv);
+                for (int d = 0; d < kDims; ++d)
+                    if (wanted11023 >> d & 1u)
+                        ++byDim11023[d];
+            }
             const Recipe &r = p.recipes[m.slots[k]];
             Slot s{m.entry, m.slots[k], at, storedSize(r.size)};
             p.slots.push_back(s);
@@ -373,6 +477,31 @@ namespace ps2_pak_v2
         p.total = at;
         if (changed)
             *changed = n;
+        // port 12700: where each entry is in this layout, so a read is known by its file (the PSP settings switched
+        // while playing tell which files the game had already read in their old version)
+        p.spans12700.clear();
+        p.spans12700.reserve(p.count);
+        for (uint32_t i = 0; i < p.count && 20u + 16u * i + 16u <= p.head.size(); ++i)
+        {
+            const uint8_t *e = &p.head[20u + 16u * i];
+            Pak::Span12700 sp;
+            sp.off = rd32(e + 4);
+            sp.end = sp.off + rd32(e + 8);
+            sp.entry = i;
+            if (sp.end > sp.off)
+                p.spans12700.push_back(sp);
+        }
+        std::sort(p.spans12700.begin(), p.spans12700.end(), [](const Pak::Span12700 &a, const Pak::Span12700 &b) { return a.off < b.off; });
+        if (p.lastRead12700.size() < p.count)
+            p.lastRead12700.resize(p.count, 0u);
+        std::sort(p.moved11023.begin(), p.moved11023.end(), [](const Pak::Moved11023 &a, const Pak::Moved11023 &b) { return a.off < b.off; });
+        std::string by;
+        for (int d = 0; d < kDims; ++d)
+            if (byDim11023[d])
+                by += (by.empty() ? "" : ", ") + std::string(psp11023DimName(d)) + " " + std::to_string(byDim11023[d]);
+        std::fprintf(stderr, "[iso] port 11023: PSP check: %zu files served from the PSP data (%s); %u files kept as the disc's for this mix of "
+                             "settings; a read of one of their disc copies is logged as \"PS2 COPY READ\"\n",
+                     p.moved11023.size(), by.empty() ? "none" : by.c_str(), kept11023);
         return p.total;
     }
 

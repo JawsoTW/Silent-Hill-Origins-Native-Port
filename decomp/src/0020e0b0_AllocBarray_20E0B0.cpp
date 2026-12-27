@@ -6,6 +6,7 @@
 // memory 0x36 with 3 / 4, the header linked into the pool's large list +0x48 and the total +0x58 grown).
 // Returns the row pointer list.
 #include "ps2x_decomp.h"
+#include "ps2x_br64_10804.h" // port 10804
 
 PS2X_DECOMP(0x20E0B0, AllocBarray, ps2x_decomp::Calls)
 {
@@ -46,8 +47,8 @@ PS2X_DECOMP(0x20E0B0, AllocBarray, ps2x_decomp::Calls)
     call(rdram, ctx, runtime, 0x328AE0u, {});
     const int64_t fit = static_cast<int64_t>(reg64(ctx, 2));
     const uint32_t memm = g.ld32(cinfo + 4u);
-    // PS2RECOMP-QUIRK: bgtz tests only the low 32 bits of the 64-bit quotient
-    if (static_cast<int32_t>(fit) <= 0)
+    // (was PS2RECOMP-QUIRK, now port 10804: br64 tests all 64 bits as the EE does) bgtz tests only the low 32 bits of the 64-bit quotient
+    if (br64(fit) <= 0)
         error(0x46u); // JERR_WIDTH_OVERFLOW
     uint32_t perChunk = fit < static_cast<int64_t>(static_cast<uint64_t>(rows)) ? static_cast<uint32_t>(fit) : rows;
     g.st32(memm + 0x60u, perChunk); // last_rowsperchunk

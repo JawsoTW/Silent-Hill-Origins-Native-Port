@@ -340,7 +340,7 @@ namespace
                     return false;
                 }
 
-                uint8_t *dest = runtime->memory().getScratchpad() + scratchOffset;
+                uint8_t *dest = runtime->memory().getScratchpad("LoadExecPS2 (scratchpad segment)") + scratchOffset; // port 12428: named
                 if (ph.filesz > 0u)
                 {
                     if (!readFileBlockAt(file, ph.offset, dest, ph.filesz))

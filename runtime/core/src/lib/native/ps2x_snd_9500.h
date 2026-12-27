@@ -70,6 +70,8 @@ uint32_t snd9500Remote(uint32_t cmd, const uint32_t args[6]);
 
 /* the sound card's thread, before it plays `frames` samples: music rings refilled, cutscene sound queued (9501) */
 void snd9500BeforeRender(uint32_t frames);
+/* port 12501: the voices the music streams hold now (bit per voice, mask[core]) */
+void snd9500MusicVoices12501(uint32_t mask[2]);
 
 #ifdef __cplusplus
 }

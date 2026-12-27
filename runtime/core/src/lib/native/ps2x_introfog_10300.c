@@ -43,6 +43,19 @@ static void st32_10300(uint8_t *ram, uint32_t a, uint32_t v) { memcpy(ram + (ps2
 static void stf_10300(uint8_t *ram, uint32_t a, float f) { memcpy(ram + (ps2xRamOffC9713(a) & ~3u), &f, 4); }
 static int okAddr10300(uint32_t a) { return a != 0u && ps2xRamOffC9713(a) + 0xC0u <= g_ps2xRamBytes9711; }
 
+/* port 12202: how many sheets the intro road gets (the disc's 500; PS2X_12202_OFF=1: the town's 1500, as 10300) */
+static uint32_t count12202(void)
+{
+    static int s_n = -1;
+    if (s_n < 0)
+    {
+        const char *e = getenv("PS2X_12202_OFF");
+        s_n = (e && e[0] == '1') ? 1500 : 500;
+        fprintf(stderr, "[fog] port 12202: the intro road gets %d fog sheets (PS2X_12202_OFF=1: 1500, as 10300)\n", s_n);
+    }
+    return (uint32_t)s_n;
+}
+
 int ps2xIntroFog10300On(void)
 {
     static int s_on = -1;
@@ -111,17 +124,20 @@ uint32_t ps2xIntroFog10300Draw(uint8_t *rdram, uint32_t *r, uint32_t *g, uint32_
             break;
         handBack = ld32_10300(rdram, obj + kPoints10300);
         st32_10300(rdram, obj + kPoints10300, 0u); /* scattered again by ScatterPoints_15F4E0 with the new numbers */
-        st32_10300(rdram, obj + kCount10300, 1500u);
+        /* port 12202 (12-24: "That area they reduced on the ps2 for a reason", "Make it use 500 sheets then in the
+         * intro"): the disc's 500 sheets, not the town's 1500 (fog sheets covered the screen 50-80 times a frame there);
+         * the town's box, alpha, size and the light grey stay. PS2X_12202_OFF=1: 1500 as 10300 made it */
+        st32_10300(rdram, obj + kCount10300, count12202());
         stf_10300(rdram, obj + kWidth10300, 13.0f);
         stf_10300(rdram, obj + kHeight10300, 3.0f);
         stf_10300(rdram, obj + kBand10300, 0.3f);
         stf_10300(rdram, obj + kAlpha10300, 25.0f);
         stf_10300(rdram, obj + kSize10300, 0.75f);
         if (g_logs10300++ < 8)
-            fprintf(stderr, "[fog] port 10300: intro road fog object 0x%X now as the town's: 1500 sheets in 26 x 26 x 3 m, "
+            fprintf(stderr, "[fog] port 10300: intro road fog object 0x%X now as the town's: %u sheets in 26 x 26 x 3 m, "
                             "alpha 25, size 0.75 (was 500 in 30 x 30 x 5.5 m, alpha 20, size 1.0), colour %06X; "
                             "old points 0x%X handed back\n",
-                    obj, g_colour10300, handBack);
+                    obj, count12202(), g_colour10300, handBack);
     }
     return handBack;
 }

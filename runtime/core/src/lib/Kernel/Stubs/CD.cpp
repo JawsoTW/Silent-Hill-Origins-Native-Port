@@ -621,7 +621,8 @@ namespace ps2_stubs
         {
             // Some game-side wrappers use a nonstandard register layout.
             // If primary decode does not resolve to a known LBN, try safe alternatives.
-            constexpr uint32_t kMaxReasonableSectors = PS2_RAM_SIZE / kCdSectorSize;
+            // port 12100: the window's part in use, not the PS2's 32 MB
+            const uint32_t kMaxReasonableSectors = (g_ps2xLimits12100 ? g_ps2xRamBytes9711 : PS2_RAM_SIZE) / kCdSectorSize; // PS2-LIMIT-KEPT: the old size only with PS2X_12100_OFF=1
             if (!isResolvableCdLbn(selected.lbn))
             {
                 const std::array<CdReadArgs, 5> alternatives = {

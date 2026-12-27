@@ -4,6 +4,7 @@
 // negative r. 64-bit registers all through. Matches PS2Recomp, whose bltz looks at only the low 32 bits of hi (the
 // real EE tests all 64, so a >= 2^63 would take the halving path there)
 #include "decomp_d.h"
+#include "ps2x_br64_10804.h" // port 10804
 
 PS2X_DECOMP(0x329270, fixunsdfdi, ps2x_decomp::Calls)
 {
@@ -24,9 +25,9 @@ PS2X_DECOMP(0x329270, fixunsdfdi, ps2x_decomp::Calls)
     setReg64(ctx, 4, reg64(ctx, 2));
     jal(rdram, ctx, runtime, 0x1F7D90u);
     const uint64_t hi = reg64(ctx, 2) << 32;
-    // PS2RECOMP-QUIRK: the game's bltz on the 64-bit hi; PS2Recomp tests only its low 32 bits (always 0 here), so the
+    // (was PS2RECOMP-QUIRK, now port 10804: br64 tests all 64 bits as the EE does) the game's bltz on the 64-bit hi; PS2Recomp tests only its low 32 bits (always 0 here), so the
     // halving path never runs. The real EE tests all 64 bits: for a >= 2^63 it halves, converts and doubles instead.
-    if (static_cast<int32_t>(static_cast<uint32_t>(hi)) < 0)
+    if (br64(hi) < 0)
     {
         setReg64(ctx, 4, (hi & 1u) | (hi >> 1));
         jal(rdram, ctx, runtime, 0x1F6AA8u);

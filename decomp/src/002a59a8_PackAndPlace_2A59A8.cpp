@@ -1,12 +1,13 @@
-// 0x2A59A8 PackAndPlace_2A59A8(obj, ends, setup): copies the 0x10C-byte setup block to the stack (P). With no
+// 0x2A59A8 PackCollisionItemsAndPlace(obj, ends, setup): copies the 0x10C-byte setup block to the stack (P). With no
 // items (P +0xB0) it only clears obj +0x18. Otherwise: copies of ends +0 / +0xC, obj +0xC and P +0x88 / +0x94 (12
 // bytes each); the table GetTable680388 (0x297330) gets QueryFlagOrCall (0x297708) twice around bit 0x40 set and
 // StreamAttachFile (0x297618) with 0x335D80; each item's 16 bytes go from P +0xAC to obj +0xC and obj +0 is
 // cleared the same length; then CompareVectorArrays (0x2A4398), BestPickSearch (0x2A4648; its f0 to gp-0x7050),
 // PackItemsIntoPages (0x2A4AF0: a local block, 0x70000000, P) and the placing at 0x2A53C0 with all of it.
 #include "ps2x_decomp.h"
+#include "ps2x_work_12409.h" // port 12409
 
-PS2X_DECOMP(0x2A59A8, PackAndPlace_2A59A8, ps2x_decomp::Calls | ps2x_decomp::Void)
+PS2X_DECOMP(0x2A59A8, PackCollisionItemsAndPlace, ps2x_decomp::Calls | ps2x_decomp::Void)
 {
     using namespace ps2x_decomp;
     const Guest g{rdram, ctx, runtime};
@@ -80,7 +81,8 @@ PS2X_DECOMP(0x2A59A8, PackAndPlace_2A59A8, ps2x_decomp::Calls | ps2x_decomp::Voi
     ctx->f[12] = g.ldf(P + 0xFC);
     call(rdram, ctx, runtime, 0x2A4648u, {pick, g.ld32(at(0x1DC)), endA, endB, place});
     g.stf(gp - 0x7050, ctx->f[0]);
-    call(rdram, ctx, runtime, 0x2A4AF0u, {packed, 0x70000000u, P});
+    const uint32_t pages12409 = ps2x_work_12409::setUpCollisionWorkBlock(rdram, ctx, runtime); // port 12409 (was the scratchpad 0x70000000)
+    call(rdram, ctx, runtime, 0x2A4AF0u, {packed, pages12409, P});
     g.st32(at(0x00), g.ld32(at(0x1E0)));
     g.st32(at(0x08), g.ld32(at(0x1D8)));
     g.st32(at(0x18), g.ld32(at(0x1EC)));

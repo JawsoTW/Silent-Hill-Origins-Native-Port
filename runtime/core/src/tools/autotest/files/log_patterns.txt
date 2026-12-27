@@ -1,0 +1,42 @@
+# port 11002: what the log scan looks for (sho_autotest scan). One line each: KIND text  (any case, found anywhere in
+# a log line), or KIND@play text  (only counted once the spot's room showed). Add lines here; no rebuild needed.
+# port 11013 (run 006, 12-20: every spot listed the same start-up lines): tighter texts, most only in play, and
+# IGNORE text lines: a log line with that text isn't counted at all (known, not a bug of this build).
+# port 11017 (Vulkan run 008: every spot listed GAME SLOW / SLOW SECOND / slow window frame lines, mostly right after
+# the test's own picture or the 9999d window check): freezes and hitches come from the log's window gaps (sho_autotest)
+IGNORE stale texture check on
+IGNORE a window stuck drawing over
+IGNORE built again on librw in 0 ms
+IGNORE only for a read that really failed
+# port 11026 (PSP Vulkan run 023: 11500's 30 s summary "... kept their game frame through a hand-over, 0 could not" was an ERROR)
+IGNORE kept their game frame through a hand-over
+# (Travis's gravel / concrete / earth footstep waves are on neither disc: the asset map, 12-18)
+IGNORE sound cue 'footstep_
+FREEZE@play [hang] no frame for
+FREEZE@play the window was stuck drawing
+SLOW@play slow librw work
+SHADER@play built a
+SHADER@play program built
+SHADER@play pipeline compile
+SHADER@play shader was given up on
+SHADER@play a version of a big pixel shader
+# port 11023 (12-23: PSP assets overwritten by the PS2 ones): a file read from the disc though its PSP copy is in use
+# port 11027 (OpenGL runs 027: 11023's start-up summary names the line text too, so every spot showed a PSP item)
+PSP port 11023: PS2 COPY READ
+# port 11025 (with the PSP mode thread's 11602): one picture name with two different pictures loaded in PSP mode
+IGNORE same-name picture check
+PSP port 11602: psp mode: two pictures named
+SOUND@play not found in its cue set
+SOUND@play refused (from
+SOUND@play music file
+ERROR [crash]
+ERROR@play couldn't
+ERROR@play could not
+ERROR@play load failed
+ERROR error:
+LEVEL isn't an area or room
+LEVEL items not given
+STALE differs from the game's current picture
+WAIT gave up (room
+# port 12611: the test closed a stalled game (sho_autotest run)
+FREEZE port 12611: STALL

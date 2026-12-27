@@ -81,7 +81,8 @@ if(_pt_ff)
     endforeach()
 endif()
 
-file(GLOB _pt_sources "${_pt_src}/*.cpp")
+# port 11600: + audit.cpp (psp_tool --audit); CONFIGURE_DEPENDS: a new .cpp is picked up without a fresh CMake folder
+file(GLOB _pt_sources CONFIGURE_DEPENDS "${_pt_src}/*.cpp")
 list(REMOVE_ITEM _pt_sources "${_pt_src}/main_test.cpp")
 add_executable(psp_tool ${_pt_sources})
 set_target_properties(psp_tool PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON UNITY_BUILD OFF

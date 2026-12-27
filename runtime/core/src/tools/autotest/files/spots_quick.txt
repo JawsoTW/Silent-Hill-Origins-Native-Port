@@ -1,0 +1,47 @@
+# port 11001: a quick run (about 45 minutes): the story areas, the boss jumps and the puzzle rooms.
+# Ids are LEVEL SELECT's (sho_pc.ini level_select=), see rooms_all.txt for every room.
+start
+burning_house
+streets_hospital
+hospital
+hospital_boss
+streets_after_hospital
+butcher_shop
+sanitarium
+sanitarium_boss
+lumber_yard
+apartments
+theater
+theater_boss
+records_office
+andys_books
+general_store
+motel
+motel_butcher
+motel_boss
+hospital_basement
+central_silent_hill
+dark_streets
+antique_shop
+church
+final_boss
+puzzle_elevator spot_elevator.txt panel panel2 ride1 ride2 ride3 ride4 arrived
+puzzle_anatomy
+puzzle_organ_box
+puzzle_pill_doll
+puzzle_iron_lung
+puzzle_prop
+puzzle_circuit
+puzzle_light
+puzzle_cash_register
+puzzle_calendar
+puzzle_washer
+puzzle_flauros
+test_mirror_room
+room_ho_2_hallway2
+room_ho_2_hallway2_d
+room_sa_1_maleseclusion2_d
+room_sa_b_storage1
+room_th_2_costumestore
+room_th_1_mensdressingroom_d
+room_dh_2_shrine

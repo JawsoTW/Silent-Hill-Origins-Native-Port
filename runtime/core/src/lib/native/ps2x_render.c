@@ -1,11 +1,12 @@
 /* port 8502: the shared renderer base (ps2x_render.h): which backend the calls go to, and what every backend shares. */
 #include "ps2x_render.h"
+#include "ps2x_rec_12600.h" /* port 12600 */
 #include <stdio.h>
 #include <string.h>
 
 static const PxrBackend *g_backend8502;
 
-void pxrUse(const PxrBackend *b) { g_backend8502 = b; }
+void pxrUse(const PxrBackend *b) { g_backend8502 = ps2xRecWrap12600(b); } /* port 12600: wrapped while the frame recorder is on */
 const PxrBackend *pxr(void) { return g_backend8502; }
 
 int pxrFormatBytes(int format)

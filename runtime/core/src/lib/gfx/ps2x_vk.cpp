@@ -1,5 +1,6 @@
 // port 8501: RENDERER VULKAN, native: device, swapchain, frames, memory, streams, uploads, pipeline cache (ps2x_vk.h).
 #include "ps2x_vk.h"
+#include "../native/ps2x_render.h" // port 10509: pxrVramAdd
 #include "../native/ps2x_hdr_11792.h" // port 11792: HDR OUTPUT
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
@@ -86,6 +87,9 @@ struct State
     uint32_t family = 0;
     VkPipelineCache cache = VK_NULL_HANDLE;
     std::string cacheFile;
+    bool gpl10529 = false;       // port 10529
+    bool dirty10529 = false;     // port 10529: a slow pipeline made since the last save
+    uint64_t dirtyAt10529 = 0;
 
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     VkFormat format = VK_FORMAT_B8G8R8A8_UNORM;
@@ -920,13 +924,36 @@ bool start(SDL_Window *window, const Options &o)
     feats.features.independentBlend = have.features.independentBlend;
     feats.features.occlusionQueryPrecise = have.features.occlusionQueryPrecise; // port 10500: exact occlusion counts
     feats.pNext = &v13;
-    const char *devExt[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    std::vector<const char *> devExt = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    // port 10529 (12-19, native VULKAN "still drops frames on new things"; run 1219a: the big 3D programs 23/24/25
+    // built whole again, 1-5 s each, for each new mix of blend / colour mask / picture format / vertex formats):
+    // VK_EXT_graphics_pipeline_library, when the driver has it. PS2X_10529_OFF=1: not asked for (whole pipelines)
+    VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT gpl{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT};
+    {
+        const char *e = std::getenv("PS2X_10529_OFF");
+        if (!(e && e[0] == '1') && hasExt(S.phys, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME) && hasExt(S.phys, VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME))
+        {
+            VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT};
+            VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+            f2.pNext = &q;
+            f.vkGetPhysicalDeviceFeatures2(S.phys, &f2);
+            if (q.graphicsPipelineLibrary)
+            {
+                devExt.push_back(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME);
+                devExt.push_back(VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME);
+                gpl.graphicsPipelineLibrary = VK_TRUE;
+                v13.pNext = &gpl;
+                S.gpl10529 = true;
+            }
+        }
+        say("port 10529: shader parts built once (graphics pipeline library): %s", S.gpl10529 ? "yes" : (e && e[0] == '1') ? "off (PS2X_10529_OFF)" : "the driver doesn't have it");
+    }
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     dci.pNext = &feats;
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qi;
-    dci.enabledExtensionCount = 1;
-    dci.ppEnabledExtensionNames = devExt;
+    dci.enabledExtensionCount = static_cast<uint32_t>(devExt.size());
+    dci.ppEnabledExtensionNames = devExt.data();
     if (!ok(f.vkCreateDevice(S.phys, &dci, nullptr, &S.dev), "vkCreateDevice") || !loadDeviceFns())
     {
         stop();
@@ -1058,6 +1085,18 @@ VkPhysicalDevice physicalDevice() { return S.phys; }
 VkQueue queue() { return S.queue; }
 uint32_t queueFamily() { return S.family; }
 VkPipelineCache pipelineCache() { return S.cache; }
+bool gpl10529() { return S.gpl10529; }
+void cacheDirty10529()
+{
+    static const bool off = [] {
+        const char *e = std::getenv("PS2X_10529_SAVE_OFF");
+        return e && e[0] == '1';
+    }();
+    if (off || S.dirty10529)
+        return;
+    S.dirty10529 = true;
+    S.dirtyAt10529 = SDL_GetTicksNS();
+}
 const VkPhysicalDeviceProperties &properties() { return S.props; }
 const char *gpuName() { return S.props.deviceName; }
 
@@ -1065,6 +1104,20 @@ bool beginFrame()
 {
     if (!S.on || S.inFrame)
         return S.inFrame;
+    // port 10529: saved 2 s after a slow pipeline (more may follow in the same room), so a crash or a closed window
+    // doesn't lose it (it was saved only at a normal exit before). PS2X_10529_SAVE_OFF=1: only at exit
+    if (S.dirty10529 && SDL_GetTicksNS() - S.dirtyAt10529 >= 2000000000ull)
+    {
+        S.dirty10529 = false;
+        const uint64_t t0 = SDL_GetTicksNS();
+        saveCache();
+        static int said = 0;
+        if (said < 20)
+        {
+            ++said;
+            say("port 10529: pipeline cache saved after a slow pipeline (%.1f ms)", static_cast<double>(SDL_GetTicksNS() - t0) / 1e6);
+        }
+    }
     if (S.swapchain && S.hdr11792 != hdrWanted11792())
         S.remake = true; // port 11792: HDR OUTPUT changed: the swapchain made again (HDR10 or plain)
     if (S.remake || !S.swapchain)
@@ -1166,7 +1219,18 @@ void endFrame()
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR)
         S.remake = true;
     S.inFrame = false;
-    S.slot = (S.slot + 1) % kFramesInFlight;
+    S.slot = (S.slot + 1) % framesInFlight();
+}
+
+// port 10508: the CPU may get up to 3 pictures ahead of the GPU (was 2): the 10506 log on the Ally showed the CPU waiting
+// 0.45-1 ms per picture for the slot two pictures back while the GPU was ~1.5 ms a picture. PS2X_10508_OFF=1: 2 as before.
+int framesInFlight()
+{
+    static const int n = [] {
+        const char *e = std::getenv("PS2X_10508_OFF");
+        return (e && e[0] && e[0] != '0') ? 2 : kFramesInFlight;
+    }();
+    return n;
 }
 
 void flushFrame()
@@ -1223,10 +1287,25 @@ void freeAlloc(Alloc &a)
 {
     const Alloc copy = a;
     a = Alloc{};
-    if (!S.inFrame && !S.slots[0].submitted && !S.slots[1].submitted)
+    bool busy = S.inFrame;
+    for (const Slot &sl : S.slots)
+        busy = busy || sl.submitted;
+    if (!busy)
         giveBack(copy);
     else
         deferred([copy] { giveBack(copy); });
+}
+
+// port 10509: the drawing layer's pictures in the base's VRAM count (see ps2x_vk.h)
+bool g_skip10509 = false;
+void vramSkip10509(bool skip) { g_skip10509 = skip; }
+bool count10509()
+{
+    static const bool on = [] {
+        const char *e = std::getenv("PS2X_10509_OFF");
+        return !(e && e[0] && e[0] != '0');
+    }();
+    return on && !g_skip10509;
 }
 
 bool makeImage(Image &out, VkFormat fmt, uint32_t w, uint32_t h, uint32_t levels, VkImageUsageFlags usage, uint32_t arrayLayers)
@@ -1267,6 +1346,12 @@ bool makeImage(Image &out, VkFormat fmt, uint32_t w, uint32_t h, uint32_t levels
     out.levels = ci.mipLevels;
     out.layers = ci.arrayLayers;
     out.arrayed = arrayLayers != 0;
+    out.vram10509 = 0;
+    if (count10509())
+    {
+        out.vram10509 = req.size;
+        pxrVramAdd(aspectOf(fmt) & VK_IMAGE_ASPECT_DEPTH_BIT ? PXR_VRAM_TARGETS : PXR_VRAM_TEXTURES, static_cast<long long>(req.size));
+    }
     return true;
 }
 
@@ -1277,6 +1362,8 @@ void freeImage(Image &img)
     const VkImage i = img.image;
     const VkImageView v = img.view;
     const Alloc m = img.mem;
+    if (img.vram10509) // (port 10509)
+        pxrVramAdd(aspectOf(img.format) & VK_IMAGE_ASPECT_DEPTH_BIT ? PXR_VRAM_TARGETS : PXR_VRAM_TEXTURES, -static_cast<long long>(img.vram10509));
     img = Image{};
     deferred([i, v, m] {
         f.vkDestroyImageView(S.dev, v, nullptr);

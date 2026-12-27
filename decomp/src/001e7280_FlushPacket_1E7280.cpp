@@ -1,12 +1,13 @@
-// 0x1E7280 FlushPacket_1E7280(keep): closes the GS packet being built: n = qwords from the start *0x33E774 to the
+// 0x1E7280 FlushEffectPacket(keep): closes the GS packet being built: n = qwords from the start *0x33E774 to the
 // cursor *0x33E76C (which is cleared; without keep and with a DMA tag pending it is saved at *0x33E768 first); the
 // start gets the GIF tag (n-1 | EOP | 1 << 60, A+D reg 0xE). With a pending DMA tag (*0x33E77C) that tag becomes
 // qwords-since-*0x33E778 | 0xF0000000 (and is cleared), the words at *0x33E778 get {0, 0, 0, 0x50000000 | n};
 // otherwise room for n qwords is asked from 0x22EF58(0x80000000, n) and the packet copied to the DMA cursor
 // *0x6B412C, which moves on.
 #include "ps2x_decomp.h"
+#include "ps2x_fx_12412.h" // port 12412
 
-PS2X_DECOMP(0x1E7280, FlushPacket_1E7280, ps2x_decomp::Calls)
+PS2X_DECOMP(0x1E7280, FlushEffectPacket, ps2x_decomp::Calls)
 {
     const ps2x_decomp::Frame frame5519(ctx, 0x30u); // port 5519: the game's own stack frame, so callees see the same sp
     using namespace ps2x_decomp;
@@ -48,6 +49,12 @@ PS2X_DECOMP(0x1E7280, FlushPacket_1E7280, ps2x_decomp::Calls)
     setReg(ctx, 6, 0);
     setReg64(ctx, 4, 0xFFFFFFFF80000000ull);
     setReg(ctx, 5, n);
+    if (ps2x_fx_12412::skipEffectPacketCopy()) // port 12412: the PC draws the effect from its settings; no copy for the GS
+    {
+        setReg(ctx, 2, 0x6B0000u); // (as when the driver has no room)
+        retVoid(ctx);
+        return;
+    }
     call(rdram, ctx, runtime, 0x22EF58u, {});
     const uint64_t ok = reg64(ctx, 2);
     setReg(ctx, 2, 0x6B0000u);

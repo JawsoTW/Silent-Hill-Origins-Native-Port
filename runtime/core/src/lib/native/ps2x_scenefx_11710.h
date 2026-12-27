@@ -56,6 +56,8 @@ typedef struct Ps2xSfx11710Frame
     float time;
     /* port 11791: this room's weather (ps2x_weather_11791.h: 0 none, 1 ash, 2 rain) */
     int weather;
+    /* port 11793: 1 = an in-game cutscene's camera runs (CUTSCENE DEPTH OF FIELD) */
+    int cutscene;
 } Ps2xSfx11710Frame;
 
 /* 1 = some scene pass is on this frame (the lit shader should write its alpha as above; the frame's picture is
@@ -131,6 +133,9 @@ typedef struct Ps2xSfxGl11710
     GLint11710(CALL11710 *GetUniformLocation)(GLuint11710, const GLchar11710 *);
     void(CALL11710 *Uniform1i)(GLint11710, GLint11710);
     void(CALL11710 *Uniform4f)(GLint11710, GLfloat11710, GLfloat11710, GLfloat11710, GLfloat11710);
+    /* port 14600: looked up but not required (NULL when the driver has none; the weather then draws as before) */
+    void(CALL11710 *BlendFuncSeparate)(GLenum11710, GLenum11710, GLenum11710, GLenum11710);
+    void(CALL11710 *BlendEquationSeparate)(GLenum11710, GLenum11710);
 } Ps2xSfxGl11710;
 extern Ps2xSfxGl11710 g_sfxGl11710; /* (filled before any pass runs) */
 
@@ -180,6 +185,9 @@ GLuint11710 ps2xSfx11710Normals(void);
 GLuint11710 ps2xSfx11710Copy(void);
 /* a pass drew into the 3D picture: the next ps2xSfx11710Copy copies it again */
 void ps2xSfx11710Changed(void);
+/* port 14600: 1 = the passes draw through a real OpenGL driver (not the DIRECTX 9 / VULKAN translation, whose
+   GL_VENDOR is "ps2x") and blending can be set (BlendFuncSeparate + BlendEquationSeparate found) */
+int ps2xSfx11710RealGl(void);
 /* 1 = PS2X_<port>_DEBUG style switch name is on (cached by the caller) */
 int ps2xSfx11710Env(const char *name);
 

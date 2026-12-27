@@ -130,6 +130,7 @@ tools_zig() {
   local PYDIR="$T/python-3.14.10" CMAKEDIR="$TL/cmake-3.31.12-linux-x86_64" NINJADIR="$T/ninja-1.13.2-linux"
   ZIG="$TL/zig-x86_64-linux-0.15.2"; X11H="$T/x11-headers-2026.1"; ALSAH="$T/alsa-headers-1.2.14"
   GLH="$T/gl-headers-glvnd-1.7.0" # (port 6601)
+  PULSEH="$T/pulse-headers-17.0" # (port 6509)
   [ -n "$PY" ] || PY="$PYDIR/bin/python3"
   fetch "Python (75 MB)" https://github.com/astral-sh/python-build-standalone/releases/download/20261110/cpython-3.14.10%2B20261110-x86_64-unknown-linux-gnu-install_only.tar.gz \
     3fe0d7c0538eb5d190c34582992d26230532551355cbd789fabc6591621cfc07 "$PYDIR" python bin/python3
@@ -144,6 +145,7 @@ tools_zig() {
   alsa_headers
   gl_headers # (port 6601)
   xcb_headers # (port 6505)
+  pulse_headers # (port 6509)
   # cc/c++/ar/ranlib wrappers around zig; target glibc 2.28 (2018), so sho runs on any Linux from then on and only
   # Zig's own C library headers are used, never the system's
   local W="$T/zig-wrappers"; mkdir -p "$W" "$T/zig-cache"
@@ -176,6 +178,41 @@ tools_zig() {
     "$W/cc" -shared -o "$S/libasound.so.2" -Wl,-soname,libasound.so.2 "$S/stub.c" >> "$LOG" 2>&1 || fail "zig could not build $S/libasound.so.2"
     rm -f "$S/stub.c"
   fi
+  # port 6509 (12-20, the tester on Linux: "some sounds sound choppy"; Windows is fine): SDL3 here had ALSA as its only
+  # sound driver (build log: SDL_PULSEAUDIO / SDL_PIPEWIRE "Wanted: ON): OFF", no headers for them), so on a PipeWire or
+  # PulseAudio desktop the game's sound went through the ALSA compatibility layer, where SDL's small ALSA periods
+  # break up. Windows plays through WASAPI. Now SDL3 also gets its PulseAudio driver (PipeWire desktops answer it
+  # through pipewire-pulse), which it picks before ALSA: PulseAudio's headers (pulse_headers), a libpulse.so.0 stand-in
+  # (given to SDL as PULSE_LIB, so it opens the desktop's own libpulse.so.0 by that name while running, as ALSA's), and a libpulse.pc that
+  # SDL's pkg-config check finds through a pkg-config wrapper that sees only .tools (so a build never picks up whatever
+  # -dev packages one PC happens to have). Without pkg-config/pkgconf on the system: ALSA only, as before
+  PKGW=; PKGC=$(command -v pkg-config || command -v pkgconf)
+  if [ -n "$PKGC" ]; then
+    if [ ! -e "$S/libpulse.so.0" ]; then
+      mkdir -p "$S"; echo 'void sho_link_stub(void) {}' > "$S/stub.c"
+      "$W/cc" -shared -o "$S/libpulse.so.0" -Wl,-soname,libpulse.so.0 "$S/stub.c" >> "$LOG" 2>&1 || fail "zig could not build $S/libpulse.so.0"
+      rm -f "$S/stub.c"
+    fi
+    mkdir -p "$PULSEH/pkgconfig"
+    printf 'prefix=%s
+includedir=%s/include
+libdir=%s
+
+Name: libpulse
+Description: PulseAudio Client Interface (headers only, for SDL3)
+Version: 17.0
+Libs: -L${libdir} -lpulse
+Cflags: -I${includedir} -D_REENTRANT
+' \
+      "$PULSEH" "$PULSEH" "$S" > "$PULSEH/pkgconfig/libpulse.pc"
+    PKGW="$T/pkg-config-sho"
+    printf '#!/bin/sh
+PKG_CONFIG_LIBDIR="%s" PKG_CONFIG_PATH= PKG_CONFIG_SYSROOT_DIR= exec "%s" "$@"
+' "$PULSEH/pkgconfig" "$PKGC" > "$PKGW"
+    chmod +x "$PKGW"
+  else
+    echo "  (no pkg-config on this system: the game's sound uses ALSA only; install pkgconf for PulseAudio/PipeWire sound)"
+  fi
   export PATH="$CMAKEDIR/bin:$NINJADIR:$PATH"
   for t in cmake ninja; do command -v $t >/dev/null 2>&1 || fail "$t not found after the downloads into .tools"; done
   command -v git >/dev/null 2>&1 || fail "git not found: install git (the one tool build.sh can't download)"
@@ -188,6 +225,8 @@ tools_zig() {
     -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="-O2 -DNDEBUG$PREFIXMAP" -DCMAKE_C_FLAGS_RELWITHDEBINFO="-O2 -DNDEBUG$PREFIXMAP"
     -DSDL_ALSA=ON -DSDL_ALSA_SHARED=ON -DALSA_INCLUDE_DIR="$ALSAH/include" -DALSA_LIBRARY="$S/libasound.so.2"
     -DASOUND_LIB="$S/libasound.so.2" "${SDLLINUX[@]}" -DCMAKE_POLICY_DEFAULT_CMP0168=NEW
+    -DSDL_PULSEAUDIO=ON -DSDL_PULSEAUDIO_SHARED=ON ${PKGW:+"-DPKG_CONFIG_EXECUTABLE=$PKGW" "-DPULSE_LIB=$S/libpulse.so.0"}
+    -U__pkg_config_checked_PC_PULSEAUDIO # (port 6509: PulseAudio looked for again, also in a build folder from before)
     -DCMAKE_REQUIRED_INCLUDES="$X11H/include;$GLH/include") # (port 6601: SDL3's X11 and OpenGL checks)
   "$ZIG/zig" cc --version >> "$LOG" 2>&1
   cmake --version >> "$LOG" 2>&1
@@ -253,6 +292,21 @@ gl_headers() {
   cp -R "$T/_glvnd/include/GL" "$T/_glvnd/include/KHR" "$GLH.part/include/"
   rm -rf "$GLH" "$T/_glvnd"; mv "$GLH.part" "$GLH"
   cp -R "$GLH/include/GL" "$GLH/include/KHR" "$X11H/include/"
+}
+
+# port 6509: PulseAudio's client headers for SDL3's PulseAudio sound driver: pulseaudio-17.0's src/pulse folder as
+# include/pulse (only its headers), plus version.h, which PulseAudio's own build writes from version.h.in
+pulse_headers() {
+  [ -e "$PULSEH/include/pulse/version.h" ] && return 0
+  TAREXTRA=(pulseaudio-17.0/src/pulse)
+  fetch "PulseAudio headers" https://www.freedesktop.org/software/pulseaudio/releases/pulseaudio-17.0.tar.xz \
+    053794d6671a3e397d849e478a80b82a63cb9d8ca296bd35b73317bb5ceb87b5 "$T/_pulse" pulseaudio-17.0 src/pulse/pulseaudio.h
+  TAREXTRA=()
+  rm -rf "$PULSEH.part"; mkdir -p "$PULSEH.part/include/pulse"
+  cp "$T/_pulse/src/pulse/"*.h "$PULSEH.part/include/pulse/"
+  sed -e 's/@PA_MAJOR@/17/g' -e 's/@PA_MINOR@/0/g' -e 's/@PA_API_VERSION@/12/' -e 's/@PA_PROTOCOL_VERSION@/35/' \
+    "$T/_pulse/src/pulse/version.h.in" > "$PULSEH.part/include/pulse/version.h"
+  rm -rf "$PULSEH" "$T/_pulse"; mv "$PULSEH.part" "$PULSEH"
 }
 
 # port 6505: the one xcb header SDL3's Vulkan needs, written into the X11 headers folder. Only the three types
@@ -411,6 +465,14 @@ if [ -n "$PT" ]; then
   mkdir -p build/pc/tools
   cp -f "$PT" build/pc/tools/psp_tool || echo "  could not copy tools/psp_tool (is it running?)"
 fi
+# port 11100: the launcher's Import PSP Files and Play check scripts beside it (as build.bat copies import_psp.bat and
+# psp_check.bat), with Windows line ends taken out (a runtime from Windows can have them)
+for s in import_psp psp_check; do
+  if [ -f "$P/core/src/launcher/tools/$s.sh" ]; then
+    mkdir -p build/pc/tools
+    tr -d '\r' < "$P/core/src/launcher/tools/$s.sh" > build/pc/tools/$s.sh && chmod +x build/pc/tools/$s.sh || echo "  could not copy tools/$s.sh"
+  fi
+done
 # port 6507: the launcher copied on every build too, as build.bat does (port 7700); the debug tools library goes in
 # build/pc/debug (where the game looks for it), not next to sho (left out of the *.so copy above)
 LA=$(find "$OUT" -name launcher -type f -perm -u+x 2>/dev/null | head -1)

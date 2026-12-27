@@ -457,6 +457,55 @@ bool ps2xGsThreadEnabled()
     return GfxThread::gs().enabled;
 }
 
+// port 12420: a GIF packet's copy for the GS thread, kept and refilled. Each packet made a shared copy of its bytes and
+// a job holding it (three memory requests a packet, among the steadiest PC memory askers in play). Now the copy lives in
+// a job record taken from a list of spare ones (its byte list keeps its memory) and the GS thread puts it back when the
+// packet is drawn; the posted job holds only the record's address (small enough to need no memory of its own). The same
+// bytes drawn in the same order with the same rounding. PS2X_12420_OFF=1: a new copy each time, as before.
+namespace
+{
+    struct GsPacket12420
+    {
+        GS *gs = nullptr;
+        int rounding = 0;
+        std::vector<uint8_t> bytes;
+    };
+    std::mutex g_spareMutex12420;
+    std::vector<GsPacket12420 *> g_spare12420;
+    bool on12420()
+    {
+        static const bool on = []
+        {
+            const char *e = std::getenv("PS2X_12420_OFF");
+            return !(e && e[0] == '1');
+        }();
+        return on;
+    }
+    GsPacket12420 *takePacket12420()
+    {
+        {
+            std::lock_guard<std::mutex> lock(g_spareMutex12420);
+            if (!g_spare12420.empty())
+            {
+                GsPacket12420 *p = g_spare12420.back();
+                g_spare12420.pop_back();
+                return p;
+            }
+        }
+        return new GsPacket12420();
+    }
+    void givePacketBack12420(GsPacket12420 *p)
+    {
+        if (p->bytes.capacity() > (1u << 20)) // (a rare huge one isn't kept)
+            std::vector<uint8_t>().swap(p->bytes);
+        std::lock_guard<std::mutex> lock(g_spareMutex12420);
+        if (g_spare12420.size() < 4096u)
+            g_spare12420.push_back(p);
+        else
+            delete p;
+    }
+}
+
 // A GIF packet for the GS (PATH1/2/3 out of the arbiter): copied and drawn on the GS thread.
 void ps2xGsSubmitPacket(GS &gs, const uint8_t *data, uint32_t size)
 {
@@ -471,6 +520,24 @@ void ps2xGsSubmitPacket(GS &gs, const uint8_t *data, uint32_t size)
     // drawn with the rounding mode it would have had: PATH1 packets used to be drawn inside the VU1 run, with the
     // VU's round-toward-zero, and some of the GS's setup math depends on it
     const int rounding = ps2x4700::gsRounding(); // port 4700: the game thread's own mode is not the GS's
+    if (on12420()) // port 12420: the copy in a kept job record
+    {
+        GsPacket12420 *pk = takePacket12420();
+        pk->gs = &gs;
+        pk->rounding = rounding;
+        pk->bytes.assign(data, data + size);
+        s.post([pk]()
+               {
+                   const int previous = std::fegetround();
+                   if (pk->rounding != previous)
+                       std::fesetround(pk->rounding);
+                   pk->gs->processGIFPacket(pk->bytes.data(), static_cast<uint32_t>(pk->bytes.size()));
+                   if (pk->rounding != previous)
+                       std::fesetround(previous);
+                   givePacketBack12420(pk); },
+               size);
+        return;
+    }
     auto copy = std::make_shared<std::vector<uint8_t>>(data, data + size);
     s.post([&gs, copy, rounding]()
            {
@@ -997,6 +1064,7 @@ void PS2Memory::processVIF0Data(const uint8_t *data, uint32_t sizeBytes)
 }
 
 bool noVu14889(); // port 4889 / 5502 (ps2_runtime.cpp): no VU1 programs run
+extern "C" void ps2xUse12400Vu1Unpack(uint32_t bytes, int skipped); // port 12400 (log, native/ps2x_hwuse_12400.c)
 void PS2Memory::processVIF1Data(uint32_t srcPhys, uint32_t sizeBytes)
 {
     if (sizeBytes == 0u || srcPhys >= g_ps2xRamBytes9711)
@@ -1291,6 +1359,7 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
             // (their bytes still stepped over). PS2X_5503_OFF=1: unpacked as before
             static const bool off5503 = [] { const char *e = std::getenv("PS2X_5503_OFF"); return e && e[0] == '1'; }();
             const bool skip5503 = !off5503 && noVu14889();
+            ps2xUse12400Vu1Unpack(totalBytes, skip5503 ? 1 : 0); // port 12400 (log)
             if (m_vu1Data && totalBytes > 0 && pos + totalBytes <= sizeBytes && !skip5503)
             {
                 const uint8_t *srcBase = data + pos;

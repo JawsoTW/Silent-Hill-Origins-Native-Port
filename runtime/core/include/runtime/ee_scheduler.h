@@ -475,5 +475,6 @@ private:
 
     mutable std::mutex m_snapshotMutex;
     EeKernelSnapshot m_snapshot;
+    EeKernelSnapshot m_snapshotSpare12403; // port 12403: the last snapshot's lists, kept for reuse (executor thread only)
     uint64_t m_snapshotSequence = 0;
 };

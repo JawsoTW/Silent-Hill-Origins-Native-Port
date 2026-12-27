@@ -29,7 +29,9 @@ namespace gfx = ps2x::gfx;
 namespace app = ps2x::app;
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
+#include <mutex>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -41,6 +43,13 @@ std::string ps2xUserDir();                    // ps2_runtime.cpp (0112)
 std::string ps2xGuestNameText(uint32_t addr); // ps2x_names.cpp (0128): " (name+0x10)" or ""
 extern void (*g_ps2xSpu2Tap)(int16_t left, int16_t right); // iop iop_spu2.cpp (3100)
 extern bool g_ps2xIopDebugTools;                            // iop iop_spu2.cpp (port 6404)
+std::string ps2xLibrwPreviewZone6004();                     // ps2x_librw_bridge.cpp (port 6004): the room the camera last drew
+bool ps2xPadButtonDown(int pad, int raylibButton);          // ps2x_pad_host.cpp
+float ps2xPadAxis(int pad, int raylibAxis);
+#include "../native/ps2x_dbg_12800.h" // port 12800: the in-game debugger's switches
+#include "../native/ps2x_rec_12600.h" // port 12800: the frame recorder read live
+#include "../native/ps2x_spot_12603.h"
+#include "../native/ps2x_render.h"
 
 bool g_ps2xDebugToolsOn = false;
 const Ps2xDebugTools *g_ps2xDebugToolTable = nullptr;
@@ -113,7 +122,23 @@ namespace
     }
     uint64_t hostFrameNumber() { return g_frames.load(std::memory_order_relaxed); }
     uint64_t hostVsyncCount() { return g_vsync ? g_vsync() : 0u; }
-    const char *hostCurrentRoom() { return ""; }
+    // port 12800: the room the main camera last drew (port 6004's name, lower case), asked again at most twice a second
+    std::mutex g_roomMutex12800;
+    std::string g_room12800;
+    const char *hostCurrentRoom()
+    {
+        static std::chrono::steady_clock::time_point s_at{};
+        static thread_local std::string s_copy;
+        const auto now = std::chrono::steady_clock::now();
+        std::lock_guard<std::mutex> lock(g_roomMutex12800);
+        if (now - s_at > std::chrono::milliseconds(500))
+        {
+            g_room12800 = ps2xLibrwPreviewZone6004();
+            s_at = now;
+        }
+        s_copy = g_room12800;
+        return s_copy.c_str();
+    }
     const char *hostGuestName(uint32_t pc, char *out, uint32_t outSize)
     {
         if (!out || outSize == 0u)
@@ -125,6 +150,120 @@ namespace
     void hostSetSoundTap(void (*tap)(int16_t, int16_t)) { g_ps2xSpu2Tap = tap; }
     int hostKeyDown(int key) { return app::IsKeyDown(key) ? 1 : 0; }
     int hostKeyPressed(int key) { return app::IsKeyPressed(key) ? 1 : 0; }
+
+    // ---- port 12800: the in-game debugger ----
+    std::atomic<bool> g_inOverlay12800{false};
+    uint32_t hostUiTexture(const void *rgba, int w, int h)
+    {
+        if (!g_inOverlay12800.load() || !rgba || w <= 0 || h <= 0 || w > 4096 || h > 4096)
+            return 0u;
+        const unsigned id = gfx::rlLoadTexture(rgba, w, h, gfx::PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, 1);
+        if (id != 0u)
+        {
+            gfx::rlTextureParameters(id, gfx::RL_TEXTURE_MIN_FILTER, gfx::RL_TEXTURE_FILTER_NEAREST);
+            gfx::rlTextureParameters(id, gfx::RL_TEXTURE_MAG_FILTER, gfx::RL_TEXTURE_FILTER_NEAREST);
+        }
+        return id;
+    }
+    void hostUiTriangles(const Ps2xUiVertex *v, int count, uint32_t texture)
+    {
+        if (!g_inOverlay12800.load() || !v || count < 3)
+            return;
+        gfx::rlSetTexture(texture != 0u ? texture : gfx::rlGetTextureIdDefault());
+        gfx::rlBegin(gfx::RL_TRIANGLES);
+        for (int i = 0; i + 2 < count; i += 3)
+            for (int k = 0; k < 3; ++k)
+            {
+                const Ps2xUiVertex &p = v[i + k];
+                gfx::rlColor4ub(p.r, p.g, p.b, p.a);
+                gfx::rlTexCoord2f(p.u, p.v);
+                gfx::rlVertex2f(p.x, p.y);
+            }
+        gfx::rlEnd();
+        gfx::rlSetTexture(0);
+    }
+    void hostScreenSize(int *w, int *h)
+    {
+        if (w)
+            *w = app::GetScreenWidth();
+        if (h)
+            *h = app::GetScreenHeight();
+    }
+    void hostMouse(float *x, float *y, int *buttons, float *wheel)
+    {
+        const gfx::Vector2 p = app::GetMousePosition();
+        if (x)
+            *x = p.x;
+        if (y)
+            *y = p.y;
+        if (buttons)
+            *buttons = (app::IsMouseButtonDown(app::MOUSE_BUTTON_LEFT) ? 1 : 0) | (app::IsMouseButtonDown(app::MOUSE_BUTTON_RIGHT) ? 2 : 0) |
+                       (app::IsMouseButtonDown(app::MOUSE_BUTTON_MIDDLE) ? 4 : 0);
+        if (wheel)
+            *wheel = app::GetMouseWheelMove();
+    }
+    int hostNextKey() { return app::GetKeyPressed(); }
+    int hostPadDown(int button) { return ps2xPadButtonDown(0, button) ? 1 : 0; }
+    float hostPadAxis(int axis) { return ps2xPadAxis(0, axis); }
+    void hostSetHold(int hold) { ps2xDbgSetHold12800(hold); }
+    int hostHeld() { return ps2xDbgHeld12800(); }
+    void hostAddSteps(int n) { ps2xDbgAddSteps12800(n); }
+    void hostSetSpeed(double s) { ps2xDbgSetSpeed12800(s); }
+    void hostSoundHold(int hold) { ps2xDbgSetSoundHold12800(hold); }
+    void hostEatInput(int eat) { ps2xDbgSetEatInput12800(eat); }
+    void hostWantCall(uint32_t pc, int on) { ps2xDbgWantCall12800(pc, on); }
+    void hostWantNone() { ps2xDbgWantNone12800(); }
+    void hostSetTrail(int on) { ps2xDbgSetTrail12800(on); }
+    int hostGetTrail(uint32_t *t, uint32_t *s, int max) { return ps2xDbgTrailGet12800(t, s, max); }
+    int hostSaveScreenshot(const char *path)
+    {
+        if (!g_inOverlay12800.load() || !path || !*path)
+            return 0;
+        gfx::rlDrawRenderBatchActive();
+        gfx::Image shown = gfx::LoadImageFromScreen();
+        if (!shown.data)
+            return 0;
+        gfx::ImageFormat(&shown, gfx::PIXELFORMAT_UNCOMPRESSED_R8G8B8);
+        const bool ok = gfx::ExportImage(shown, path);
+        gfx::UnloadImage(shown);
+        return ok ? 1 : 0;
+    }
+    void hostRecKeep()
+    {
+        if (ps2xRecOn12600())
+            return;
+        ps2xRecKeep12800(g_logsDir.c_str());
+        if (pxr())
+            pxrUse(pxr()); // (wrapped by the recorder now)
+    }
+    int hostRecFrame(int back, Ps2xDbgFrame *out)
+    {
+        static_assert(sizeof(Ps2xDbgFrame) == sizeof(Ps2xRecFrameInfo12800), "port 12800: Ps2xDbgFrame = Ps2xRecFrameInfo12800");
+        return ps2xRecFrameGet12800(back, reinterpret_cast<Ps2xRecFrameInfo12800 *>(out));
+    }
+    int hostRecDraws(int back, Ps2xDbgDraw *out, int max, uint32_t *total)
+    {
+        static_assert(sizeof(Ps2xDbgDraw) == sizeof(Ps2xRecDrawInfo12800), "port 12800: Ps2xDbgDraw = Ps2xRecDrawInfo12800");
+        return ps2xRecDrawsGet12800(back, reinterpret_cast<Ps2xRecDrawInfo12800 *>(out), max, total);
+    }
+    int hostRecEvents(Ps2xDbgEvent *out, int max)
+    {
+        static_assert(sizeof(Ps2xDbgEvent) == sizeof(Ps2xRecEventInfo12800), "port 12800: Ps2xDbgEvent = Ps2xRecEventInfo12800");
+        return ps2xRecEventsGet12800(reinterpret_cast<Ps2xRecEventInfo12800 *>(out), max);
+    }
+    void hostRecSkipDraw(uint32_t index, int on) { ps2xRecSkipDraw12800(index, on); }
+    void hostRecSkipNone() { ps2xRecSkipNone12800(); }
+    void hostRecRequest(const char *why) { ps2xRecRequest12600(why ? why : "debugger"); }
+    void hostSpotLoad(const char *path)
+    {
+        if (path && *path)
+            ps2xSpotAskLoad12603(path);
+    }
+    void hostSpotSave(const char *path)
+    {
+        if (path && *path)
+            ps2xSpotAskSave12603(path);
+    }
 }
 
 const char *ps2xDebugEnv(const char *name)
@@ -185,6 +324,36 @@ void ps2xDebugToolsLoad()
     g_host.setSoundTap = hostSetSoundTap;
     g_host.keyDown = hostKeyDown;
     g_host.keyPressed = hostKeyPressed;
+    if (!ps2xDbgOff12800()) // port 12800: the in-game debugger's part (PS2X_12800_OFF=1: none of it)
+    {
+        g_host.uiTexture = hostUiTexture;
+        g_host.uiTriangles = hostUiTriangles;
+        g_host.screenSize = hostScreenSize;
+        g_host.mouse = hostMouse;
+        g_host.nextKey = hostNextKey;
+        g_host.padDown = hostPadDown;
+        g_host.padAxis = hostPadAxis;
+        g_host.setHold = hostSetHold;
+        g_host.held = hostHeld;
+        g_host.addSteps = hostAddSteps;
+        g_host.setSpeed = hostSetSpeed;
+        g_host.soundHold = hostSoundHold;
+        g_host.eatInput = hostEatInput;
+        g_host.wantCall = hostWantCall;
+        g_host.wantNone = hostWantNone;
+        g_host.setTrail = hostSetTrail;
+        g_host.getTrail = hostGetTrail;
+        g_host.saveScreenshot = hostSaveScreenshot;
+        g_host.recKeep = hostRecKeep;
+        g_host.recFrame = hostRecFrame;
+        g_host.recDraws = hostRecDraws;
+        g_host.recEvents = hostRecEvents;
+        g_host.recSkipDraw = hostRecSkipDraw;
+        g_host.recSkipNone = hostRecSkipNone;
+        g_host.recRequest = hostRecRequest;
+        g_host.spotLoad = hostSpotLoad;
+        g_host.spotSave = hostSpotSave;
+    }
     const Ps2xDebugTools *t = init(&g_host);
     if (!t || t->version != PS2X_DEBUG_API_VERSION || t->size < sizeof(Ps2xDebugTools))
     {
@@ -218,6 +387,24 @@ void ps2xDebugToolsKey(int key)
 {
     if (g_ps2xDebugToolTable && g_ps2xDebugToolTable->onKey)
         g_ps2xDebugToolTable->onKey(key);
+}
+
+// port 12800: the in-game debugger's turn each window frame (after the game's picture, before it is shown)
+void ps2xDebugToolsOverlay()
+{
+    if (!g_ps2xDebugToolTable || !g_ps2xDebugToolTable->onOverlay)
+        return;
+    g_inOverlay12800.store(true);
+    g_ps2xDebugToolTable->onOverlay();
+    gfx::rlDrawRenderBatchActive();
+    g_inOverlay12800.store(false);
+}
+
+// port 12800: a game call the debugger asked for (the game thread)
+void ps2xDebugToolsGuestCall(uint32_t target, uint32_t source, const uint32_t args[8], float f12)
+{
+    if (g_ps2xDebugToolTable && g_ps2xDebugToolTable->onGuestCall)
+        g_ps2xDebugToolTable->onGuestCall(target, source, args, f12);
 }
 
 void ps2xDebugToolsShutdown()

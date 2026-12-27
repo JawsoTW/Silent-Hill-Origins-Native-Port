@@ -889,7 +889,7 @@ uint8_t *ps2x_decomp::scratch5541()
         const char *e = std::getenv("PS2X_5541_OFF");
         return e && e[0] == '1';
     }();
-    return s_off ? nullptr : ps2GetScratchpadHostPtr();
+    return s_off ? nullptr : ps2ScratchpadForUse(PS2_SCRATCHPAD_BASE, "hand-written ld/st"); // port 12415: made if needed
 }
 
 static bool off5539()
@@ -1369,7 +1369,11 @@ uint32_t ps2x_decomp::call(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, ui
         // port 5539: inside an interrupt handler the callee's due stops wait in place at the handler's depth
         const bool irqStops5539 = !off5539() && !off5504() && self && depth > 0u && !t_inCheck && g_ps2xNoYield == 0 &&
                                   !pureMath5538(fn);
-        std::unique_ptr<NoYieldScope> noYield((stops || irqStops5539) ? nullptr : new NoYieldScope());
+        // port 12402 (arenas, from 12400's count: one 1-byte new per call, ~100,000 a second): the scope lives on the
+        // stack (std::optional) instead of the heap; it is made and ended at the same points as before
+        std::optional<NoYieldScope> noYield;
+        if (!(stops || irqStops5539))
+            noYield.emplace();
         auto stop = [&]
         {
             unwindIfStopping5551(rt); // port 5551

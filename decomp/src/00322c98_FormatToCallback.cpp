@@ -6,6 +6,7 @@
 // sp+0x1F (d / u through 0x329360 / 0x328AE0 and 0x3299C8 / 0x1F6C28), the sign / 0x prefix at sp+0x20. Returns the
 // sum. The precision (t0) and pad character (a3) live in registers that out sees, so they are kept there
 #include "decomp_d.h"
+#include "ps2x_br64_10804.h" // port 10804
 #include "upper_fpu.h" // the float helpers of the second decomp thread (0310)
 
 PS2X_DECOMP(0x322C98, FormatToCallback, ps2x_decomp::Calls)
@@ -243,8 +244,8 @@ PS2X_DECOMP(0x322C98, FormatToCallback, ps2x_decomp::Calls)
                 uint64_t v = isSigned ? fetchS() : fetchU();
                 if (isSigned)
                 {
-                    // PS2RECOMP-QUIRK: bltz on the 64-bit value tests only its low 32 bits here; the real EE tests all 64
-                    if (static_cast<int32_t>(v) < 0)
+                    // (was PS2RECOMP-QUIRK, now port 10804: br64 tests all 64 bits as the EE does) bltz on the 64-bit value tests only its low 32 bits here; the real EE tests all 64
+                    if (br64(v) < 0)
                     {
                         g.st8(prefix, '-');
                         prefixLen = 1;

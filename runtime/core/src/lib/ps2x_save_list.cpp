@@ -34,6 +34,7 @@
 #include "gfx/ps2x_gfx.h"         // port 9000: (the app layer's types)
 #include "platform/ps2x_app.h"    // port 9000: the keys typed for a save's name
 #include "ps2x_save_manage_9000.h" // port 9000: name / copy / delete (plain C)
+#include "ps2x_save_hint_13000.h"  // port 13000: the hint's button sets at exact places (plain C)
 
 #include <algorithm>
 #include <atomic>
@@ -1189,7 +1190,7 @@ namespace
         constexpr uint32_t kFade = 0x339A60u, kHooks = 0x730FD8u, kTag = 0x2173B0u, kText = 0x2172B0u;
         if (ld32(rdram, kEntries) == 0)
             return finish(0u);
-        Frame frame(ctx, 0x430);
+        Frame frame(ctx, 0x4A0); // (port 13000: 0x430 -> 0x4A0, the Edit set's box and text at sp + 0x430 / 0x440)
         const uint32_t sp = frame.at(0);
         const auto stf = [&](uint32_t a, float v) {
             uint32_t b;
@@ -1442,9 +1443,62 @@ namespace
                     const float full9009 = s_on9009 ? 255.0f : 128.0f;
                     st32(rdram, hintColour, (ld32(rdram, 0x6A0D60u) & 0x00FFFFFFu) | (static_cast<uint32_t>(std::lround(full9009 * fa)) << 24));
                 }
-                stWide(rdram, str, hint);
-                ctx->f[12] = 11.0f;
-                call(rdram, ctx, rt, kTag, {text, str, pos, hintColour, 1u});
+                // port 13000 (12-12: "I want to be able to make an exact point at it, for both button sets"):
+                // sho_pc.ini save_hint_confirm=x,y / save_hint_edit=x,y (+ _keys for the keyboard) put the Confirm and
+                // the Edit set each at its own place, in 512 x 512 units: x its left edge, y its top line, drawn left
+                // to right with no box to wrap in. A set left empty keeps the game's place (centred under the list,
+                // alone). Read again when the file changes. PS2X_13000_OFF=1: as 9010
+                bool placed13000 = false;
+                if (s_on9005 && s_on9008 && sh13000On())
+                {
+                    sh13000Load((ps2xUserDir() + "sho_pc.ini").c_str());
+                    float px[2] = {0.0f, 0.0f}, py[2] = {0.0f, 0.0f};
+                    int at13000[2];
+                    for (int k = 0; k < 2; ++k)
+                        at13000[k] = sh13000Place(k, n9000.keyboardLast, &px[k], &py[k]);
+                    char parts[2][48];
+                    if ((at13000[0] || at13000[1]) && sm9000HintParts(&n9000, parts[0], parts[1], 41))
+                    {
+                        placed13000 = true;
+                        const uint32_t box[2] = {pos, sp + 0x430u}, words[2] = {str, sp + 0x440u};
+                        for (int k = 0; k < 2; ++k)
+                        {
+                            if (k == 1)
+                                for (uint32_t b = 0; b < 16u; b += 4u)
+                                    st32(rdram, box[1] + b, ld32(rdram, pos + b)); // (the game's place, as the Confirm set's)
+                            if (at13000[k])
+                            {
+                                stf(box[k], px[k]);
+                                stf(box[k] + 4u, py[k]);
+                                stf(box[k] + 8u, std::max(512.0f - px[k], 64.0f)); // wide: never wrapped
+                                stf(box[k] + 12u, 0.0f);                           // 0 = no bottom
+                            }
+                        }
+                        for (int k = 0; k < 2; ++k)
+                        {
+                            stWide(rdram, words[k], parts[k]);
+                            ctx->f[12] = 11.0f;
+                            call(rdram, ctx, rt, kTag, {text, words[k], box[k], hintColour, at13000[k] ? 0u : 1u});
+                        }
+                        static float s_logged13000[4] = {-1.0f, -1.0f, -1.0f, -1.0f};
+                        const float now13000[4] = {ldf(rdram, box[0]), ldf(rdram, box[0] + 4u), ldf(rdram, box[1]), ldf(rdram, box[1] + 4u)};
+                        if (std::memcmp(s_logged13000, now13000, sizeof now13000) != 0)
+                        {
+                            std::memcpy(s_logged13000, now13000, sizeof now13000);
+                            char b[200];
+                            std::snprintf(b, sizeof b, "port 13000: Confirm set at %.0f,%.0f (%s), Edit set at %.0f,%.0f (%s), 512 x 512 units",
+                                          now13000[0], now13000[1], at13000[0] ? "placed" : "the game's place, centred", now13000[2],
+                                          now13000[3], at13000[1] ? "placed" : "the game's place, centred");
+                            log(b);
+                        }
+                    }
+                }
+                if (!placed13000)
+                {
+                    stWide(rdram, str, hint);
+                    ctx->f[12] = 11.0f;
+                    call(rdram, ctx, rt, kTag, {text, str, pos, hintColour, 1u});
+                }
                 static int s_hintLogs9005 = 0;
                 if (s_hintLogs9005 < 4)
                 {

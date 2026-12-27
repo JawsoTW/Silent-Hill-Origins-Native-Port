@@ -1,5 +1,6 @@
 // port 6650: SPIR-V made into HLSL shader model 3 for DIRECTX 9 (ps2x_gpu9.cpp); see Sm3Info in ps2x_glgpu_hlsl.h.
 #include "ps2x_glgpu_hlsl.h"
+#include <cstdio>
 #include <spirv_hlsl.hpp>
 #include <algorithm>
 #include <cctype>
@@ -253,6 +254,88 @@ bool spirvToHlsl30(const std::vector<uint32_t> &spirv, std::string &hlsl, Sm3Inf
                 any = any || m.noPersp;
                 used15 = used15 || m.texcoord == 15;
             }
+            // port 10521 (12-19, DIRECTX 9: "missing in-door shadows"): the torch's shadow map pass (vMapHeld4) had
+            // TEXCOORD15 taken by another varying, so the program wasn't made and the map stayed empty. Now w goes on
+            // the first TEXCOORD the stage doesn't use (the vertex shader's outputs are its pixel shader's inputs by
+            // then, so both pick the same one). PS2X_10521_OFF=1: refused as before
+            int wSlot = 15;
+            static const bool off10521 = [] {
+                const char *e = std::getenv("PS2X_10521_OFF");
+                return e && e[0] == '1';
+            }();
+            if (any && used15 && !off10521)
+                for (int k = 0; k < 15; ++k)
+                {
+                    bool taken = false;
+                    for (const IoMember &m : ms)
+                        taken = taken || m.texcoord == k;
+                    if (!taken)
+                    {
+                        wSlot = k;
+                        used15 = false;
+                        break;
+                    }
+                }
+            // port 10527 (12-19, DIRECTX 9: indoor shadows still missing after 10521/10524; laptop log: programs 24,
+            // 25, 38 "error X5622: Too many output registers declared (12) ... 11 o# registers are available"): with 10
+            // or more values already passed, w doesn't get a register of its own: it rides in the spare part of one
+            // that's passed with perspective (a float, float2 or float3: widened by one; the vertex and pixel shader
+            // pick the same one, their lists being the same by then). PS2X_10527_OFF=1: a register of its own, as before
+            std::string wRef = "stage_input.ps2x9W", hostName, hostType, hostPart;
+            static const bool off10527 = [] {
+                const char *e = std::getenv("PS2X_10527_OFF");
+                return e && e[0] == '1';
+            }();
+            int passed = 0;
+            for (const IoMember &m : ms)
+                passed += m.texcoord >= 0 ? 1 : 0;
+            if (any && passed >= 10 && !off10527)
+            {
+                const IoMember *host = nullptr;
+                for (const IoMember &m : ms)
+                    if (m.texcoord >= 0 && !m.noPersp && (!host || m.texcoord < host->texcoord))
+                    {
+                        const size_t t = m.line.find_first_not_of(" \t");
+                        const std::string ty = t == std::string::npos ? "" : m.line.substr(t, m.line.find(' ', t) - t);
+                        if (ty == "float" || ty == "float2" || ty == "float3")
+                            host = &m;
+                    }
+                if (host)
+                {
+                    const size_t t = host->line.find_first_not_of(" \t");
+                    hostType = host->line.substr(t, host->line.find(' ', t) - t);
+                    hostName = host->name;
+                    const char *wide = hostType == "float" ? "float2" : hostType == "float2" ? "float3" : "float4";
+                    hostPart = hostType == "float" ? "x" : hostType == "float2" ? "xy" : "xyz";
+                    const char wPart = hostType == "float" ? 'y' : hostType == "float2" ? 'z' : 'w';
+                    std::string nl = host->line;
+                    nl.replace(t, hostType.size(), wide);
+                    const size_t at = hlsl.find(host->line);
+                    hlsl.replace(at, host->line.size(), nl);
+                    if (out)
+                    {
+                        const std::string from = "stage_output." + hostName + " = " + hostName + ";";
+                        if (hlsl.find(from) == std::string::npos)
+                            throw std::runtime_error("port 10527: no output line for " + hostName);
+                        replaceAll(hlsl, from, std::string("stage_output.") + hostName + " = " + wide + "(" + hostName + ", gl_Position.w);");
+                    }
+                    else
+                    {
+                        const std::string from = hostName + " = stage_input." + hostName + ";";
+                        if (hlsl.find(from) == std::string::npos)
+                            throw std::runtime_error("port 10527: no input line for " + hostName);
+                        replaceAll(hlsl, from, hostName + " = stage_input." + hostName + "." + hostPart + ";");
+                    }
+                    wRef = "stage_input." + hostName + "." + std::string(1, wPart);
+                    used15 = false;
+                    static int said;
+                    if (said < 4)
+                    {
+                        ++said;
+                        std::fprintf(stderr, "[gfx] port 10527: DIRECTX 9: %d values passed: w rides in %s (%s)\n", passed, hostName.c_str(), out ? "vertex" : "pixel");
+                    }
+                }
+            }
             if (any && used15)
                 throw std::runtime_error("noperspective varyings and TEXCOORD15 both used");
             if (any)
@@ -269,12 +352,13 @@ bool spirvToHlsl30(const std::vector<uint32_t> &spirv, std::string &hlsl, Sm3Inf
                                        "stage_output." + m.name + " = " + m.name + " * gl_Position.w;");
                         else
                             replaceAll(hlsl, m.name + " = stage_input." + m.name + ";",
-                                       m.name + " = stage_input." + m.name + " / stage_input.ps2x9W;");
+                                       m.name + " = stage_input." + m.name + " / " + wRef + ";");
                     }
                 size_t a, b;
                 structSpan(hlsl, st, a, b);
-                hlsl.insert(b, "    float ps2x9W : TEXCOORD15;\n");
-                if (out)
+                if (hostName.empty())
+                    hlsl.insert(b, "    float ps2x9W : TEXCOORD" + std::to_string(wSlot) + ";\n");
+                if (out && hostName.empty())
                 {
                     const std::string pos = "stage_output.gl_Position = gl_Position;";
                     const size_t at = hlsl.find(pos);

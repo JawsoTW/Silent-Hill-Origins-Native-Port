@@ -17,6 +17,7 @@
 #include "ps2x_arena_8700.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -193,6 +194,8 @@ namespace
     {
         ShoArena a{};
         bool made = false;
+        unsigned long long loads8704 = 0; // (port 8704)
+        long long ms8705 = 0;             // (port 8705)
         ~FrameArena8702()
         {
             if (!made)
@@ -212,14 +215,45 @@ ShoArena *ps2xFrameArena8702()
 {
     FrameArena8702 &f = t_frame8702;
     if (f.made)
+    {
+#ifdef PS2X_ARENA_8700_COUNT
+        // port 8704: the game ends without running exit handlers (no self-test or peak line at exit in the 12-11
+        // run), so at each loading screen (5908's count) each frame arena says how much its busiest frame used
+        // since the last one, then starts counting again
+        const unsigned long long loads = (unsigned long long)ps2xRoomLoadCount5908();
+        // port 8705: also every 30 s (12-11: the outdoor stretch before quitting was never reported)
+        const long long nowMs = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        const bool load = loads != f.loads8704;
+        if (load || nowMs - f.ms8705 >= 30000)
+        {
+            f.loads8704 = loads;
+            f.ms8705 = nowMs;
+            if (load)
+                std::fprintf(stderr, "[mem] port 8704: loading screen %llu: %s's busiest frame used %.1f KB of 128 (%s)\n", loads, f.a.name, f.a.peak / 1024.0,
+                             f.a.overflowBytes || f.a.warnedFull ? "it ran over: raise its size" : "no malloc");
+            else
+                std::fprintf(stderr, "[mem] port 8705: last 30 s: %s's busiest frame used %.1f KB of 128 (%s)\n", f.a.name, f.a.peak / 1024.0,
+                             f.a.overflowBytes || f.a.warnedFull ? "it ran over: raise its size" : "no malloc");
+            f.a.peak = sho_arena_in_use(&f.a);
+        }
+#endif
         return &f.a;
+    }
     if (!frameOn8702())
         return nullptr;
     const int n = g_frameThreads8702.fetch_add(1, std::memory_order_relaxed) + 1;
     static const char *const kNames[] = {"frame 1", "frame 2", "frame 3", "frame 4", "frame 5", "frame 6", "frame 7", "frame 8"};
-    sho_arena_init(&f.a, kNames[(n - 1) & 7], SHO_ARENA_KIND_RUNTIME, 1u << 20);
+    // port 8706: 128 KB (12-11: the busiest frame seen was 63 KB in the burning house, under 1 KB outside; a
+    // frame that needs more still works, with malloc for the rest and one "full" line)
+    sho_arena_init(&f.a, kNames[(n - 1) & 7], SHO_ARENA_KIND_RUNTIME, 128u << 10);
     f.made = true;
-    std::fprintf(stderr, "[mem] port 8702: frame arena %d made (1 MB; PS2X_8702_OFF=1: plain new/delete)\n", n);
+#ifdef PS2X_ARENA_8700_COUNT
+    f.loads8704 = (unsigned long long)ps2xRoomLoadCount5908();
+    f.ms8705 = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); // (port 8705)
+#endif
+    std::fprintf(stderr, "[mem] port 8702: frame arena %d made (128 KB, port 8706; PS2X_8702_OFF=1: plain new/delete)\n", n);
+    if (n == 1) // port 8704: the self-test's answer while the log is open (its at-exit line never came)
+        std::fprintf(stderr, "%s\n", g_result8700);
     return &f.a;
 }
 

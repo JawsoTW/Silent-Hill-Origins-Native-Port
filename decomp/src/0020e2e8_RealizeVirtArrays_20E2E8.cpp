@@ -6,6 +6,7 @@
 // 0x20E0B0). Array: +0 buffer, +4 rows, +8 width, +0xC maxaccess, +0x10 rows in memory, +0x14 rows per chunk,
 // +0x18 / +0x1C start and first undefined row, +0x24 dirty, +0x28 backing store open, +0x2C next, +0x30 store info.
 #include "ps2x_decomp.h"
+#include "ps2x_br64_10804.h" // port 10804
 
 PS2X_DECOMP(0x20E2E8, RealizeVirtArrays, ps2x_decomp::Calls)
 {
@@ -50,8 +51,8 @@ PS2X_DECOMP(0x20E2E8, RealizeVirtArrays, ps2x_decomp::Calls)
             v0 = least;
         }
     }
-    // PS2RECOMP-QUIRK: blez on the 64-bit space looks at its low 32 bits
-    if (static_cast<int32_t>(spacePerMinheight) <= 0)
+    // (was PS2RECOMP-QUIRK, now port 10804: br64 tests all 64 bits as the EE does) blez on the 64-bit space looks at its low 32 bits
+    if (br64(spacePerMinheight) <= 0)
     {
         setReg64(ctx, 2, v0);
         return retVoid(ctx);

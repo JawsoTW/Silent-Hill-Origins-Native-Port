@@ -3,6 +3,8 @@
 // path is kept as iso= in sho_pc.ini. Windows: the system's Open dialog. Linux: zenity or kdialog when there, else a
 // small file browser in a window of its own (raylib, closed again before the game opens its window).
 // Kept in its own file: windows.h clashes with raylib's names elsewhere.
+#include "native/ps2x_drive_13200.h" // port 13200
+
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
@@ -63,6 +65,22 @@ namespace
 // Is this Silent Hill: Origins (SLUS-21731)? Reads the ISO9660 volume (2048-byte sectors) for SYSTEM.CNF's BOOT2.
 bool ps2xIsoCheck(const fs::path &path, std::string &why)
 {
+    // port 13200: a PS2 disc in the PC's DVD drive ("D:", "/dev/sr0", "drive"): its own sector reads
+    if (ps2xDrive13200IsDrivePath(path.string().c_str()))
+    {
+        char r[700] = "";
+        Ps2xDisc13200 *d = ps2xDisc13200Open(path.string().c_str(), r, sizeof r);
+        if (!d)
+        {
+            why = std::string("can't be read: ") + r;
+            return false;
+        }
+        const bool ok = ps2xDisc13200IsShoUs(d, r, sizeof r) != 0;
+        ps2xDisc13200Close(d);
+        if (!ok)
+            why = r;
+        return ok;
+    }
     std::ifstream in(path, std::ios::binary);
     if (!in)
     {

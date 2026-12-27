@@ -1,0 +1,65 @@
+# port 11005 (12-19: test textures that change, like the elevator's floor numbers): THE HOSPITAL ELEVATOR RIDE.
+# PUZZLE: HOSPITAL ELEVATOR puts Travis in HO_1_Elevator, by the door from HO_1_Hallway2. The panel's trigger
+# (useControls, 2 m around it) is about 1.7 m from there, so CROSS where he stands should open the panel (menu page
+# hospitallift); if no menu shows, he steps a little each way and tries again. Then UP and CROSS pick the other floor,
+# and pictures are taken while the lift moves (ride1-ride4) and once it has stopped (arrived). The log's
+# "[sweep] port 11005: menu item ..." line names the panel's items, so this can pick a floor by name later.
+include spot_newgame.txt
+waitroom 300s
+# port 11011: wait out the room's cutscenes and movies (until none has played for 2 s)
+waitplay 240s
+wait 5s
+shot
+log port 11005: elevator: CROSS where Travis stands
+press CROSS
+waitfocus screen:hospital_lift 6s
+skipifmenu 24 screen:hospital_lift
+# port 11013 (run 006: no menu after 4 tries; its pictures show Travis beside the panel, his back to the camera,
+# the panel to his right): short turns toward the panel (right on the screen) before each CROSS.
+# port 11019 (PSP Vulkan run 011: the panel came up only after the 5th try, too late for a 3 s wait): each wait
+# 6 s, two more steps forward, and the panel is waited for once more before a floor is picked
+stick 1 0 0.15s
+press CROSS
+waitfocus screen:hospital_lift 6s
+skipifmenu 20 screen:hospital_lift
+stick 1 0 0.3s
+press CROSS
+waitfocus screen:hospital_lift 6s
+skipifmenu 16 screen:hospital_lift
+stick 1 -1 0.3s
+press CROSS
+waitfocus screen:hospital_lift 6s
+skipifmenu 12 screen:hospital_lift
+stick 0 -1 0.3s
+press CROSS
+waitfocus screen:hospital_lift 6s
+skipifmenu 8 screen:hospital_lift
+stick 0 -1 0.3s
+press CROSS
+waitfocus screen:hospital_lift 6s
+skipifmenu 4 screen:hospital_lift
+stick 0 -1 0.3s
+press CROSS
+waitfocus screen:hospital_lift 6s
+log port 11005: elevator: picking floor 2 (pointer on its knob, then CROSS)
+waitfocus screen:hospital_lift 10s
+wait 1s
+shot panel
+# port 11020 (OpenGL run 013: the panel is worked by the game's pointer; the stick only moved the arrow) the
+# pointer goes on floor 2's knob (measured on run 013's panel picture: knob centre 617, 300 of 1280 x 720 =
+# 247, 187 of the PS2's 512 x 448; floor 3's is 247, 113, floor 1's 247, 260, B's 247, 334), then CROSS presses it
+point 247 187
+wait 1s
+shot panel2
+press CROSS
+wait 1s
+shot ride1
+wait 2s
+shot ride2
+wait 2s
+shot ride3
+wait 2s
+shot ride4
+wait 10s
+shot arrived
+exit

@@ -445,6 +445,66 @@ bool hlslToBytecode(const std::string &hlsl, const char *target, std::vector<uin
     }
     char pending[64];
     std::snprintf(pending, sizeof pending, "gs_shaders/pending_%016llx.hlsl", static_cast<unsigned long long>(h));
+    // port 10519 (12-19, DIRECTX 9 on the laptop: "hangs at the start ... plays the main menu for a second and then
+    // freezes again"): 6656 gave up on the big lit pixel shader after 30 s on EVERY start (the window waiting each
+    // time) and the compile it let go was thrown away. Now a give-up is remembered (gs_shaders\giveup_<hash>.txt): the
+    // next start doesn't wait for that shader at all (the program isn't drawn, as after 6656's give-up) but compiles
+    // it again quietly on a thread of its own; any compile let go that does end now keeps its result
+    // (gs_shaders\sm3_<hash>.bin / dxbc_<hash>.bin), so the start after that loads it. PS2X_10519_OFF=1: as before
+    static const bool off10519 = [] {
+        const char *e = std::getenv("PS2X_10519_OFF");
+        return e && e[0] == '1';
+    }();
+    char giveup10519[64];
+    std::snprintf(giveup10519, sizeof giveup10519, "gs_shaders/giveup_%016llx.txt", static_cast<unsigned long long>(h));
+    // (a compile let go: when it ends, its result is kept for the next start)
+    auto keepLater10519 = [](std::string bin, std::string marker, std::string pend, long r, Blob *c, Blob *e) {
+        if (e)
+            e->vt->Release(e);
+        if (r >= 0 && c)
+        {
+            if (std::FILE *f = std::fopen(bin.c_str(), "wb"))
+            {
+                std::fwrite(c->vt->GetBufferPointer(c), 1, c->vt->GetBufferSize(c), f);
+                std::fclose(f);
+                std::remove(marker.c_str());
+                std::remove(pend.c_str());
+                std::fprintf(stderr, "[gfx] port 10519: a shader given up on has finished compiling after all; kept as %s for the next start\n", bin.c_str());
+            }
+        }
+        else
+            std::fprintf(stderr, "[gfx] port 10519: a shader given up on ended without a result (%s stays: not tried again; delete it to retry)\n", marker.c_str());
+        if (c)
+            c->vt->Release(c);
+    };
+    if (!off10519)
+        if (std::FILE *f = std::fopen(giveup10519, "rb"))
+        {
+            std::fclose(f);
+            static std::mutex busyM;
+            static std::vector<uint64_t> busy; // (one quiet compile per shader per run)
+            bool start = false;
+            {
+                std::lock_guard<std::mutex> lock(busyM);
+                if (std::find(busy.begin(), busy.end(), h) == busy.end())
+                {
+                    busy.push_back(h);
+                    start = true;
+                }
+            }
+            if (start)
+            {
+                std::fprintf(stderr, "[gfx] port 10519: a DirectX %s %s shader was given up on before (%s): not waited for, compiling it quietly meanwhile\n",
+                             sm3 ? "9" : "12", vertex ? "vertex" : "pixel", giveup10519);
+                std::thread([text = hlsl, fn, vertex, target, kFlags, bin = std::string(path), marker = std::string(giveup10519), pend = std::string(pending), keepLater10519] {
+                    Blob *c = nullptr, *e = nullptr;
+                    const long r = fn(text.data(), text.size(), vertex ? "vs" : "ps", nullptr, nullptr, "main", target, kFlags, 0, &c, &e);
+                    keepLater10519(bin, marker, pend, r, c, e);
+                }).detach();
+            }
+            log = "the shader compiler took too long before (port 10519: given up)";
+            return false;
+        }
     SDL_CreateDirectory("gs_shaders");
     if (std::FILE *f = std::fopen(pending, "wb"))
     {
@@ -470,6 +530,7 @@ bool hlslToBytecode(const std::string &hlsl, const char *target, std::vector<uin
                 std::mutex m;
                 std::condition_variable cv;
                 bool done = false;
+                bool letGo10519 = false; // port 10519
                 std::string text;
                 long hr = -1;
                 Blob *code = nullptr, *errors = nullptr;
@@ -477,10 +538,15 @@ bool hlslToBytecode(const std::string &hlsl, const char *target, std::vector<uin
             auto job = std::make_shared<Job>();
             job->text = src;
             const char *entryTarget = target; // (a string literal: lives for the program)
-            std::thread([job, fn, vertex, entryTarget, kFlags] {
+            std::thread([job, fn, vertex, entryTarget, kFlags, bin = std::string(path), marker = std::string(giveup10519), pend = std::string(pending), keepLater10519] {
                 Blob *c = nullptr, *e = nullptr;
                 const long r = fn(job->text.data(), job->text.size(), vertex ? "vs" : "ps", nullptr, nullptr, "main", entryTarget, kFlags, 0, &c, &e);
                 std::lock_guard<std::mutex> lock(job->m);
+                if (job->letGo10519) // port 10519: given up on: keep the result for the next start
+                {
+                    keepLater10519(bin, marker, pend, r, c, e);
+                    return;
+                }
                 job->hr = r;
                 job->code = c;
                 job->errors = e;
@@ -498,6 +564,15 @@ bool hlslToBytecode(const std::string &hlsl, const char *target, std::vector<uin
                 std::fprintf(stderr, "[gfx] port 6656: a DirectX %s %s shader's compile was given up after %d s (its text: %s)\n", sm3 ? "9" : "12",
                              vertex ? "vertex" : "pixel", limitS, pending);
                 log = "the shader compiler took too long (given up)";
+                if (!off10519) // port 10519: remembered; the compile let go keeps its result if it ends
+                {
+                    job->letGo10519 = true;
+                    if (std::FILE *f = std::fopen(giveup10519, "wb"))
+                    {
+                        std::fprintf(f, "port 10519: this shader's compile was given up on after %d s; the game doesn't wait for it again\n", limitS);
+                        std::fclose(f);
+                    }
+                }
                 return false; // (pending_<hash>.hlsl kept to look at)
             }
             hr = job->hr;

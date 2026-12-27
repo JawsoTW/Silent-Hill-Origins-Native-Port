@@ -10,6 +10,7 @@
  *   5. the game's commands        RpcCommand 0x10768, RpcDispatch 0x17A40 (RWA)
  *   6. the sound remote           SDRDRV's sceSdRemote (the movie code's calls)
  */
+#include "ps2x_hwuse_12400.h" /* port 12400 (log) */
 #include "ps2x_snd_9500.h"
 
 #include <stdarg.h>
@@ -721,6 +722,13 @@ static void slideAll9506(void)
         g_slide9506 = (e && *e == '1') ? 0 : 1;
         sndLog("[audio] port 9506: sound volumes follow the game while a sound plays (RWA's volume slide) %s",
                g_slide9506 ? "on (PS2X_9506_OFF=1: off)" : "OFF (PS2X_9506_OFF=1)");
+    }
+    if (D.open) /* port 12400 (log): how many of the 48 voices the game holds */
+    {
+        uint32_t held12400 = 0;
+        for (i = 0; i < VOICES; ++i)
+            held12400 += g_dev[0x600u + i] != 0u;
+        ps2xUse12400Voices(held12400);
     }
     if (!g_slide9506 || !D.open)
         return;
@@ -2179,6 +2187,26 @@ void snd9500BeforeRender(uint32_t frames)
             streamFillHalf(s, s->fillHalf); /* the half just played gets the next piece */
             s->fillHalf = half;
         }
+    }
+    unlock();
+}
+
+/* port 12501: MUSIC VOLUME: the voices the music streams hold now (the chip scales them by MUSIC, the rest by EFFECTS) */
+void snd9500MusicVoices12501(uint32_t mask[2])
+{
+    unsigned i, ch;
+    mask[0] = mask[1] = 0u;
+    if (!g_ready)
+        return;
+    lock();
+    for (i = 0; i < STREAMS; ++i)
+    {
+        const Stream *s = &g_streams[i];
+        if (!s->used || s->claim != 2)
+            continue;
+        for (ch = 0; ch < s->channels && ch < CHANNELS; ++ch)
+            if (s->vcore[ch] >= 0 && s->vcore[ch] <= 1 && s->vvoice[ch] >= 0 && s->vvoice[ch] < 24)
+                mask[s->vcore[ch]] |= 1u << s->vvoice[ch];
     }
     unlock();
 }

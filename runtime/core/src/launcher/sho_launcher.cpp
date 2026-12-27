@@ -16,6 +16,7 @@
 //   launcher --launcher     port 3801: straight to the launcher (never asks)
 //   launcher --play         port 3801: the game at once when the disc is found (else the launcher, on its Disc tab)
 #include "../lib/native/ps2x_help_12311.h" // port 12311: one short help line per choice (plain C, header only)
+#include "../lib/native/ps2x_layout_12312.h" // port 12312: PS2 SOFTENING to Effects, one WEATHER line, DISPLAY tab (plain C, header only)
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -31,22 +32,28 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <atomic> // port 10603
+#include <thread> // port 10603
+#include <chrono> // port 10603
 #include <string>
 #include <ctime>
 #include <mutex>
 #include <thread>
 #include <vector>
+#include <random> // port 13703: the randomizer's RANDOM seed button
 #include <sys/stat.h>
 #include <sys/types.h>
 
 #include "../psp_tool/versions.h" // port 4100: what psp_tool writes in its stamps
 #include "../lib/ps2x_version_8800.h" // port 8800: the game's version (core/VERSION.txt) and the update note
+#include "../lib/native/ps2x_preset_12503.h" // port 12503: PRESET (the game's table, plain C)
 #include "sho_launcher_update.h"       // port 8801: the updater (GitHub's newest release, download, swap the files in)
 #include "../lib/platform/ps2x_gpu_list.h" // port 6600: RENDERER and GPU lines (the chips found, Windows' GPU setting)
 
 #include "imgui.h"
 #include "../lib/platform/ps2x_app.h"        // port 6613: the window, keys, controllers (SDL3; was raylib)
 #include "../lib/platform/ps2x_imgui_sdl3.h" // port 6613: ImGui on that window (was rlImGui)
+#include "../lib/native/ps2x_mods_13300.h"   // port 13304: the Mods tab reads and writes the mods with the game's own loader
 #include <SDL3/SDL_hints.h>              // port 10600: the controllers read again in the launcher
 
 using namespace ps2x::app; // (raylib's names, as before)
@@ -58,6 +65,9 @@ namespace fs = std::filesystem;
 // SLUS_217.31) and the system's Open dialog (Windows; zenity / kdialog on Linux)
 bool ps2xIsoCheck(const fs::path &path, std::string &why);
 fs::path ps2xPickIso(const fs::path &startDir, const std::string &first);
+// port 13200: a PS2 disc in the PC's DVD drive ("D:", "/dev/sr0", "drive")
+extern "C" int ps2xDrive13200IsDrivePath(const char *path);
+static bool discIsDrive13200(const fs::path &p) { return ps2xDrive13200IsDrivePath(p.string().c_str()) != 0; }
 // sho_launcher_os.cpp
 fs::path shoLauncherExeDir(const char *argv0);
 bool shoLauncherStartGame(const fs::path &exe, std::string &why);
@@ -68,6 +78,8 @@ intptr_t shoLauncherRunBat(const fs::path &bat, const std::vector<std::string> &
 int shoLauncherJobDone(intptr_t job, bool wait);
 // port 7404: Desktop / Start menu shortcuts (Linux: .desktop files) with the imported icons; how many were made
 int shoLauncherMakeShortcuts(const fs::path &dir, std::string &why);
+// port 13304: a folder opened in the system's file window (Explorer / xdg-open; never a console)
+bool shoLauncherOpenFolder(const fs::path &dir, std::string &why);
 // port 7920: Windows' own Open dialog for the PSP copy (Choose PSP Copy...); empty when cancelled (and off Windows)
 fs::path shoLauncherPickPspIso(const fs::path &startDir);
 // port 7920: Import PSP Files and the Play check use only this folder's tools\ (build\pc\tools): these three files,
@@ -76,6 +88,16 @@ fs::path shoLauncherPickPspIso(const fs::path &startDir);
 static const char *const kPspTool7920 = "psp_tool.exe";
 #else
 static const char *const kPspTool7920 = "psp_tool";
+#endif
+// port 11100 (12-20, the tester on Linux: "the psp tool doesn't work in the launcher like windows"): Linux had no
+// import_psp.bat, so Import PSP Files stayed off; it uses tools/import_psp.sh and tools/psp_check.sh (build.sh puts them
+// there) through the same steps as Windows
+#if defined(_WIN32)
+static const char *const kImport11100 = "import_psp.bat";
+static const char *const kCheck11100 = "psp_check.bat";
+#else
+static const char *const kImport11100 = "import_psp.sh";
+static const char *const kCheck11100 = "psp_check.sh";
 #endif
 
 namespace
@@ -373,6 +395,7 @@ namespace
         kNeedGeo,
         kNeedLight,  // psp_lighting.txt
         kNeedMovies, // movies\STAT*.PSS (the six)
+        kNeedBeaten13119, // port 13119: the game finished once (saves\system.sav "cleared" 1 or more)
     };
     enum Kind
     {
@@ -384,6 +407,7 @@ namespace
         kApi,        // port 6600: RENDERER (graphics_api): the ones not built yet greyed, NOT READY YET
         kGpu,        // port 6600: GPU: AUTOMATIC + the chips found now
         kUpdate,     // port 8801: CHECK FOR UPDATES, kept in update.ini (the game rewrites sho_pc.ini)
+        kRando,      // port 13700: RANDOMIZER lines, kept in randomizer.ini (the game rewrites sho_pc.ini)
     };
     struct Choice
     {
@@ -522,12 +546,80 @@ namespace
              "PS2 and PSP are those versions' flashlights. ENHANCED lights each pixel and lets every object cast a shadow."},
             {"film_grain", "FILM GRAIN", {{"on", "ON"}, {"off", "OFF"}}, "on", kNeedNone, // port 8007
              "ON shows the game's film grain over the picture, OFF turns it off. The same switch as Extra Options', always here."},
-            {"color_grading", "COLOR GRADING", {{"off", "OFF"}, {"enhanced", "ENHANCED"}}, "off", kNeedNone, // port 11730 (port 14404: OFF / ENHANCED only)
-             "OFF is the game's own colours. ENHANCED gives a little more colour and contrast. Grey things stay grey, so the fog and the town keep their look. Menus keep their colours."},
-            {"hdr_output", "HDR OUTPUT", {{"off", "OFF"}, {"on", "ON"}, {"vivid", "VIVID"}}, "off", kNeedNone, // port 11792
-             "Sends the picture to an HDR screen as HDR. ON keeps the game's own colours, VIVID also makes lamps and the flashlight brighter. Needs the VULKAN renderer and HDR turned on in Windows' display settings; shows OFF otherwise."},
+            {"ambient_occlusion", "AMBIENT OCCLUSION", {{"off", "OFF"}, {"low", "GTAO HALF"}, {"high", "GTAO FULL"}}, "off", kNeedNone, // port 11700 (port 12300: the method's name)
+             "GTAO (ground-truth ambient occlusion): soft shading where surfaces meet, room corners, under furniture, around feet. GTAO HALF works it out at half size (lighter on the GPU), GTAO FULL at full size (finer and stronger)."},
+            {"reflections", "REFLECTIONS", {{"off", "OFF"}, {"low", "LOW"}, {"high", "HIGH"}}, "off", kNeedNone, // port 11720
+             "Wet-look reflections on floors and the ground, seen most when looking along them. LOW is lighter on the GPU, HIGH is sharper and reaches further. Fades out in fog."},
+            {"color_grading", "COLOR GRADING", {{"off", "OFF"}, {"ps2tv", "PS2 TV"}, {"film", "FILM"}, {"cold", "COLD"}, {"warm", "WARM"}}, "off", kNeedNone, // port 11730
+             "A colour look over the 3D. OFF is the game's own colours. PS2 TV: as on a CRT television. FILM: soft film contrast. COLD: less colour, a cold cast. WARM: an old-photo warmth. Menus keep their colours."},
+            {"texture_filtering", "TEXTURE FILTERING", {{"off", "OFF"}, {"2x", "2X"}, {"4x", "4X"}, {"8x", "8X"}, {"16x", "16X"}}, "off", kNeedNone, // port 11740
+             "Keeps floors, roads and walls sharp when seen at a shallow angle, further away. OFF is the game's own filtering. Higher is sharper; nearly free on most GPUs. Pixel-sharp textures keep their PS2 look."},
+            {"sharpening", "CLARITY", {{"0", "OFF"}, {"10", "10"}, {"20", "20"}, {"30", "30"}, {"40", "40"}, {"50", "50"}, {"60", "60"}, {"70", "70"}, {"80", "80"}, {"90", "90"}, {"100", "100"}}, "0", kNeedNone, // port 11750 (port 12306: CLARITY, local contrast, in its place)
+             "Local contrast: brings out shape and texture in the middle tones (stone, wood, cloth, faces) without making edges harsh or the picture noisy. OFF is the picture as it is drawn; higher is stronger. Bright and dark parts and film grain stay as they are."},
+            {"texture_quality", "TEXTURE QUALITY", {{"original", "ORIGINAL"}, {"sharp", "SHARP"}}, "original", kNeedNone, // port 11760
+             "SHARP reads the game's own textures better: crisp up close instead of smeary, and cleaner small copies so distant floors don't go muddy. ORIGINAL reads them as the game does. New small copies are made for textures loaded after the change."},
+            {"surface_detail", "SURFACE DETAIL", {{"off", "OFF"}, {"low", "LOW"}, {"high", "HIGH"}}, "off", kNeedNone, // port 11770
+             "Makes the level's surfaces catch the flashlight: cracks, bricks and boards get small bumps made from their own textures. OFF is the PS2's smooth light. Only the flashlight's light changes; characters and menus never."},
+            {"model_rounding", "MODEL ROUNDING", {{"off", "OFF"}, {"low", "LOW"}, {"high", "HIGH"}}, "off", kNeedNone, // port 11780
+             "Rounds the characters' blocky edges as they load: heads, shoulders and arms get smooth curves made from the models' own shapes, on every renderer. OFF is the PS2's shapes. HIGH is smoother and costs a little more. Takes effect from the next room."},
+            {"volumetric_fog", "VOLUMETRIC FOG", {{"off", "OFF"}, {"low", "LOW"}, {"high", "HIGH"}}, "off", kNeedNone, // port 11790
+             "Lets the flashlight's beam light up the fog it passes through. OFF is the game's fog. HIGH is smoother and costs more. Only where the game has fog."},
+            {"fog_style", "FOG STYLE", {{"original", "ORIGINAL"}, {"drifting", "SOFT DRIFTING"}, {"modern", "MODERN"}}, "original", kNeedNone, // port 11790 (port 14405: + MODERN)
+             "SOFT DRIFTING makes the outdoor fog drift and billow in thicker and thinner patches on a slow wind, around the game's own fog. ORIGINAL is the game's even fog. Its distance and colour stay the game's."},
+            {"fog_amount", "FOG AMOUNT", {{"original", "ORIGINAL"}, {"medium", "MEDIUM"}, {"low", "LOW"}}, "original", kNeedNone, // port 12309
+             "How many of the game's drifting fog sheets are drawn outdoors. ORIGINAL is the game's. MEDIUM draws 2/3 of them and LOW 1/3, each a little thicker so the fog looks about as deep: faster on weaker PCs."},
+            {"distance_fog", "DISTANCE FOG", {{"original", "ORIGINAL"}, {"high", "HIGH"}, {"smooth", "SMOOTH"}, {"deep", "DEEP"}}, "original", kNeedNone, // port 11790 (port 12303: + SMOOTH, DEEP)
+             "ORIGINAL is the game's fog. HIGH works it out for every pixel, with no bands, a little thicker low down. SMOOTH starts as a light haze close up and thickens steadily, colours fading in the middle distance first. DEEP keeps things clear close up, then thickens quickly. Its distance and colour stay the game's."},
+            {"falling_ash", "FALLING ASH", {{"off", "OFF"}, {"low", "LOW"}, {"high", "HIGH"}}, "off", kNeedNone, // port 11791
+             "Grey ash drifts down from the sky in the fog town's streets. OFF is the game's look. HIGH has more flakes and costs more. Only outdoors in the town, never under a roof you can see."},
+            {"blood_rain", "BLOOD RAIN", {{"off", "OFF"}, {"low", "LOW"}, {"high", "HIGH"}}, "off", kNeedNone, // port 11791
+             "Dark red rain falls in the Otherworld town's streets. OFF is the game's look. HIGH has more drops and costs more. Only outdoors in the Otherworld town, never under a roof you can see."},
             {"weather", "WEATHER", {{"off", "OFF"}, {"on", "ON"}}, "off", kNeedNone, // port 12312: FALLING ASH + BLOOD RAIN as one line (saved as those two)
              "Falling ash in the fog town and blood rain in the Otherworld town, outdoors. OFF is the game's look."},
+            {"rain_colour", "RAIN COLOUR", {{"blood", "BLOOD"}, {"normal", "NORMAL"}, {"butcher", "BUTCHER"}}, "blood", kNeedNone, // port 13409 (port 13410: BUTCHER, was KILLS)
+             "BLOOD is the dark red rain. NORMAL is ordinary grey rain. BUTCHER is normal rain, and blood rain once you have beaten the game before and killed 100 or more monsters in this game (the Butcher ending). Only in the Otherworld town, where WEATHER draws rain."},
+            {"rain_style", "RAIN STYLE", {{"psp", "PSP"}, {"enhanced", "ENHANCED"}}, "enhanced", kNeedNone, // port 13402: the game's own unused rain (PSP code) or ours
+             "PSP is the game's own rain, left unused in its code: 600 thin grey streaks 1.6 m long in a box round the camera, falling straight and fast, and small grey splashes, added over the picture. ENHANCED is ours: fine dark red rain that stops at the ground. Only where WEATHER draws rain."},
+            {"hdr_output", "HDR OUTPUT", {{"off", "OFF"}, {"on", "ON"}, {"vivid", "VIVID"}}, "off", kNeedNone, // port 11792
+             "Sends the picture to an HDR screen as HDR. ON keeps the game's own colours, VIVID also makes lamps and the flashlight brighter. Needs the VULKAN renderer and HDR turned on in Windows' display settings; shows OFF otherwise."},
+            {"cutscene_dof", "CUTSCENE DEPTH OF FIELD", {{"off", "OFF"}, {"low", "LOW"}, {"high", "HIGH"}}, "off", kNeedNone, // port 11793
+             "In the game's own cutscenes, what's nearer or farther than what the camera looks at goes softly out of focus, like a film camera. OFF is the game's sharp picture. HIGH blurs more and costs more. Never during play."},
+            {"field_of_view", "FIELD OF VIEW", {{"100", "GAME"}, {"105", "105%"}, {"110", "110%"}, {"115", "115%"}, {"120", "120%"}, {"125", "125%"}, {"130", "130%"}}, "100", kNeedNone, // port 11794
+             "How much the camera sees in play: GAME is the game's own view, higher shows more around Travis. Cutscenes and menus always keep the game's framing."},
+            {"ground_fog", "GROUND FOG", {{"off", "OFF"}, {"low", "LOW"}, {"high", "HIGH"}}, "off", kNeedNone, // port 12304
+             "Outdoors, thicker fog lying on the ground and thinning with height, drifting on the wind. LOW is a thin layer, HIGH is deep and thick. Only where the game has fog; its colour stays the game's."},
+            {"fog_lights", "LIGHTS IN FOG", {{"off", "OFF"}, {"on", "ON"}}, "off", kNeedNone, // port 12305
+             "Lit windows, lamps, screens and other bright things glow softly into the fog around them, more the foggier it is there. Only where the game has fog."},
+            {"game_mode", "GAME MODE", {{"normal", "NORMAL"}, {"boss_rush", "BOSS RUSH"}, {"survival", "SURVIVAL"}}, "normal", kNeedBeaten13119, // ports 13102, 13103 (port 13119: locked until the game is finished)
+             "BOSS RUSH: New Game goes straight to the six boss fights, one after another (hospital, sanitarium, theater, the butcher at the motel, the motel, the last fight), with every gun, ammo and health items. Leave a boss room after its fight and the next one starts. Your time shows in the corner and the best time is kept. SURVIVAL: New Game starts on the streets with the same guns, and more and more monsters come at once the longer you last; your time and kills show in the corner and the best time is kept. NORMAL is the game's own story. Used at the next New Game, in place of LEVEL SELECT."},
+            {"difficulty", "DIFFICULTY", {{"normal", "NORMAL"}, {"nightmare", "NIGHTMARE"}}, "normal", kNeedBeaten13119, // port 13101 (port 13119: locked)
+             "NIGHTMARE makes every fight harder: Travis takes twice the damage and monsters and bosses need twice the hits. NORMAL is the game's own. Changes at once, also in a game already going."},
+            {"unlockables", "UNLOCKABLES", kOnOff, "1", kNeedBeaten13119, // port 13105 (port 13119: locked until the game is finished) (was 13100's new_game_plus)
+             "ON gives every New Game, and every new game from a finished game's save, all the extras you have earned in any save (outfits, weapons like the butcher knife and tesla rifle, the blood options); they are kept in one system save beside your saves. OFF starts without them (they stay earned for later)."},
+            {"hd_fonts", "HD FONTS", {{"original", "PS2"}, {"hd", "HD"}}, "hd", kNeedNone, // port 13108 (the game's 11902 line)
+             "HD draws all the game's text, PC SETTINGS and the map's words with new sharp letters. PS2 is the game's own letters."},
+            {"hd_buttons", "HD BUTTONS", {{"original", "PS2"}, {"hd", "HD"}}, "hd", kNeedNone, // port 13108 (the game's 2803 line)
+             "HD draws the button pictures for BUTTON ICONS PLAYSTATION and XBOX sharp. PS2 is how the PS2 draws them."},
+            {"performance_overlay", "PERFORMANCE OVERLAY", {{"off", "OFF"}, {"fps", "FPS"}, {"graph", "FPS + GRAPH"}, {"full", "FULL"}}, "off", kNeedNone, // port 12503
+             "Shows how the game is running in the top left corner. FPS shows the frame rate, FPS + GRAPH adds the last few seconds of frame times, FULL also shows memory use. OFF hides it (Insert still shows the full counter)."},
+            {"device_preset", "PRESET", {{"custom", "CUSTOM"}, {"handheld", "HANDHELD"}, {"balanced", "BALANCED"}, {"high", "HIGH"}}, "custom", kNeedNone, // port 12503 (not stored: worked out from the lines)
+             "Sets the graphics lines at once for the kind of PC you play on. HANDHELD is light on battery (FSR, lower shadows, 60 fps), BALANCED is for most PCs, HIGH turns the extras up. CUSTOM means the lines were changed by hand."},
+            {"subtitle_size", "SUBTITLE SIZE", {{"game", "GAME"}, {"125", "125%"}, {"150", "150%"}, {"175", "175%"}, {"200", "200%"}}, "game", kNeedNone, // port 12502
+             "How big the cutscene subtitles are. GAME is the game's own size; bigger sizes make the letters and their lines larger and keep them at the bottom of the screen."},
+            {"subtitle_background", "SUBTITLE BACKGROUND", {{"off", "OFF"}, {"light", "LIGHT"}, {"dark", "DARK"}}, "off", kNeedNone, // port 12502
+             "Puts a see-through dark box behind each subtitle line so it is easier to read on bright scenes. LIGHT lets more of the picture through, DARK less. OFF is the game's own look."},
+            {"colour_help", "COLOUR HELP", {{"off", "OFF"}, {"red_green", "RED-GREEN"}, {"blue_yellow", "BLUE-YELLOW"}}, "off", kNeedNone, // port 12502
+             "Shows coloured words and highlights in the game's text in colours that stay easy to tell apart with red-green or blue-yellow colour blindness. White text never changes. OFF keeps the game's colours."},
+            {"mute_in_background", "MUTE IN BACKGROUND", kOnOff, "0", kNeedNone, // port 12501
+             "ON makes the game silent while its window isn't the one in use (another window clicked, Alt+Tab, minimized). OFF keeps the sound playing, as before."},
+            {"cutscene_volume", "CUTSCENE VOLUME", {{"0", "0%"}, {"10", "10%"}, {"20", "20%"}, {"30", "30%"}, {"40", "40%"}, {"50", "50%"}, {"60", "60%"}, {"70", "70%"}, {"80", "80%"}, {"90", "90%"}, {"100", "100%"}}, "100", kNeedNone, // port 12501
+             "How loud cutscenes and movies are: their voices, music and sounds together, as the game keeps them in one track. 100% is the game's own level."},
+            {"effects_volume", "EFFECTS VOLUME", {{"0", "0%"}, {"10", "10%"}, {"20", "20%"}, {"30", "30%"}, {"40", "40%"}, {"50", "50%"}, {"60", "60%"}, {"70", "70%"}, {"80", "80%"}, {"90", "90%"}, {"100", "100%"}}, "100", kNeedNone, // port 12501
+             "How loud everything else is during play: footsteps, monsters, the radio, doors and menus. 100% is the game's own level."},
+            {"music_volume", "MUSIC VOLUME", {{"0", "0%"}, {"10", "10%"}, {"20", "20%"}, {"30", "30%"}, {"40", "40%"}, {"50", "50%"}, {"60", "60%"}, {"70", "70%"}, {"80", "80%"}, {"90", "90%"}, {"100", "100%"}}, "100", kNeedNone, // port 12501
+             "How loud the game's music is. 100% is the game's own level, 0% turns the music off."},
+            {"save_backups", "SAVE BACKUPS", {{"0", "OFF"}, {"3", "3"}, {"5", "5"}, {"10", "10"}}, "0", kNeedNone, // port 12500
+             "Keeps copies of each save before it is saved over, in the saves folder's backups folder. OFF keeps none. 3, 5 or 10 copies of each slot, newest first."},
             {"room_lighting", "ROOM LIGHTING", {{"ps2", "PS2"}, {"psp", "PSP"}}, "ps2", kNeedNone, // port 3075 (2168's option)
              "How the dark rooms themselves are lit: the PS2's darker way, or the PSP's brighter one. The flashlight stays the same."},
             {"shadow_resolution", "SHADOW RESOLUTION", kLowMedHigh, "ps2", kNeedNone, // port 3070; port 3600: every flashlight
@@ -536,7 +628,7 @@ namespace
              "PS2 keeps the shadows' edges blurred as on the PS2. SOFT: sharp near the object, softer farther away. ENHANCED flashlight only."},
             {"shadow_distance", "SHADOW DISTANCE", kOrigLowMedHigh, "original", kNeedNone,
              "How far from you the flashlight's shadows stay firm. PS2 is the PS2's distance; HIGH reaches farthest."},
-            {"ps2_softening", "SOFTENING", {{"off", "OFF"}, {"on", "ON"}}, "off", kNeedNone, // port 3021 (port 2139's option)
+            {"ps2_softening", ps2xLayout12312On() ? "PS2 SOFTENING" : "SOFTENING", {{"off", "OFF"}, {"on", "ON"}}, "off", kNeedNone, // port 3021 (port 2139's option; port 12312: on Effects, with "PS2")
              "ON blurs fire, ash and other effects slightly, as on a PS2, so their thin edges fade the same way."},
             {"brightness", "BRIGHTNESS", {{"ps2", "PS2"}, {"psp1", "PSP 1"}, {"psp2", "PSP 2"}, {"psp3", "PSP 3"}, {"psp4", "PSP 4"}},
              "ps2", kNeedNone, "The picture as the PS2 draws it, or the PSP version's Brightness slider (1 a little brighter .. 4 the most)."},
@@ -584,6 +676,25 @@ namespace
             // port 8801: the updater's off switch (update.ini check=); PS2X_8801_OFF=1 turns it off as well
             {"update_check", "CHECK FOR UPDATES", kOnOff, "1", kNeedNone,
              "ON asks GitHub for a newer version when the launcher opens. Nothing is downloaded until you choose Update.", kUpdate},
+            // port 13700: RANDOMIZER (randomizer.ini beside sho_pc.ini; read by the game at every New Game)
+            {"rando_on", "RANDOMIZER", kOnOff, "0", kNeedNone,
+             "ON randomizes every new game you start from now on: one seed per game, kept in its saves, so a save always plays the same world. A game started before stays as it was.", kRando},
+            {"rando_items", "ITEMS", {{"off", "OFF"}, {"same", "SAME KIND"}, {"mixed", "MIXED"}}, "same", kNeedNone,
+             "SAME KIND: every health item is a random health item, every box of ammo a random kind of ammo. MIXED: any of them can be health or ammo. Notes never move; keys only with KEYS on.", kRando},
+            {"rando_weapons", "WEAPONS", {{"off", "OFF"}, {"same", "SAME KIND"}, {"mixed", "MIXED"}}, "same", kNeedNone,
+             "SAME KIND: every weapon lying around is a random weapon of its kind (melee stays melee, a gun stays a gun). MIXED: any weapon can be anything, guns included.", kRando},
+            {"rando_start", "STARTING WEAPON", {{"off", "OFF"}, {"melee", "MELEE"}, {"gun", "GUN"}, {"any", "ANY"}}, "off", kNeedNone,
+             "Travis starts with a weapon in hand, picked by the seed: a melee weapon, a gun with a box of its ammo, or either. OFF starts empty-handed as the game does.", kRando},
+            {"rando_rooms", "ROOMS", {{"off", "OFF"}, {"on", "ON"}}, "off", kNeedNone, // port 13704 (takes STARTING WEAPON's place)
+             "ON: plain doors lead to other rooms, picked by the seed. Doors only trade places among rooms you can always walk between, and every room stays reachable, so the game can always be finished. Locked doors, story doors and the streets never change.", kRando},
+            {"rando_enemies", "MONSTERS", {{"off", "OFF"}, {"area", "SAME AREA"}, {"any", "ANY"}}, "off", kNeedNone, // port 13701
+             "SAME AREA: each monster is a random one of those its part of the town has (the hospital's, the sanitarium's...). ANY: any regular monster anywhere. Bosses and story scenes never change.", kRando},
+            {"rando_keys", "KEYS", {{"off", "OFF"}, {"on", "ON"}}, "off", kNeedNone, // port 13702
+             "Door keys trade places with health and ammo lying nearby, in rooms you can always walk to from where the key was, so a key is never behind its own door. The hospital's keys and the keys at the end of an area have no such spot and stay put.", kRando},
+            {"rando_unlocks", "UNLOCKABLES", kOnOff, "0", kNeedNone, // port 13703
+             "ON: the unlockable weapons (fire axe, butcher's great sword, Tesla rifle, Lonely Moon gauntlets) can turn up lying in the world. A randomized New Game never starts with your unlocked extras, ON or OFF.", kRando},
+            {"rando_seed", "SEED", {{"", "NEW EACH GAME"}}, "", kNeedNone, // port 13703: a text box, up to 16 letters and digits
+             "Type up to 16 letters and numbers to play that world (share it to play the same one), or press RANDOM for a new seed. Leave it empty for a new seed every New Game. Each game's seed is also in the spoiler file saves\\randomizer\\seed_<seed>.txt.", kRando},
         };
     }
 
@@ -653,6 +764,150 @@ namespace
                         col.insert(col.begin() + static_cast<std::ptrdiff_t>(i) + 1, Line{nullptr, "film_grain"});
                         break;
                     }
+        for (Page &p : pages) // port 11700: AMBIENT OCCLUSION under FILM GRAIN
+            for (std::vector<Line> &col : p.cols)
+                for (size_t i = 0; i < col.size(); ++i)
+                    if (!col[i].heading && col[i].key && std::string(col[i].key) == "film_grain")
+                    {
+                        col.insert(col.begin() + static_cast<std::ptrdiff_t>(i) + 1, Line{nullptr, "ambient_occlusion"});
+                        break;
+                    }
+        for (Page &p : pages) // port 11720: REFLECTIONS under AMBIENT OCCLUSION
+            for (std::vector<Line> &col : p.cols)
+                for (size_t i = 0; i < col.size(); ++i)
+                    if (!col[i].heading && col[i].key && std::string(col[i].key) == "ambient_occlusion")
+                    {
+                        col.insert(col.begin() + static_cast<std::ptrdiff_t>(i) + 1, Line{nullptr, "reflections"});
+                        break;
+                    }
+        for (Page &p : pages) // port 11730: COLOR GRADING under REFLECTIONS
+            for (std::vector<Line> &col : p.cols)
+                for (size_t i = 0; i < col.size(); ++i)
+                    if (!col[i].heading && col[i].key && std::string(col[i].key) == "reflections")
+                    {
+                        col.insert(col.begin() + static_cast<std::ptrdiff_t>(i) + 1, Line{nullptr, "color_grading"});
+                        break;
+                    }
+        for (Page &p : pages) // port 11740: TEXTURE FILTERING under COLOR GRADING
+            for (std::vector<Line> &col : p.cols)
+                for (size_t i = 0; i < col.size(); ++i)
+                    if (!col[i].heading && col[i].key && std::string(col[i].key) == "color_grading")
+                    {
+                        col.insert(col.begin() + static_cast<std::ptrdiff_t>(i) + 1, Line{nullptr, "texture_filtering"});
+                        break;
+                    }
+        for (Page &p : pages) // port 11750: SHARPENING under TEXTURE FILTERING
+            for (std::vector<Line> &col : p.cols)
+                for (size_t i = 0; i < col.size(); ++i)
+                    if (!col[i].heading && col[i].key && std::string(col[i].key) == "texture_filtering")
+                    {
+                        col.insert(col.begin() + static_cast<std::ptrdiff_t>(i) + 1, Line{nullptr, "sharpening"});
+                        break;
+                    }
+        for (Page &p : pages) // port 11760: TEXTURE QUALITY under SHARPENING
+            for (std::vector<Line> &col : p.cols)
+                for (size_t i = 0; i < col.size(); ++i)
+                    if (!col[i].heading && col[i].key && std::string(col[i].key) == "sharpening")
+                    {
+                        col.insert(col.begin() + static_cast<std::ptrdiff_t>(i) + 1, Line{nullptr, "texture_quality"});
+                        break;
+                    }
+        for (Page &p : pages) // port 11770: SURFACE DETAIL under TEXTURE QUALITY
+            for (std::vector<Line> &col : p.cols)
+                for (size_t i = 0; i < col.size(); ++i)
+                    if (!col[i].heading && col[i].key && std::string(col[i].key) == "texture_quality")
+                    {
+                        col.insert(col.begin() + static_cast<std::ptrdiff_t>(i) + 1, Line{nullptr, "surface_detail"});
+                        break;
+                    }
+        for (Page &p : pages) // port 11780: MODEL ROUNDING under SURFACE DETAIL
+            for (std::vector<Line> &col : p.cols)
+                for (size_t i = 0; i < col.size(); ++i)
+                    if (!col[i].heading && col[i].key && std::string(col[i].key) == "surface_detail")
+                    {
+                        col.insert(col.begin() + static_cast<std::ptrdiff_t>(i) + 1, Line{nullptr, "model_rounding"});
+                        break;
+                    }
+        for (Page &p : pages) // port 11790: VOLUMETRIC FOG under MODEL ROUNDING
+            for (std::vector<Line> &col : p.cols)
+                for (size_t i = 0; i < col.size(); ++i)
+                    if (!col[i].heading && col[i].key && std::string(col[i].key) == "model_rounding")
+                    {
+                        col.insert(col.begin() + static_cast<std::ptrdiff_t>(i) + 1, Line{nullptr, "volumetric_fog"});
+                        break;
+                    }
+        for (Page &p : pages) // port 11790: FOG STYLE under VOLUMETRIC FOG
+            for (std::vector<Line> &col : p.cols)
+                for (size_t i = 0; i < col.size(); ++i)
+                    if (!col[i].heading && col[i].key && std::string(col[i].key) == "volumetric_fog")
+                    {
+                        col.insert(col.begin() + static_cast<std::ptrdiff_t>(i) + 1, Line{nullptr, "fog_style"});
+                        break;
+                    }
+        for (Page &p : pages) // port 11790: DISTANCE FOG QUALITY under FOG STYLE
+            for (std::vector<Line> &col : p.cols)
+                for (size_t i = 0; i < col.size(); ++i)
+                    if (!col[i].heading && col[i].key && std::string(col[i].key) == "fog_style")
+                    {
+                        col.insert(col.begin() + static_cast<std::ptrdiff_t>(i) + 1, Line{nullptr, "distance_fog"});
+                        break;
+                    }
+        for (Page &p : pages) // port 11791: FALLING ASH under DISTANCE FOG QUALITY
+            for (std::vector<Line> &col : p.cols)
+                for (size_t i = 0; i < col.size(); ++i)
+                    if (!col[i].heading && col[i].key && std::string(col[i].key) == "distance_fog")
+                    {
+                        col.insert(col.begin() + static_cast<std::ptrdiff_t>(i) + 1, Line{nullptr, "falling_ash"});
+                        break;
+                    }
+        for (Page &p : pages) // port 11791: BLOOD RAIN under FALLING ASH
+            for (std::vector<Line> &col : p.cols)
+                for (size_t i = 0; i < col.size(); ++i)
+                    if (!col[i].heading && col[i].key && std::string(col[i].key) == "falling_ash")
+                    {
+                        col.insert(col.begin() + static_cast<std::ptrdiff_t>(i) + 1, Line{nullptr, "blood_rain"});
+                        break;
+                    }
+        for (Page &p : pages) // port 11792: HDR OUTPUT under BLOOD RAIN
+            for (std::vector<Line> &col : p.cols)
+                for (size_t i = 0; i < col.size(); ++i)
+                    if (!col[i].heading && col[i].key && std::string(col[i].key) == "blood_rain")
+                    {
+                        col.insert(col.begin() + static_cast<std::ptrdiff_t>(i) + 1, Line{nullptr, "hdr_output"});
+                        break;
+                    }
+        for (Page &p : pages) // port 11793: CUTSCENE DEPTH OF FIELD under HDR OUTPUT
+            for (std::vector<Line> &col : p.cols)
+                for (size_t i = 0; i < col.size(); ++i)
+                    if (!col[i].heading && col[i].key && std::string(col[i].key) == "hdr_output")
+                    {
+                        col.insert(col.begin() + static_cast<std::ptrdiff_t>(i) + 1, Line{nullptr, "cutscene_dof"});
+                        break;
+                    }
+        for (Page &p : pages) // port 11794: FIELD OF VIEW under CUTSCENE DEPTH OF FIELD
+            for (std::vector<Line> &col : p.cols)
+                for (size_t i = 0; i < col.size(); ++i)
+                    if (!col[i].heading && col[i].key && std::string(col[i].key) == "cutscene_dof")
+                    {
+                        col.insert(col.begin() + static_cast<std::ptrdiff_t>(i) + 1, Line{nullptr, "field_of_view"});
+                        break;
+                    }
+        for (Page &p : pages) // port 12304: GROUND FOG under FIELD OF VIEW
+            for (std::vector<Line> &col : p.cols)
+                for (size_t i = 0; i < col.size(); ++i)
+                    if (!col[i].heading && col[i].key && std::string(col[i].key) == "field_of_view")
+                    {
+                        col.insert(col.begin() + static_cast<std::ptrdiff_t>(i) + 1, Line{nullptr, "ground_fog"});
+                        break;
+                    }
+        for (Page &p : pages) // port 12305: LIGHTS IN FOG under GROUND FOG
+            for (std::vector<Line> &col : p.cols)
+                for (size_t i = 0; i < col.size(); ++i)
+                    if (!col[i].heading && col[i].key && std::string(col[i].key) == "ground_fog")
+                    {
+                        col.insert(col.begin() + static_cast<std::ptrdiff_t>(i) + 1, Line{nullptr, "fog_lights"});
+                        break;
+                    }
         return pages;
     }();
 #define kPages kPages8002
@@ -665,8 +920,26 @@ namespace
         if (off && off[0] && off[0] != '0')
             return kPages8002;
         std::vector<Page> pages;
+        const char *fxOff11795 = std::getenv("PS2X_11795_OFF"); // port 11795
+        const bool fx11795 = !(fxOff11795 && fxOff11795[0] && fxOff11795[0] != '0');
         for (const Page &old : kPages8002)
         {
+            if (fx11795 && std::string(old.name) == "PSP") // port 11795 (12-24): the Sound group to the left column
+            {
+                Page psp = old;
+                std::vector<Line> &r = psp.cols[1];
+                size_t from = r.size();
+                for (size_t i = 0; i < r.size() && from == r.size(); ++i)
+                    if (r[i].heading && std::string(r[i].heading) == "Sound")
+                        from = i;
+                size_t to = from;
+                while (from < r.size() && to < r.size() && (to == from || !r[to].heading))
+                    ++to;
+                psp.cols[0].insert(psp.cols[0].end(), r.begin() + from, r.begin() + to);
+                r.erase(r.begin() + from, r.begin() + to);
+                pages.push_back(psp);
+                continue;
+            }
             if (std::string(old.name) != "Display & Graphics")
             {
                 pages.push_back(old);
@@ -693,20 +966,505 @@ namespace
             Page video{"Video", {}}, gfx{"Graphics", {}};
             fill(video.cols[0], "Display", {"aspect_ratio", "window_width", "fullscreen", "vsync", "fps_limit", "frame_pacing", "brightness"});
             fill(video.cols[1], "Rendering", {"graphics_api", "gpu", "render_scale", "anti_aliasing", "upscaling", "fsr_sharpness", "fog_resolution"});
-            fill(gfx.cols[0], "How It Looks", {"gfx_mode", "flashlight", "room_lighting", "film_grain", "render_distance"});
-            for (const char *k : {"color_grading", "weather", "hdr_output"}) // copy (Beta 0.91): as in-game PC SETTINGS, at the end of How It Looks
-                gfx.cols[0].push_back(Line{nullptr, k});
+            Page fx{"Effects", {}}; // port 11795
+            if (fx11795)
+            {
+                fill(gfx.cols[0], "How It Looks", {"gfx_mode", "flashlight", "room_lighting", "film_grain", "render_distance"});
+                fill(fx.cols[0], "Picture", {"color_grading", "sharpening", "hdr_output", "ambient_occlusion", "reflections"});
+                fill(fx.cols[0], "Textures And Models", {"texture_filtering", "texture_quality", "surface_detail", "model_rounding"});
+                fill(fx.cols[1], "Fog", {"volumetric_fog", "fog_style", "distance_fog", "ground_fog", "fog_lights"}); // (ports 12304 / 12305)
+                fill(fx.cols[1], "Weather", {"falling_ash", "blood_rain"});
+                fill(fx.cols[1], "Camera", {"cutscene_dof", "field_of_view"});
+            }
+            else
+                fill(gfx.cols[0], "How It Looks", {"gfx_mode", "flashlight", "room_lighting", "film_grain", "ambient_occlusion", "reflections", "color_grading", "texture_filtering", "sharpening", "texture_quality", "surface_detail", "model_rounding", "volumetric_fog", "fog_style", "distance_fog", "falling_ash", "blood_rain", "hdr_output", "cutscene_dof", "field_of_view", "ground_fog", "fog_lights", "render_distance"}); // (port 11700: + AMBIENT OCCLUSION; 11720: + REFLECTIONS; 11730: + COLOR GRADING; 11740: + TEXTURE FILTERING; 11750: + SHARPENING; 11760: + TEXTURE QUALITY; 11770: + SURFACE DETAIL; 11780: + MODEL ROUNDING; 11790: + VOLUMETRIC FOG, FOG STYLE, DISTANCE FOG QUALITY; 11791: + FALLING ASH, BLOOD RAIN; 11792: + HDR OUTPUT; 11793: + CUTSCENE DEPTH OF FIELD; 11794: + FIELD OF VIEW)
             fill(gfx.cols[1], "Shadows", {"shadow_resolution", "shadow_edges", "shadow_distance"});
             for (size_t i = 0; i < have.size(); ++i) // a line in neither list: kept, at the end of its old column
                 if (!used[i])
                     (have[i].second == 0 ? video.cols[0] : gfx.cols[0]).push_back(Line{nullptr, have[i].first});
             pages.push_back(video);
             pages.push_back(gfx);
+            if (fx11795) // port 11795
+                pages.push_back(fx);
+        }
+        for (Page &pg : pages) // port 12309: FOG AMOUNT under LIGHTS IN FOG
+            for (std::vector<Line> &col : pg.cols)
+                for (size_t i = 0; i < col.size(); ++i)
+                    if (!col[i].heading && col[i].key && std::string(col[i].key) == "fog_lights")
+                    {
+                        col.insert(col.begin() + static_cast<std::ptrdiff_t>(i) + 1, Line{nullptr, "fog_amount"});
+                        break;
+                    }
+        const char *one12307 = std::getenv("PS2X_12307_OFF"); // port 12307: no TEXTURE QUALITY line
+        if (!(one12307 && one12307[0] == '1'))
+            for (Page &pg : pages)
+                for (std::vector<Line> &col : pg.cols)
+                    for (size_t i = 0; i < col.size();)
+                        if (!col[i].heading && col[i].key && std::string(col[i].key) == "texture_quality")
+                            col.erase(col.begin() + static_cast<std::ptrdiff_t>(i));
+                        else
+                            ++i;
+        if (ps2xLayout12312On()) // port 12312 (12-25), as in-game PC SETTINGS: PS2 SOFTENING last under Picture on
+        {                        // Effects (the PS2 tab, then empty, goes); FALLING ASH + BLOOD RAIN are one WEATHER line
+            std::vector<Page> l = pages;
+            bool placed = false;
+            for (Page &pg : l)
+                for (std::vector<Line> &col : pg.cols)
+                    for (size_t i = 0; i < col.size();)
+                    {
+                        const std::string k = !col[i].heading && col[i].key ? col[i].key : "";
+                        if (k == "ps2_softening" || k == "blood_rain")
+                        {
+                            col.erase(col.begin() + static_cast<std::ptrdiff_t>(i));
+                            continue;
+                        }
+                        if (k == "falling_ash")
+                            col[i].key = "weather";
+                        ++i;
+                    }
+            for (Page &pg : l)
+                if (!placed && std::string(pg.name) == "Effects")
+                    for (std::vector<Line> &col : pg.cols)
+                        for (size_t i = 0; i < col.size() && !placed; ++i)
+                            if (col[i].heading && std::string(col[i].heading) == "Picture")
+                            {
+                                size_t at = i + 1;
+                                while (at < col.size() && !col[at].heading)
+                                    ++at;
+                                col.insert(col.begin() + static_cast<std::ptrdiff_t>(at), Line{nullptr, "ps2_softening"});
+                                placed = true;
+                            }
+            if (placed)
+            {
+                std::vector<Page> kept;
+                for (const Page &pg : l)
+                {
+                    bool any = false;
+                    for (const std::vector<Line> &col : pg.cols)
+                        for (const Line &ln : col)
+                            any = any || !ln.heading;
+                    if (any)
+                        kept.push_back(pg);
+                }
+                pages = kept;
+            }
         }
         return pages;
     }();
 #undef kPages
 #define kPages kPages9100
+    // port 12500: the tabs shown are this copy of 9100's, with the lines the 125xx ports add (as in-game PC SETTINGS'
+    // kPcBook12500): SAVE BACKUPS (12500) under its own Saves heading on the Game tab, before Linux App.
+    void put12500(std::vector<Page> &pages, const char *page, int col, const char *before, const char *heading, std::initializer_list<const char *> keys)
+    {
+        for (Page &p : pages)
+            if (std::string(p.name) == page)
+            {
+                std::vector<Line> &c = p.cols[col];
+                size_t at = c.size();
+                for (size_t i = 0; before && i < c.size(); ++i)
+                    if (c[i].heading && std::string(c[i].heading) == before)
+                    {
+                        at = i;
+                        break;
+                    }
+                std::vector<Line> add;
+                if (heading)
+                    add.push_back(Line{heading, nullptr});
+                for (const char *k : keys)
+                    add.push_back(Line{nullptr, k});
+                c.insert(c.begin() + static_cast<std::ptrdiff_t>(at), add.begin(), add.end());
+                return;
+            }
+    }
+    const std::vector<Page> kPages12500 = []
+    {
+        std::vector<Page> pages = kPages9100;
+        put12500(pages, "Game", 1, "Linux App", "Saves", {"save_backups"}); // port 12500
+        pages.push_back(Page{"Sound", {}}); // port 12501: a Sound tab, last
+        put12500(pages, "Sound", 0, nullptr, "Volume", {"music_volume", "effects_volume", "cutscene_volume", "mute_in_background"}); // port 12501
+        put12500(pages, "Sound", 1, nullptr, "Subtitles", {"subtitle_size", "subtitle_background", "colour_help"}); // port 12502
+        put12500(pages, "Video", 0, nullptr, "Quick Setup", {"device_preset", "performance_overlay"}); // port 12503: at the end of the first column
+        pages.push_back(Page{"Extras", {}}); // port 13100: an Extras tab, last
+        put12500(pages, "Extras", 0, nullptr, "Modes", {"unlockables"}); // port 13100, 13105
+        if (const char *e13113 = std::getenv("PS2X_13113_OFF"); e13113 && *e13113 == '1') // port 13113: DIFFICULTY is chosen at New Game now
+            put12500(pages, "Extras", 0, nullptr, nullptr, {"difficulty"}); // port 13101
+        put12500(pages, "Extras", 0, nullptr, nullptr, {"game_mode"}); // port 13102
+        if (const char *e = std::getenv("PS2X_13108_OFF"); !(e && *e == '1')) // port 13108: HD Art on the Extras tab
+            put12500(pages, "Extras", 1, nullptr, "HD Art", {"hd_fonts", "hd_buttons"});
+        {
+            const char *e = std::getenv("PS2X_13109_OFF");
+            if (!(e && *e == '1') && !(std::getenv("PS2X_13108_OFF") && *std::getenv("PS2X_13108_OFF") == '1')) // port 13109: BUTTON ICONS moved as it is from Game (in place of HD BUTTONS)
+            {
+                for (Page &p : pages)
+                    for (std::vector<Line> &c : p.cols)
+                        c.erase(std::remove_if(c.begin(), c.end(), [](const Line &l) { return l.key && std::string(l.key) == "button_icons"; }), c.end());
+                for (Page &p : pages)
+                    if (std::string(p.name) == "Extras")
+                        for (Line &l : p.cols[1])
+                            if (l.key && std::string(l.key) == "hd_buttons")
+                                l.key = "button_icons";
+            }
+        }
+        return pages;
+    }();
+#undef kPages
+#define kPages kPages12500
+    // port 13400 (12-24: "We need the pc settings more organized as well", then "Build it as shown" for the layout
+    // in https://claude.ai/artifact/BZ1k3nekPzFDzv7fM6CMXu): the tabs built again from one list, last, as in-game PC SETTINGS
+    // (ps2_runtime.cpp kPcBook13400), plus the launcher's own Linux App and Updates on Game. A line the list doesn't
+    // name stays, at the end of the page it was on. PS2X_13400_OFF=1: as before.
+    // port 14200: no RAIN STYLE / RAIN COLOUR lines (the rain follows your kills after beating the game); PS2X_14200_OFF=1: back
+    bool rain14200Off()
+    {
+        const char *e = std::getenv("PS2X_14200_OFF");
+        return e && *e == '1';
+    }
+    const std::vector<Page> kPages13400 = []
+    {
+        const std::vector<Page> &src = kPages12500;
+        const char *off = std::getenv("PS2X_13400_OFF");
+        if (off && *off == '1')
+            return src;
+        std::vector<std::pair<const char *, const char *>> have; // key, the page it was on (the tables' own strings)
+        for (const Page &pg : src)
+            for (const std::vector<Line> &col : pg.cols)
+                for (const Line &ln : col)
+                    if (!ln.heading && ln.key)
+                        have.push_back({ln.key, pg.name});
+        std::vector<bool> used(have.size(), false);
+        const auto find = [&](const std::string &k) -> int
+        {
+            for (size_t i = 0; i < have.size(); ++i)
+                if (!used[i] && k == have[i].first)
+                    return static_cast<int>(i);
+            return -1;
+        };
+        if (ps2xMerge14403On()) // port 14403: PRESET is GRAPHICS MODE's line now: its own line goes
+            for (size_t i = 0; i < have.size(); ++i)
+                if (std::string(have[i].first) == "device_preset")
+                    used[i] = true;
+        std::vector<Page> out;
+        const auto group = [&](const char *page, int c, const char *heading, std::initializer_list<const char *> keys)
+        {
+            Page *pg = nullptr;
+            for (Page &p : out)
+                if (std::string(p.name) == page)
+                    pg = &p;
+            if (!pg)
+            {
+                out.push_back(Page{page, {}});
+                pg = &out.back();
+            }
+            std::vector<Line> add;
+            for (const char *k : keys)
+            {
+                const int i = find(k);
+                if (i < 0 || std::string(have[static_cast<size_t>(i)].second) == "Extras") // port 13401: a line on Extras stays there (13109)
+                    continue;
+                used[static_cast<size_t>(i)] = true;
+                add.push_back(Line{nullptr, k});
+            }
+            if (add.empty())
+                return;
+            pg->cols[c].push_back(Line{heading, nullptr});
+            pg->cols[c].insert(pg->cols[c].end(), add.begin(), add.end());
+        };
+        const auto copy = [&](const char *name)
+        {
+            for (const Page &p : src)
+                if (std::string(p.name) == name)
+                {
+                    Page pg{p.name, {}};
+                    for (int c = 0; c < 2; ++c)
+                    {
+                        for (const Line &ln : p.cols[c])
+                        {
+                            if (ln.heading)
+                            {
+                                pg.cols[c].push_back(ln);
+                                continue;
+                            }
+                            const int i = ln.key ? find(ln.key) : -1;
+                            if (i < 0)
+                                continue;
+                            used[static_cast<size_t>(i)] = true;
+                            pg.cols[c].push_back(ln);
+                        }
+                        while (!pg.cols[c].empty() && pg.cols[c].back().heading)
+                            pg.cols[c].pop_back();
+                    }
+                    out.push_back(pg);
+                    return;
+                }
+        };
+        group("Video", 0, "Screen", {"window_width", "aspect_ratio", "fullscreen", "vsync", "fps_limit", "frame_pacing", "brightness"});
+        group("Video", 1, "Performance", {"graphics_api", "gpu", "render_scale", "upscaling", "fsr_sharpness", "anti_aliasing", "performance_overlay"});
+        group("Graphics", 0, "Quick Setup", {"device_preset", "gfx_mode"});
+        group("Graphics", 0, "Lighting", {"flashlight", "room_lighting", "shadow_resolution", "shadow_edges", "shadow_distance"});
+        group("Graphics", 1, "World", {"render_distance", "field_of_view", "texture_filtering", "texture_quality", "surface_detail", "model_rounding"});
+        group("Effects", 0, "Picture", {"color_grading", "sharpening", "hdr_output", "film_grain", "ps2_softening", "ambient_occlusion", "reflections", "cutscene_dof"});
+        group("Effects", 1, "Atmosphere", {"volumetric_fog", "fog_style", "distance_fog", "fog_amount", "ground_fog", "fog_lights", "weather", "falling_ash", "blood_rain"});
+        if (!(std::getenv("PS2X_13402_OFF") && *std::getenv("PS2X_13402_OFF") == '1') && rain14200Off()) // port 13402: RAIN STYLE under WEATHER (or BLOOD RAIN)
+            for (Page &p : out)
+                if (std::string(p.name) == "Effects")
+                {
+                    std::vector<Line> &col = p.cols[1];
+                    std::ptrdiff_t at = -1;
+                    for (size_t i = 0; i < col.size(); ++i)
+                        if (!col[i].heading && col[i].key && (std::string(col[i].key) == "blood_rain" || (at < 0 && std::string(col[i].key) == "weather")))
+                            at = static_cast<std::ptrdiff_t>(i);
+                    if (at >= 0)
+                        col.insert(col.begin() + at + 1, Line{nullptr, "rain_style"});
+                }
+        if (!(std::getenv("PS2X_13409_OFF") && *std::getenv("PS2X_13409_OFF") == '1') && rain14200Off()) // port 13409: RAIN COLOUR under RAIN STYLE (or WEATHER / BLOOD RAIN)
+            for (Page &p : out)
+                if (std::string(p.name) == "Effects")
+                {
+                    std::vector<Line> &col = p.cols[1];
+                    std::ptrdiff_t at = -1;
+                    for (size_t i = 0; i < col.size(); ++i)
+                        if (!col[i].heading && col[i].key && (std::string(col[i].key) == "rain_style" || std::string(col[i].key) == "blood_rain" || (at < 0 && std::string(col[i].key) == "weather")))
+                            at = static_cast<std::ptrdiff_t>(i);
+                    if (at >= 0)
+                        col.insert(col.begin() + at + 1, Line{nullptr, "rain_colour"});
+                }
+        copy("PSP");
+        copy("Sound");
+        group("Game", 0, "Gameplay", {"ps2_fixes", "pickup_3d"});
+        group("Game", 0, "Controls", {"button_icons", "skip_intro"});
+        group("Game", 0, "Language", {"language"});
+        group("Game", 1, "Saves", {"save_backups"}); // (port 14301: PHOTO MODE removed)
+        group("Game", 1, "Level Select", {"level_select", "level_select_items"});
+        group("Game", 1, "Linux App", {"app_start"});
+        group("Game", 1, "Updates", {"update_check"});
+        copy("Extras");
+        for (const Page &p : src) // any other tab, as it was
+        {
+            bool known = false;
+            for (const Page &q : out)
+                known = known || std::string(q.name) == p.name;
+            if (!known)
+                copy(p.name);
+        }
+        for (size_t i = 0; i < have.size(); ++i) // a line the list doesn't name: kept, on the page it was on (else Graphics)
+        {
+            if (used[i])
+                continue;
+            Page *to = nullptr;
+            for (Page &q : out)
+                if (!to && std::string(q.name) == have[i].second)
+                    to = &q;
+            for (Page &q : out)
+                if (!to && std::string(q.name) == "Graphics")
+                    to = &q;
+            if (!to && !out.empty())
+                to = &out.front();
+            if (!to)
+                return src;
+            used[i] = true;
+            (to->cols[0].size() <= to->cols[1].size() ? to->cols[0] : to->cols[1]).push_back(Line{nullptr, have[i].first});
+        }
+        return out;
+    }();
+#undef kPages
+#define kPages kPages13400
+
+    // port 13700: a Randomizer tab, last (its lines kept in randomizer.ini)
+    const std::vector<Page> kPages13700 = []
+    {
+        std::vector<Page> pages = kPages13400; // (laptop: on 13400's tabs)
+        pages.push_back(Page{"Randomizer", {}});
+        put12500(pages, "Randomizer", 0, nullptr, "Randomizer", {"rando_on", "rando_seed"});
+        put12500(pages, "Randomizer", 1, nullptr, "What changes", {"rando_items", "rando_weapons", "rando_rooms", "rando_enemies", "rando_keys", "rando_unlocks"}); // (port 13701: MONSTERS, 13702: KEYS, 13703: UNLOCKABLES, STARTING WEAPON gone, 13704: ROOMS)
+        return pages;
+    }();
+#undef kPages
+#define kPages kPages13700
+
+    // port 14509 (12-26: "fuse game and extras tab into just the game tab"): the Extras tab goes; its groups are
+    // added under the Game tab's, column for column. PS2X_14509_OFF=1: as before
+    const std::vector<Page> kPages14509 = []
+    {
+        std::vector<Page> pages = kPages13700;
+        const char *e = std::getenv("PS2X_14509_OFF");
+        if (e && *e == '1')
+            return pages;
+        Page *game = nullptr;
+        size_t extrasAt = pages.size();
+        for (size_t i = 0; i < pages.size(); ++i)
+        {
+            if (std::string(pages[i].name) == "Game")
+                game = &pages[i];
+            else if (std::string(pages[i].name) == "Extras")
+                extrasAt = i;
+        }
+        if (!game || extrasAt == pages.size())
+            return pages;
+        for (int c = 0; c < 2; ++c)
+            for (const Line &l : pages[extrasAt].cols[c])
+                game->cols[c].push_back(l);
+        pages.erase(pages.begin() + static_cast<std::ptrdiff_t>(extrasAt));
+        return pages;
+    }();
+#undef kPages
+#define kPages kPages14509
+
+    // port 14599 (as ps2_runtime.cpp's): the PSP tab goes; its lines join Graphics (Lighting, World, a Models group),
+    // Effects (Picture), Display (a Movies group) and Game (Gameplay: PSP SOUNDS). The picture lines read PS2 / PSP.
+    // PS2X_14599_OFF=1: as before
+    bool psp14599On()
+    {
+        const char *e = std::getenv("PS2X_14599_OFF");
+        return !(e && *e == '1');
+    }
+    const std::vector<Page> kPages14599 = []
+    {
+        std::vector<Page> pages = kPages14509;
+        if (!psp14599On())
+            return pages;
+        size_t pspAt = pages.size();
+        for (size_t i = 0; i < pages.size(); ++i)
+            if (std::string(pages[i].name) == "PSP")
+                pspAt = i;
+        if (pspAt == pages.size())
+            return pages;
+        std::vector<const char *> psp; // (the list's own keys, so the lines outlive this)
+        for (int c = 0; c < 2; ++c)
+            for (const Line &l : pages[pspAt].cols[c])
+                if (!l.heading && l.key)
+                    psp.push_back(l.key);
+        pages.erase(pages.begin() + static_cast<std::ptrdiff_t>(pspAt));
+        std::vector<bool> placed(psp.size(), false);
+        const auto put = [&](const char *page, const char *heading, std::initializer_list<const char *> want)
+        {
+            std::vector<Line> add;
+            for (const char *k : want)
+                for (size_t i = 0; i < psp.size(); ++i)
+                    if (!placed[i] && std::string(psp[i]) == k)
+                    {
+                        placed[i] = true;
+                        add.push_back(Line{nullptr, k});
+                    }
+            if (add.empty())
+                return;
+            Page *pg = nullptr;
+            for (Page &p : pages)
+                if (!pg && std::string(p.name) == page)
+                    pg = &p;
+            if (!pg)
+                pg = &pages.front();
+            for (std::vector<Line> &col : pg->cols)
+                for (size_t i = 0; i < col.size(); ++i)
+                    if (col[i].heading && std::string(col[i].heading) == heading)
+                    {
+                        size_t end = i + 1;
+                        while (end < col.size() && !col[end].heading)
+                            ++end;
+                        col.insert(col.begin() + static_cast<std::ptrdiff_t>(end), add.begin(), add.end());
+                        return;
+                    }
+            std::vector<Line> &col = pg->cols[0].size() <= pg->cols[1].size() ? pg->cols[0] : pg->cols[1];
+            col.push_back(Line{heading, nullptr});
+            col.insert(col.end(), add.begin(), add.end());
+        };
+        put("Graphics", "Lighting", {"psp_lighting", "psp_shadows"});
+        put("Graphics", "World", {"psp_geometry", "psp_rooms", "psp_textures", "psp_skydomes"});
+        put("Graphics", "Models", {"psp_travis_model", "psp_monster_models", "psp_character_models", "psp_item_models", "psp_character_animations"});
+        put("Effects", "Picture", {"psp_effects"});
+        put("Video", "Movies", {"psp_movies"});
+        put("Game", "Gameplay", {"psp_sounds"});
+        for (size_t i = 0; i < psp.size(); ++i) // a PSP line not named above: under Graphics > PSP
+            if (!placed[i])
+                put("Graphics", "PSP", {psp[i]});
+        return pages;
+    }();
+#undef kPages
+#define kPages kPages14599
+
+    // port 15000 (as ps2_runtime.cpp's): no RENDER DISTANCE line; sho_pc.ini gets render_distance=normal
+    const std::vector<Page> kPages15000 = []
+    {
+        std::vector<Page> pages = kPages14599;
+        if (!ps2xRenderDist15000Gone())
+            return pages;
+        for (Page &p : pages)
+            for (std::vector<Line> &col : p.cols)
+                col.erase(std::remove_if(col.begin(), col.end(), [](const Line &l) { return !l.heading && l.key && std::string(l.key) == "render_distance"; }),
+                          col.end());
+        return pages;
+    }();
+#undef kPages
+#define kPages kPages15000
+
+    // port 15001 (as ps2_runtime.cpp's): FOG EDGE first under Graphics > World, where RENDER DISTANCE was
+    bool fogEdge15001On()
+    {
+        const char *e = std::getenv("PS2X_15001_OFF");
+        return !(e && *e == '1');
+    }
+    const std::vector<Page> kPages15001 = []
+    {
+        std::vector<Page> pages = kPages15000;
+        if (!fogEdge15001On())
+            return pages;
+        for (Page &p : pages)
+            if (std::string(p.name) == "Graphics")
+                for (std::vector<Line> &col : p.cols)
+                    for (size_t i = 0; i < col.size(); ++i)
+                        if (col[i].heading && std::string(col[i].heading) == "World")
+                        {
+                            col.insert(col.begin() + static_cast<std::ptrdiff_t>(i + 1), Line{nullptr, "fog_edge"});
+                            return pages;
+                        }
+        for (Page &p : pages) // (no World group: last on Graphics)
+            if (std::string(p.name) == "Graphics")
+            {
+                p.cols[1].push_back(Line{nullptr, "fog_edge"});
+                break;
+            }
+        return pages;
+    }();
+#undef kPages
+#define kPages kPages15001
+    // port 14599: the moved picture lines read PS2 / PSP (same 0 / 1 in sho_pc.ini), SOUNDS is PSP SOUNDS
+    void psp14599Opts(std::vector<Opt> &opts)
+    {
+        if (!psp14599On())
+            return;
+        struct Help
+        {
+            const char *key, *help;
+        };
+        static const Help kHelp[] = {
+            {"psp_lighting", "PSP uses the PSP version's light colors and lamps in every area. PS2 keeps the PS2's. From the next area loaded."},
+            {"psp_effects", "PSP uses the PSP version's fog and glow (bloom). PS2 keeps the PS2's. From the next area loaded."},
+            {"psp_textures", "PSP uses the PSP version's redrawn textures where they fit. PS2 keeps the PS2's. At the next start."},
+            {"psp_shadows", "The round shadow under characters. PSP: the PSP's, lighter with a hard edge. PS2: the PS2's soft one."},
+            {"psp_skydomes", "PSP adds the night sky domes that only the PSP version has. At the next start."},
+            {"psp_movies", "PSP plays the PSP version's longer ending movies. PS2 plays the PS2's."},
+            {"psp_geometry", "PSP adds the PSP version's extra props to the rooms. You walk through them. At the next start."},
+            {"psp_rooms", "PSP swaps in the PSP version's whole rooms. You still bump into the PS2's walls. At the next start."},
+            {"psp_travis_model", "PSP uses the PSP version's Travis, in every outfit. At the next start."},
+            {"psp_monster_models", "PSP uses the PSP version's monsters and bosses. At the next start."},
+            {"psp_character_models", "PSP uses the PSP version's cutscene people and the rooms' moving objects. At the next start."},
+            {"psp_character_animations", "PSP plays the PSP version's animations, some reworked (attacks, runs), on any model. At the next start."},
+            {"psp_item_models", "PSP uses the PSP version's models for items you pick up and objects in the rooms. At the next start."},
+        };
+        for (Opt &o : opts)
+        {
+            if (o.key == "psp_sounds")
+                o.label = "PSP SOUNDS";
+            if (o.key == "psp_effects")
+                o.label = "FOG AND GLOW";
+            for (const Help &h : kHelp)
+                if (o.key == h.key && o.choices == kOnOff)
+                {
+                    o.choices = kPs2Psp;
+                    o.help = h.help;
+                }
+        }
+    }
 
     // GRAPHICS MODE (ps2_runtime.cpp kGfxPresets): the switches in its order, -1 = left alone; flashlight -1 = left alone
     const std::array<const char *, 15> kGfxKeys = {"psp_sounds", "ps2_fixes", "psp_geometry", "psp_lighting", "psp_effects", "psp_rooms",
@@ -745,7 +1503,7 @@ namespace
         bool discOk = false;
         char typed[2048] = "";   // the Disc tab's path box
         // the PSP files (next to the disc)
-        bool have[5] = {true, false, false, false, false};
+        bool have[6] = {true, false, false, false, false, false}; // (port 13119: + kNeedBeaten13119)
         std::string status;      // the line under the buttons
         double statusAt = 0.0;
         bool quit = false;
@@ -768,6 +1526,9 @@ namespace
         fs::path startChoicePath; // start_choice.txt beside the launcher: ask, launcher or play
         bool appStart = false;    // WHEN THE APP STARTS shown (the Linux app: APPIMAGE set, --ask, or the file there)
         fs::path updateIniPath;   // port 8801: update.ini beside the launcher (check=, repo=)
+        // port 13304: the Mods tab (mods\ beside the game, mods\mod_order.txt)
+        std::vector<Ps2xModInfo13300> mods; // in load order: top wins
+        bool modsLoaded = false, modsAllOff = false, modsOrderFile = false, modsChanged = false;
     };
 
     // port 3801: WHEN THE APP STARTS, read from / written to start_choice.txt (one word). Not in sho_pc.ini: the game
@@ -835,6 +1596,93 @@ namespace
         return true;
     }
 
+    // port 13700: randomizer.ini beside sho_pc.ini (the game reads it at every New Game and writes last_seed=):
+    //   randomizer=0/1, items=off/same/mixed, weapons=off/same/mixed, start=off/melee/gun/any, seed=0 or a number
+    fs::path randoPath13700(const App &a) { return a.ini.path.parent_path() / "randomizer.ini"; }
+    // port 13703: a seed as the game keeps it: up to 16 letters A-Z and digits, upper case; "0" = none (a new one each game)
+    std::string cleanSeed13703(const std::string &in)
+    {
+        std::string out;
+        for (char c : in)
+        {
+            c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            if (((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) && out.size() < 16u)
+                out += c;
+        }
+        return out.find_first_not_of('0') == std::string::npos ? std::string() : out;
+    }
+    std::string randomSeed13703()
+    {
+        static const char kChars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        std::random_device rd;
+        std::mt19937_64 gen((static_cast<uint64_t>(rd()) << 32) ^ rd() ^ static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count()));
+        std::string s;
+        for (int i = 0; i < 16; ++i)
+            s += kChars[gen() % 36u];
+        return s;
+    }
+    std::map<std::string, std::string> readRando13700(const App &a)
+    {
+        std::map<std::string, std::string> m = {{"randomizer", "0"}, {"items", "same"}, {"weapons", "same"}, {"start", "off"}, {"enemies", "off"}, {"keys", "off"}, {"rooms", "off"}, {"unlockables", "off"}, {"seed", "0"}, {"last_seed", "0"}};
+        std::ifstream in(randoPath13700(a), std::ios::binary);
+        std::string line;
+        while (std::getline(in, line))
+        {
+            const size_t hash = line.find('#');
+            if (hash != std::string::npos)
+                line = line.substr(0, hash);
+            line = trim(line);
+            const size_t eq = line.find('=');
+            if (line.empty() || eq == std::string::npos)
+                continue;
+            m[lower(trim(line.substr(0, eq)))] = lower(trim(line.substr(eq + 1)));
+        }
+        return m;
+    }
+    std::string randoValue13700(const App &a, const Opt &o)
+    {
+        std::map<std::string, std::string> m = readRando13700(a);
+        if (o.key == "rando_on")
+            return m["randomizer"] == "1" || m["randomizer"] == "on" ? "1" : "0";
+        if (o.key == "rando_seed") // port 13703: the seed text itself ("" = a new one every game)
+            return cleanSeed13703(m["seed"]);
+        if (o.key == "rando_unlocks") // port 13703
+            return m["unlockables"] == "on" || m["unlockables"] == "1" ? "1" : "0";
+        const std::string v = m[o.key.substr(6)]; // rando_items -> items
+        for (const Choice &c : o.choices)
+            if (c.value == v)
+                return v;
+        return o.def;
+    }
+    bool writeRando13700(App &a, std::string &why)
+    {
+        const std::map<std::string, std::string> m = readRando13700(a);
+        const std::string typed = cleanSeed13703(a.value["rando_seed"]); // port 13703
+        const std::string seed = typed.empty() ? "0" : typed;
+        const std::string lastSeed = cleanSeed13703(m.at("last_seed"));
+        std::ofstream out(randoPath13700(a), std::ios::binary | std::ios::trunc);
+        const char *nl = a.ini.crlf ? "\r\n" : "\n";
+        out << "# Silent Hill: Origins -- RANDOMIZER (port 13700). Read at every New Game; a game already started keeps the" << nl
+            << "# seed and modes it was started with (they are in its save)." << nl
+            << "randomizer=" << (a.value["rando_on"] == "1" ? "1" : "0") << "  # 1 = new games are randomized, 0 = the game as it was made" << nl
+            << "items=" << a.value["rando_items"] << "  # off, same (health stays health, ammo stays ammo), mixed (any health item or ammo)" << nl
+            << "weapons=" << a.value["rando_weapons"] << "  # off, same (melee stays melee, a gun stays a gun), mixed (any weapon)" << nl
+            << "start=off  # (port 13703: the launcher no longer offers a starting weapon) off, melee, gun, any" << nl
+            << "enemies=" << a.value["rando_enemies"] << "  # off, area (each monster a random one of those its area has), any (any regular monster); bosses never change" << nl // port 13701
+            << "keys=" << a.value["rando_keys"] << "  # off, on (door keys trade places with health/ammo in rooms you can always walk to from the key's own spot)" << nl // port 13702
+            << "rooms=" << a.value["rando_rooms"] << "  # off, on (plain doors lead to other rooms; only where every room can still be reached)" << nl // port 13704
+            << "unlockables=" << (a.value["rando_unlocks"] == "1" ? "on" : "off") << "  # off, on (the unlocked special weapons can lie in the world; a randomized New Game never hands them over)" << nl // port 13703
+            << "seed=" << seed << "  # 0 = a new seed every New Game, or up to 16 letters/digits = always this seed (share it to play the same world)" << nl
+            << "last_seed=" << (lastSeed.empty() ? std::string("0") : lastSeed) << "  # written by the game: the seed of the last New Game (put it in seed= to play it again)" << nl;
+        out.close();
+        if (!out)
+        {
+            why = "Couldn't write " + u8(randoPath13700(a));
+            return false;
+        }
+        return true;
+    }
+
     const Opt *findOpt(const App &a, const std::string &key)
     {
         for (const Opt &o : a.opts)
@@ -847,6 +1695,8 @@ namespace
     // the named ones, "1" for hd, psp1 .. psp4 or 1 .. 4 for brightness ...)
     std::string normalise(const Opt &o, const std::string &raw)
     {
+        if (o.key == "render_distance" && ps2xRenderDist15000Gone()) // port 15000: always NORMAL
+            return "normal";
         std::string t = lower(trim(raw));
         t.erase(std::remove_if(t.begin(), t.end(), [](unsigned char c) { return std::isspace(c); }), t.end());
         if (o.kind == kGpu) // port 6600: a chip that isn't here any more shows as AUTOMATIC (as the game uses it)
@@ -859,8 +1709,11 @@ namespace
         for (const Choice &c : o.choices)
             if (t == lower(c.value))
                 return c.value;
-        if (o.key == "color_grading" && !t.empty()) // port 14404: any look is ENHANCED
+        if (o.key == "color_grading" && !t.empty() && !(std::getenv("PS2X_14404_OFF") && *std::getenv("PS2X_14404_OFF") == '1')) // port 14404: any look is ENHANCED
             return t == "off" || t == "0" ? "off" : "enhanced";
+        if ((o.key == "music_volume" || o.key == "effects_volume" || o.key == "cutscene_volume") && !t.empty() && std::isdigit(static_cast<unsigned char>(t[0])) &&
+            !(std::getenv("PS2X_14402_OFF") && *std::getenv("PS2X_14402_OFF") == '1') && !(std::getenv("PS2X_14400_OFF") && *std::getenv("PS2X_14400_OFF") == '1')) // port 14402: any whole percent
+            return std::to_string(std::clamp(std::atoi(t.c_str()), 0, 100));
         if (o.key == "fullscreen" && !t.empty()) // port 6602: on / off / borderless / exclusive written by hand, or an old 1
             return t == "exclusive" ? "2" : (t == "borderless" || t == "on") ? "1" : t == "off" ? "0" : std::to_string(std::clamp(std::atoi(t.c_str()), 0, 2));
         if (o.choices == kOnOff && !t.empty()) // (port 3030: "psp" / "on" too, for the PSP tab's old PS2 / PSP lines)
@@ -962,6 +1815,95 @@ namespace
                 setValue(a, kGfxOtherKeys[i], p.other[i]);
     }
 
+    // port 12503: PRESET: the launcher's words for each preset line's values (ps2x_preset_12503.h's fields, in the game's
+    // numbers), which preset the lines now match (-1: CUSTOM), and a preset put on the lines
+    std::string preset12503Word(int field, int v)
+    {
+        static const std::vector<std::vector<const char *>> kWords = {
+            {"off", "fxaa", "ssaa1.5", "ssaa2", "smaa"},
+            {"off", "fsr_quality", "fsr_balanced", "fsr_performance", "fsr_ultra_quality"},
+            {"ps2", "x2", "x3", "x4"},
+            {"original", "low", "medium", "high"},
+            {"off", "low", "high"},
+            {"off", "low", "high"},
+            {"off", "low", "high"},
+            {"original", "high"},
+            {"off", "2x", "4x", "8x", "16x"},
+            {"normal", "x2", "x3", "zone"},
+        };
+        if (field == kPreset12503Fps)
+            return v == 0 ? "unlimited" : std::to_string(v);
+        if (field < 0 || field >= static_cast<int>(kWords.size()) || v < 0 || v >= static_cast<int>(kWords[field].size()))
+            return "";
+        return kWords[field][v];
+    }
+    int preset12503Now(const App &a)
+    {
+        if (!ps2xPreset12503Available())
+            return -1;
+        for (int p = 0; p < kPreset12503Count; ++p)
+        {
+            bool match = true;
+            for (int f = 0; f < kPreset12503Fields && match; ++f)
+            {
+                const int v = ps2xPreset12503Value(p, f);
+                const auto it = a.value.find(ps2xPreset12503IniKey(f));
+                if (v >= 0)
+                    match = it != a.value.end() && it->second == preset12503Word(f, v);
+            }
+            if (match)
+                return p;
+        }
+        return -1;
+    }
+    void preset12503Apply(App &a, int p)
+    {
+        for (int f = 0; f < kPreset12503Fields; ++f)
+        {
+            const int v = ps2xPreset12503Value(p, f);
+            if (v >= 0 && a.value.count(ps2xPreset12503IniKey(f)))
+                setValue(a, ps2xPreset12503IniKey(f), preset12503Word(f, v));
+        }
+    }
+    // port 14403: PRESET = GRAPHICS MODE + the device presets (as ps2_runtime.cpp's): 0 PS2, 1 PSP, 2 .. 4 HANDHELD /
+    // BALANCED / HIGH (RECOMMENDED's look with its shadow lines left to the preset, + that preset's lines); -1 CUSTOM
+    bool gfxLook14403(const App &a, int m, bool shadowsFree)
+    {
+        const GfxPreset &p = kGfxPresets[m];
+        if (!gfxAvailable(a, p))
+            return false;
+        for (size_t i = 0; i < kGfxKeys.size(); ++i)
+            if (p.v[i] >= 0 && switchOn(a, kGfxKeys[i]) != (p.v[i] == 2 ? switchUsable(a, kGfxKeys[i]) : p.v[i] != 0))
+                return false;
+        for (size_t i = 0; i < kGfxOtherKeys.size(); ++i)
+        {
+            if (shadowsFree && (std::string(kGfxOtherKeys[i]) == "shadow_resolution" || std::string(kGfxOtherKeys[i]) == "shadow_distance"))
+                continue;
+            if (*p.other[i] && a.value.at(kGfxOtherKeys[i]) != p.other[i])
+                return false;
+        }
+        return true;
+    }
+    int merged14403Now(const App &a)
+    {
+        if (gfxLook14403(a, 0, false))
+            return kMerge14403Ps2;
+        if (gfxLook14403(a, 1, false))
+            return kMerge14403Psp;
+        const int p = preset12503Now(a);
+        return p >= 0 && gfxLook14403(a, kGfxRecommended, true) ? kMerge14403Handheld + p : -1;
+    }
+    bool merged14403Available(const App &a, int c)
+    {
+        return gfxAvailable(a, kGfxPresets[c < kMerge14403Handheld ? c : kGfxRecommended]);
+    }
+    void merged14403Apply(App &a, int c)
+    {
+        gfxApply(a, c < kMerge14403Handheld ? c : kGfxRecommended);
+        if (c >= kMerge14403Handheld)
+            preset12503Apply(a, c - kMerge14403Handheld);
+    }
+
     // the sizes offered for an aspect ratio: the ini's resolutions_<aspect>= line (the game writes the ones the
     // screen reports), else kPcAspects' own
     std::vector<std::pair<int, int>> sizesFor(const App &a, const std::string &aspect)
@@ -999,7 +1941,9 @@ namespace
         a.disc.clear();
         a.discFrom.clear();
         const std::string iso = a.ini.get("iso").value_or("");
-        if (!iso.empty() && fs::is_regular_file(fromU8(iso), ec))
+        if (!iso.empty() && discIsDrive13200(fromU8(iso))) // port 13200: the PS2 disc in the DVD drive
+            a.disc = fromU8(iso), a.discFrom = "the DVD drive (iso= in sho_pc.ini)";
+        else if (!iso.empty() && fs::is_regular_file(fromU8(iso), ec))
             a.disc = fromU8(iso), a.discFrom = "iso= in sho_pc.ini";
         else if (fs::is_regular_file(a.gamedata / "Silent Hill Origins.iso", ec))
             a.disc = a.gamedata / "Silent Hill Origins.iso", a.discFrom = "the gamedata folder";
@@ -1022,7 +1966,7 @@ namespace
         // the PSP files Import PSP Files makes, in psp\ next to the disc image (the game looks there: ps2_iso.cpp).
         // Port 3305: ones an older Import left next to the disc (sound\SH_psp_v2.pak, psp_lighting.txt,
         // psp_room_light.bin, movies\STAT*.PSS, with their stamps) are moved there once
-        const fs::path discDir = a.disc.empty() ? a.gamedata : a.disc.parent_path();
+        const fs::path discDir = (a.disc.empty() || discIsDrive13200(a.disc)) ? a.gamedata : a.disc.parent_path(); // (13200: a drive's are in gamedata)
         const fs::path base = discDir / "psp";
         {
             const char *const moves[][2] = {{"sound/SH_psp_v2.pak", "SH_psp_v2.pak"}, {"sound/SH_psp_v2.pak.stamp", "SH_psp_v2.pak.stamp"},
@@ -1061,19 +2005,46 @@ namespace
         a.have[kNeedMovies] = true;
         for (const char *n : {"STATGN.PSS", "STATGW.PSS", "STATBN.PSS", "STATBW.PSS", "STATUN.PSS", "STATUW.PSS"})
             a.have[kNeedMovies] = a.have[kNeedMovies] && fs::is_regular_file(base / "movies" / n, ec);
+        { // port 13119: Extras' modes need the game finished once (13105's system save, as the game reads it)
+            fs::path saves = a.dir / "gamedata" / "saves";
+            for (const char *name : {"PS2X_SAVE_DIR", "PS2X_MC_ROOT"})
+                if (const char *e = std::getenv(name); e && *e)
+                {
+                    saves = fs::path(e);
+                    break;
+                }
+            std::ifstream sys(saves / "system.sav");
+            std::string line;
+            int cleared = 0;
+            while (std::getline(sys, line))
+                if (line.rfind("cleared ", 0) == 0)
+                    cleared = std::atoi(line.c_str() + 8);
+            const char *off = std::getenv("PS2X_13119_OFF");
+            a.have[kNeedBeaten13119] = cleared >= 1 || (off && *off == '1');
+        }
     }
 
     // a disc chosen in the Disc tab: checked, kept as iso= (written at once, as sho.exe's own picker does)
     void useDisc(App &a, const fs::path &p)
     {
         std::string why;
+        const bool drive = discIsDrive13200(p); // port 13200: a drive is kept as it was named ("drive", "D:")
         if (!ps2xIsoCheck(p, why))
         {
-            a.status = u8(p.filename()) + " " + why + ".";
+            a.status = (drive ? "The disc drive " + u8(p) : u8(p.filename())) + " " + why + ".";
             a.statusAt = GetTime();
             return;
         }
         std::error_code ec;
+        if (drive)
+        {
+            a.ini.set("iso", u8(p));
+            std::string err;
+            a.status = a.ini.save(err) ? "The game plays from the disc in your DVD drive (kept as iso=" + u8(p) + " in sho_pc.ini)." : err;
+            a.statusAt = GetTime();
+            findDisc(a);
+            return;
+        }
         const fs::path abs = fs::absolute(p, ec);
         a.ini.set("iso", u8(abs));
         std::string err;
@@ -1114,6 +2085,11 @@ namespace
                 a.value[o.key] = readUpdateIni(a)["check"] == "0" ? "0" : "1";
                 continue;
             }
+            if (o.kind == kRando) // port 13700
+            {
+                a.value[o.key] = randoValue13700(a, o);
+                continue;
+            }
             if (o.kind == kResolution)
             {
                 const int w = std::atoi(a.ini.get("window_width").value_or("1280").c_str());
@@ -1136,15 +2112,7 @@ namespace
                 raw = a.ini.get("psp_models");
             a.value[o.key] = raw ? normalise(o, *raw) : o.def;
         }
-        { // port 12312: WEATHER is on when FALLING ASH or BLOOD RAIN is (the game's own two lines in sho_pc.ini)
-            const auto on12312 = [&](const char *key)
-            {
-                auto raw = a.ini.get(key);
-                const std::string t = raw ? lower(trim(*raw)) : std::string();
-                return !t.empty() && t != "off" && t != "0";
-            };
-            a.value["weather"] = on12312("falling_ash") || on12312("blood_rain") ? "on" : "off";
-        }
+        a.value["weather"] = a.value["falling_ash"] != "off" || a.value["blood_rain"] != "off" ? "on" : "off"; // port 12312
         if (auto raw = a.ini.get("shadow_resolution")) // port 3600: as the game: before 2172 only ENHANCED used it (high = HIGH, others MEDIUM)
         {
             const std::string t = lower(trim(*raw));
@@ -1156,8 +2124,10 @@ namespace
 
     bool ctlSave(App &a, std::string &why); // port 3800
 
+    bool saveMods13304(App &a, std::string &why); // port 13304 (with the Mods tab)
     bool saveAll(App &a)
     {
+        bool randoChanged = false; // port 13700
         for (const std::string &k : a.changed)
         {
             if (k == "weather") // port 12312: saved as FALLING ASH and BLOOD RAIN (11791's HIGH when on)
@@ -1191,6 +2161,11 @@ namespace
                 }
                 continue;
             }
+            if (o && o->kind == kRando) // port 13700: its own file, written once after this loop
+            {
+                randoChanged = true;
+                continue;
+            }
             if (o && o->kind == kUpdate) // port 8801: its own file
             {
                 std::string why;
@@ -1205,6 +2180,12 @@ namespace
             a.ini.set(k, a.value[k]);
         }
         std::string why;
+        if (randoChanged && !writeRando13700(a, why)) // port 13700
+        {
+            a.status = why;
+            a.statusAt = GetTime();
+            return false;
+        }
         if (!a.ini.save(why))
         {
             a.status = why;
@@ -1212,6 +2193,13 @@ namespace
             return false;
         }
         a.changed.clear();
+        // port 13304: the Mods tab's choices into mods\mod_order.txt
+        if (a.modsChanged && !saveMods13304(a, why))
+        {
+            a.status = why;
+            a.statusAt = GetTime();
+            return false;
+        }
         // port 6600: Windows' own GPU setting for sho.exe follows the GPU line (OpenGL and DirectX 9 can't pick a
         // chip themselves). Only with two chips or more, so a one-chip PC's Windows setting is never touched
         if (ps2x::gpu::list().size() > 1 && !ps2x::gpu::off())
@@ -1326,6 +2314,11 @@ namespace
         {"CONTROLS", {"COMMANDES", "COMANDI", "STEUERUNG", "CONTROLES"}},
         {"LANGUAGE", {"LANGUE", "LINGUA", "SPRACHE", "IDIOMA"}},
         {"LEVEL SELECT", {"CHOIX DU NIVEAU", "SELEZIONE LIVELLO", "LEVELAUSWAHL", "SELECCIÓN DE NIVEL"}},
+        {"SAVES", {"SAUVEGARDES", "SALVATAGGI", "SPIELSTÄNDE", "PARTIDAS"}}, // port 12500
+        {"SOUND", {"SON", "AUDIO", "TON", "SONIDO"}}, // port 12501
+        {"VOLUME", {"VOLUME", "VOLUME", "LAUTSTÄRKE", "VOLUMEN"}}, // port 12501
+        {"SUBTITLES", {"SOUS-TITRES", "SOTTOTITOLI", "UNTERTITEL", "SUBTÍTULOS"}}, // port 12502
+        {"QUICK SETUP", {"RÉGLAGE RAPIDE", "IMPOSTAZIONE RAPIDA", "SCHNELLEINSTELLUNG", "AJUSTE RÁPIDO"}}, // port 12503
         {"ASPECT RATIO", {"FORMAT D'IMAGE", "PROPORZIONI", "SEITENVERHÄLTNIS", "RELACIÓN DE ASPECTO"}},
         {"RESOLUTION", {"RÉSOLUTION", "RISOLUZIONE", "AUFLÖSUNG", "RESOLUCIÓN"}},
         {"RENDER SCALE", {"ÉCHELLE DE RENDU", "SCALA DI RENDERING", "RENDERSKALIERUNG", "ESCALA DE RENDERIZADO"}},
@@ -1401,6 +2394,8 @@ namespace
         {"LOW", {"BAS", "BASSO", "NIEDRIG", "BAJO"}},
         {"MEDIUM", {"MOYEN", "MEDIO", "MITTEL", "MEDIO"}},
         {"HIGH", {"ÉLEVÉ", "ALTO", "HOCH", "ALTO"}},
+        {"GTAO HALF", {"GTAO DEMI", "GTAO METÀ", "GTAO HALB", "GTAO MEDIO"}}, // port 12300
+        {"GTAO FULL", {"GTAO COMPLET", "GTAO PIENO", "GTAO VOLL", "GTAO COMPLETO"}}, // port 12300
         {"IN ROOMS", {"DANS LES PIÈCES", "NELLE STANZE", "IN RÄUMEN", "EN SALAS"}},
         {"ASK AT START", {"DEMANDER AU DÉMARRAGE", "CHIEDI ALL'AVVIO", "BEIM START FRAGEN", "PREGUNTAR AL INICIAR"}},
         {"CUSTOM", {"PERSONNALISÉ", "PERSONALIZZATO", "BENUTZERDEFINIERT", "PERSONALIZADO"}},
@@ -1416,8 +2411,30 @@ namespace
         {"Game", {"Jeu", "Gioco", "Spiel", "Juego"}},
         {"Disc", {"Disque", "Disco", "Disc", "Disco"}},
         {"Display", {"Affichage", "Schermo", "Anzeige", "Pantalla"}},
+        {"Saves", {"Sauvegardes", "Salvataggi", "Spielstände", "Partidas"}}, // port 12500
+        {"Sound", {"Son", "Audio", "Ton", "Sonido"}}, // port 12501
+        {"Volume", {"Volume", "Volume", "Lautstärke", "Volumen"}}, // port 12501
+        {"Subtitles", {"Sous-titres", "Sottotitoli", "Untertitel", "Subtítulos"}}, // port 12502
+        {"Quick Setup", {"Réglage rapide", "Impostazione rapida", "Schnelleinstellung", "Ajuste rápido"}}, // port 12503
         {"Graphics", {"Graphismes", "Grafica", "Grafik", "Gráficos"}},
         {"Video", {"Vidéo", "Video", "Video", "Vídeo"}}, // port 9100
+        {"Effects", {"Effets", "Effetti", "Effekte", "Efectos"}}, // port 11795
+        {"Picture", {"Image", "Immagine", "Bild", "Imagen"}}, // port 11795
+        {"Textures And Models", {"Textures et modèles", "Texture e modelli", "Texturen und Modelle", "Texturas y modelos"}}, // port 11795
+        {"Fog", {"Brouillard", "Nebbia", "Nebel", "Niebla"}}, // port 11795
+        {"Weather", {"Météo", "Meteo", "Wetter", "Clima"}}, // port 11795
+        {"WEATHER", {"MÉTÉO", "METEO", "WETTER", "CLIMA"}}, // port 12312
+        {"RAIN STYLE", {"STYLE DE PLUIE", "STILE PIOGGIA", "REGENSTIL", "ESTILO DE LLUVIA"}}, // port 13402
+        {"RAIN COLOUR", {"COULEUR DE LA PLUIE", "COLORE PIOGGIA", "REGENFARBE", "COLOR DE LA LLUVIA"}}, // port 13409
+        {"PS2 SOFTENING", {"ADOUCISSEMENT PS2", "AMMORBIDIMENTO PS2", "PS2-WEICHZEICHNUNG", "SUAVIZADO PS2"}}, // port 12312
+        {"Screen", {"Écran", "Schermo", "Bildschirm", "Pantalla"}}, // port 13400
+        {"Performance", {"Performances", "Prestazioni", "Leistung", "Rendimiento"}}, // port 13400
+        {"Lighting", {"Éclairage", "Illuminazione", "Beleuchtung", "Iluminación"}}, // port 13400
+        {"World", {"Monde", "Mondo", "Welt", "Mundo"}}, // port 13400
+        {"Atmosphere", {"Atmosphère", "Atmosfera", "Atmosphäre", "Atmósfera"}}, // port 13400
+        {"Gameplay", {"Jouabilité", "Giocabilità", "Spielablauf", "Jugabilidad"}}, // port 13400
+        {"Falling ash in the fog town and blood rain in the Otherworld town, outdoors. OFF is the game's look.", {"Cendres qui tombent dans la ville du brouillard et pluie de sang dans la ville de l'Autre Monde, en extérieur. NON : l'aspect du jeu.", "Cenere che cade nella città nella nebbia e pioggia di sangue nella città dell'Altro Mondo, all'aperto. NO: l'aspetto del gioco.", "Fallende Asche in der Nebelstadt und Blutregen in der Stadt der Anderswelt, im Freien. AUS: das Aussehen des Spiels.", "Ceniza que cae en el pueblo de la niebla y lluvia de sangre en el pueblo del Otro Mundo, al aire libre. NO: el aspecto del juego."}}, // port 12312
+        {"Camera", {"Caméra", "Telecamera", "Kamera", "Cámara"}}, // port 11795
         {"Rendering", {"Rendu", "Rendering", "Rendering", "Renderizado"}}, // port 9100
         {"Shadows", {"Ombres", "Ombre", "Schatten", "Sombras"}}, // port 9100
         {"How It Looks", {"Apparence", "Aspetto", "Aussehen", "Aspecto"}},
@@ -1562,12 +2579,104 @@ namespace
         {"UPSCALING", {"MISE À L'ÉCHELLE", "UPSCALING", "HOCHSKALIERUNG", "REESCALADO"}}, // port 8000
         {"FSR ULTRA QUALITY", {"FSR ULTRA QUALITÉ", "FSR ULTRA QUALITÀ", "FSR ULTRA-QUALITÄT", "FSR ULTRA CALIDAD"}}, // port 8005
         {"FILM GRAIN", {"GRAIN DE FILM", "GRANA PELLICOLA", "FILMKORN", "GRANO DE PELÍCULA"}}, // port 8007
+        {"FIELD OF VIEW", {"CHAMP DE VISION", "CAMPO VISIVO", "SICHTFELD", "CAMPO DE VISIÓN"}}, // port 11794
+        {"How much the camera sees in play: GAME is the game's own view, higher shows more around Travis. Cutscenes and menus always keep the game's framing.", {"Ce que la caméra montre en jeu : JEU est la vue du jeu, plus haut montre plus autour de Travis. Les cinématiques et les menus gardent toujours le cadrage du jeu.", "Quanto vede la telecamera durante il gioco: GIOCO è la vista del gioco, più alto mostra di più attorno a Travis. Filmati e menu mantengono sempre l'inquadratura del gioco.", "Wie viel die Kamera beim Spielen zeigt: SPIEL ist die Sicht des Spiels, höher zeigt mehr um Travis herum. Zwischensequenzen und Menüs behalten immer den Bildausschnitt des Spiels.", "Cuánto ve la cámara al jugar: JUEGO es la vista del juego, más alto muestra más alrededor de Travis. Las escenas y los menús siempre mantienen el encuadre del juego."}}, // port 11794
+        {"OFF: no copies are kept. Saving over a slot replaces it.", {"NON : aucune copie. Sauvegarder sur un emplacement le remplace.", "NO: nessuna copia. Salvare su uno slot lo sostituisce.", "AUS: keine Kopien. Speichern auf einem Platz ersetzt ihn.", "NO: no se guardan copias. Guardar en una ranura la sustituye."}}, // port 12505
+        {"Keeps the last 3 copies of each save in saves\\backups, newest first.", {"Garde les 3 dernières copies de chaque sauvegarde dans saves\\backups.", "Tiene le ultime 3 copie di ogni salvataggio in saves\\backups.", "Behält die letzten 3 Kopien jedes Spielstands in saves\\backups.", "Guarda las 3 últimas copias de cada partida en saves\\backups."}}, // port 12505
+        {"Keeps the last 5 copies of each save in saves\\backups, newest first.", {"Garde les 5 dernières copies de chaque sauvegarde dans saves\\backups.", "Tiene le ultime 5 copie di ogni salvataggio in saves\\backups.", "Behält die letzten 5 Kopien jedes Spielstands in saves\\backups.", "Guarda las 5 últimas copias de cada partida en saves\\backups."}}, // port 12505
+        {"Keeps the last 10 copies of each save in saves\\backups, newest first.", {"Garde les 10 dernières copies de chaque sauvegarde dans saves\\backups.", "Tiene le ultime 10 copie di ogni salvataggio in saves\\backups.", "Behält die letzten 10 Kopien jedes Spielstands in saves\\backups.", "Guarda las 10 últimas copias de cada partida en saves\\backups."}}, // port 12505
+        {"How loud the music is. 100% is the game's own level, 0% is off.", {"Le volume de la musique. 100 % est le niveau du jeu, 0 % la coupe.", "Il volume della musica. 100% è il livello del gioco, 0% la spegne.", "Wie laut die Musik ist. 100 % ist die Spiellautstärke, 0 % aus.", "El volumen de la música. 100 % es el nivel del juego, 0 % la apaga."}}, // port 12505
+        {"How loud footsteps, monsters, the radio, doors and menus are.", {"Le volume des pas, monstres, radio, portes et menus.", "Il volume di passi, mostri, radio, porte e menu.", "Wie laut Schritte, Monster, Radio, Türen und Menüs sind.", "El volumen de pasos, monstruos, radio, puertas y menús."}}, // port 12505
+        {"How loud cutscenes and movies are: voices, music and sounds together.", {"Le volume des cinématiques et vidéos : voix, musique et sons ensemble.", "Il volume di filmati e video: voci, musica e suoni insieme.", "Wie laut Zwischensequenzen und Filme sind: Stimmen, Musik, Geräusche.", "El volumen de escenas y vídeos: voces, música y sonidos juntos."}}, // port 12505
+        {"OFF: the sound keeps playing when you switch to another window.", {"NON : le son continue quand vous passez à une autre fenêtre.", "NO: il suono continua quando passi a un'altra finestra.", "AUS: der Ton läuft weiter, wenn Sie in ein anderes Fenster wechseln.", "NO: el sonido sigue al cambiar a otra ventana."}}, // port 12505
+        {"ON: the game goes quiet while its window isn't the one in use.", {"OUI : le jeu se tait quand sa fenêtre n'est pas utilisée.", "SÌ: il gioco tace quando la sua finestra non è in uso.", "AN: das Spiel ist stumm, solange sein Fenster nicht benutzt wird.", "SÍ: el juego se calla mientras su ventana no se usa."}}, // port 12505
+        {"GAME: cutscene subtitles at the game's own size.", {"JEU : sous-titres des cinématiques à la taille du jeu.", "GIOCO: sottotitoli dei filmati alla dimensione del gioco.", "SPIEL: Untertitel in Zwischensequenzen in Spielgröße.", "JUEGO: subtítulos de las escenas al tamaño del juego."}}, // port 12505
+        {"Bigger cutscene subtitles. They stay at the bottom of the screen.", {"Sous-titres des cinématiques plus grands, toujours en bas de l'écran.", "Sottotitoli dei filmati più grandi, sempre in basso sullo schermo.", "Größere Untertitel in Zwischensequenzen, weiter unten am Bildschirm.", "Subtítulos de escenas más grandes, siempre abajo en la pantalla."}}, // port 12505
+        {"OFF: subtitles as the game shows them.", {"NON : sous-titres comme le jeu les montre.", "NO: sottotitoli come li mostra il gioco.", "AUS: Untertitel, wie das Spiel sie zeigt.", "NO: subtítulos como los muestra el juego."}}, // port 12505
+        {"LIGHT: a faint dark box behind each subtitle line.", {"CLAIR : un léger cadre sombre derrière chaque ligne de sous-titres.", "CHIARO: un leggero riquadro scuro dietro ogni riga.", "HELL: ein leichter dunkler Kasten hinter jeder Untertitelzeile.", "CLARO: un recuadro oscuro suave detrás de cada línea."}}, // port 12505
+        {"DARK: a strong dark box behind each subtitle line, easiest to read.", {"SOMBRE : un cadre bien sombre derrière chaque ligne, le plus lisible.", "SCURO: un riquadro ben scuro dietro ogni riga, il più leggibile.", "DUNKEL: ein kräftiger dunkler Kasten, am besten lesbar.", "OSCURO: un recuadro bien oscuro detrás de cada línea, lo más legible."}}, // port 12505
+        {"OFF: the game's own text colours.", {"NON : les couleurs de texte du jeu.", "NO: i colori del testo del gioco.", "AUS: die Textfarben des Spiels.", "NO: los colores de texto del juego."}}, // port 12505
+        {"RED-GREEN: red words turn amber and green words turn blue.", {"ROUGE-VERT : les mots rouges deviennent ambre, les verts bleus.", "ROSSO-VERDE: le parole rosse diventano ambra, le verdi blu.", "ROT-GRÜN: rote Wörter werden bernstein, grüne blau.", "ROJO-VERDE: las palabras rojas pasan a ámbar y las verdes a azul."}}, // port 12505
+        {"BLUE-YELLOW: blue words turn pink and yellow words turn orange.", {"BLEU-JAUNE : les mots bleus deviennent roses, les jaunes orange.", "BLU-GIALLO: le parole blu diventano rosa, le gialle arancioni.", "BLAU-GELB: blaue Wörter werden rosa, gelbe orange.", "AZUL-AMARILLO: las palabras azules pasan a rosa y las amarillas a naranja."}}, // port 12505
+        {"CUSTOM: the graphics lines were set by hand. Pick a preset to set them all.", {"PERSONNALISÉ : réglé à la main. Choisissez un préréglage pour tout régler.", "PERSONALIZZATO: impostato a mano. Scegli un preset per impostare tutto.", "EIGENE: von Hand eingestellt. Eine Voreinstellung stellt alles ein.", "PERSONALIZADO: ajustado a mano. Elige un preajuste para ajustarlo todo."}}, // port 12505
+        {"HANDHELD: light on battery: FSR, FXAA, low shadows, no extras, 60 fps.", {"PORTABLE : ménage la batterie : FSR, FXAA, ombres basses, 60 i/s.", "PORTATILE: risparmia batteria: FSR, FXAA, ombre basse, 60 fps.", "HANDHELD: schont den Akku: FSR, FXAA, niedrige Schatten, 60 fps.", "PORTÁTIL: ahorra batería: FSR, FXAA, sombras bajas, 60 fps."}}, // port 12505
+        {"BALANCED: for most PCs: SMAA, medium shadows, low extras.", {"ÉQUILIBRÉ : pour la plupart des PC : SMAA, ombres moyennes, extras bas.", "BILANCIATO: per la maggior parte dei PC: SMAA, ombre medie, extra bassi.", "AUSGEWOGEN: für die meisten PCs: SMAA, mittlere Schatten, Extras niedrig.", "EQUILIBRADO: para la mayoría de PC: SMAA, sombras medias, extras bajos."}}, // port 12505
+        {"HIGH: everything up: SMAA, high shadows and extras, far view.", {"ÉLEVÉ : tout au maximum : SMAA, ombres et extras hauts, vue lointaine.", "ALTO: tutto al massimo: SMAA, ombre ed extra alti, vista lontana.", "HOCH: alles hoch: SMAA, hohe Schatten und Extras, weite Sicht.", "ALTO: todo al máximo: SMAA, sombras y extras altos, vista lejana."}}, // port 12505
+        {"OFF: nothing shown. Insert still shows the full counter.", {"NON : rien d'affiché. Inser montre toujours le compteur complet.", "NO: niente. Ins mostra sempre il contatore completo.", "AUS: nichts. Einfg zeigt weiter den vollen Zähler.", "NO: no se muestra nada. Insert sigue mostrando el contador."}}, // port 12505
+        {"FPS: the frame rate in the top left corner.", {"I/S : les images par seconde en haut à gauche.", "FPS: i fotogrammi al secondo in alto a sinistra.", "FPS: die Bildrate oben links.", "FPS: los fotogramas por segundo arriba a la izquierda."}}, // port 12505
+        {"FPS + GRAPH: the frame rate and a graph of the last frame times.", {"I/S + GRAPHIQUE : les images par seconde et un graphique des temps.", "FPS + GRAFICO: i fotogrammi e un grafico degli ultimi tempi.", "FPS + GRAFIK: die Bildrate und eine Grafik der letzten Bildzeiten.", "FPS + GRÁFICO: los fotogramas y un gráfico de los últimos tiempos."}}, // port 12505
+        {"FULL: the whole counter, memory too, and the graph, always on.", {"COMPLET : tout le compteur, mémoire comprise, et le graphique.", "COMPLETO: tutto il contatore, memoria compresa, e il grafico.", "VOLL: der ganze Zähler mit Speicher und die Grafik, immer an.", "COMPLETO: todo el contador, memoria incluida, y el gráfico."}}, // port 12505
+        {"OFF: P and both sticks do nothing special in play.", {"NON : P et les deux sticks ne font rien de spécial en jeu.", "NO: P ed entrambi gli stick non fanno nulla di speciale.", "AUS: P und beide Sticks tun im Spiel nichts Besonderes.", "NO: P y ambos sticks no hacen nada especial al jugar."}}, // port 12505
+        {"ON: press P or both sticks in play to freeze the game and take pictures.", {"OUI : P ou les deux sticks en jeu figent le jeu pour prendre des photos.", "SÌ: P o entrambi gli stick fermano il gioco per scattare foto.", "AN: P oder beide Sticks halten das Spiel für Fotos an.", "SÍ: P o ambos sticks congelan el juego para hacer fotos."}}, // port 12505
+        {"GROUND FOG", {"BROUILLARD AU SOL", "NEBBIA A TERRA", "BODENNEBEL", "NIEBLA BAJA"}}, // port 12304
+        {"Outdoors, thicker fog lying on the ground and thinning with height, drifting on the wind. LOW is a thin layer, HIGH is deep and thick. Only where the game has fog; its colour stays the game's.", {"En extérieur, un brouillard plus épais posé au sol, qui s'affine avec la hauteur et dérive avec le vent. BAS est une couche fine, ÉLEVÉ est profond et épais. Seulement là où le jeu a du brouillard ; sa couleur reste celle du jeu.", "All'aperto, una nebbia più fitta posata a terra che si dirada con l'altezza e scorre col vento. BASSO è uno strato sottile, ALTO è profondo e fitto. Solo dove il gioco ha nebbia; il colore resta quello del gioco.", "Draußen dichterer Nebel, der am Boden liegt, nach oben dünner wird und im Wind treibt. NIEDRIG ist eine dünne Schicht, HOCH ist tief und dicht. Nur wo das Spiel Nebel hat; seine Farbe bleibt die des Spiels.", "En exteriores, una niebla más densa a ras de suelo que se aclara con la altura y se mueve con el viento. BAJO es una capa fina, ALTO es profunda y densa. Solo donde el juego tiene niebla; su color sigue siendo el del juego."}}, // port 12304
+        {"LIGHTS IN FOG", {"LUMIÈRES DANS LE BROUILLARD", "LUCI NELLA NEBBIA", "LICHTER IM NEBEL", "LUCES EN LA NIEBLA"}}, // port 12305
+        {"Lit windows, lamps, screens and other bright things glow softly into the fog around them, more the foggier it is there. Only where the game has fog.", {"Les fenêtres éclairées, les lampes, les écrans et autres choses lumineuses rayonnent doucement dans le brouillard autour d'eux, d'autant plus qu'il y est épais. Seulement là où le jeu a du brouillard.", "Finestre illuminate, lampade, schermi e altre cose luminose brillano dolcemente nella nebbia intorno, tanto più quanto è fitta. Solo dove il gioco ha nebbia.", "Beleuchtete Fenster, Lampen, Bildschirme und andere helle Dinge leuchten sanft in den Nebel um sie herum, umso mehr, je dichter er dort ist. Nur wo das Spiel Nebel hat.", "Las ventanas iluminadas, lámparas, pantallas y otras cosas brillantes resplandecen suavemente en la niebla a su alrededor, más cuanto más densa sea. Solo donde el juego tiene niebla."}}, // port 12305
+        {"PERFORMANCE OVERLAY", {"AFFICHAGE DES PERFORMANCES", "INDICATORE PRESTAZIONI", "LEISTUNGSANZEIGE", "INDICADOR DE RENDIMIENTO"}}, // port 12503
+        {"Shows how the game is running in the top left corner. FPS shows the frame rate, FPS + GRAPH adds the last few seconds of frame times, FULL also shows memory use. OFF hides it (Insert still shows the full counter).", {"Montre comment tourne le jeu en haut à gauche. I/S montre les images par seconde, I/S + GRAPHIQUE ajoute les temps d'image des dernières secondes, COMPLET montre aussi la mémoire. NON le cache (Inser montre toujours le compteur complet).", "Mostra come gira il gioco in alto a sinistra. FPS mostra i fotogrammi al secondo, FPS + GRAFICO aggiunge i tempi degli ultimi secondi, COMPLETO mostra anche la memoria. NO lo nasconde (Ins mostra sempre il contatore completo).", "Zeigt oben links, wie das Spiel läuft. FPS zeigt die Bildrate, FPS + GRAFIK dazu die Bildzeiten der letzten Sekunden, VOLL auch den Speicher. AUS blendet es aus (Einfg zeigt weiter den vollen Zähler).", "Muestra arriba a la izquierda cómo va el juego. FPS muestra los fotogramas por segundo, FPS + GRÁFICO añade los tiempos de los últimos segundos, COMPLETO también la memoria. NO lo oculta (Insert sigue mostrando el contador completo)."}}, // port 12503
+        {"FPS + GRAPH", {"I/S + GRAPHIQUE", "FPS + GRAFICO", "FPS + GRAFIK", "FPS + GRÁFICO"}}, // port 12503
+        {"PRESET", {"PRÉRÉGLAGE", "PRESET", "VOREINSTELLUNG", "PREAJUSTE"}}, // port 12503
+        {"Sets the graphics lines at once for the kind of PC you play on. HANDHELD is light on battery (FSR, lower shadows, 60 fps), BALANCED is for most PCs, HIGH turns the extras up. CUSTOM means the lines were changed by hand.", {"Règle d'un coup les lignes graphiques selon votre PC. PORTABLE ménage la batterie (FSR, ombres plus basses, 60 i/s), ÉQUILIBRÉ convient à la plupart des PC, ÉLEVÉ pousse les extras. PERSONNALISÉ signifie que les lignes ont été changées à la main.", "Imposta tutte insieme le voci grafiche per il tipo di PC. PORTATILE risparmia batteria (FSR, ombre più basse, 60 fps), BILANCIATO va per la maggior parte dei PC, ALTO alza gli extra. PERSONALIZZATO vuol dire che le voci sono state cambiate a mano.", "Stellt die Grafikzeilen auf einmal für Ihren PC ein. HANDHELD schont den Akku (FSR, niedrigere Schatten, 60 fps), AUSGEWOGEN passt für die meisten PCs, HOCH dreht die Extras auf. EIGENE heißt, die Zeilen wurden von Hand geändert.", "Ajusta de una vez las líneas gráficas según tu PC. PORTÁTIL ahorra batería (FSR, sombras más bajas, 60 fps), EQUILIBRADO sirve para la mayoría de PC, ALTO sube los extras. PERSONALIZADO significa que las líneas se cambiaron a mano."}}, // port 12503
+        {"HANDHELD", {"PORTABLE", "PORTATILE", "HANDHELD", "PORTÁTIL"}}, // port 12503
+        {"BALANCED", {"ÉQUILIBRÉ", "BILANCIATO", "AUSGEWOGEN", "EQUILIBRADO"}}, // port 12503
+        {"SUBTITLE SIZE", {"TAILLE DES SOUS-TITRES", "DIMENSIONE SOTTOTITOLI", "UNTERTITELGRÖSSE", "TAMAÑO DE SUBTÍTULOS"}}, // port 12502
+        {"How big the cutscene subtitles are. GAME is the game's own size; bigger sizes make the letters and their lines larger and keep them at the bottom of the screen.", {"La taille des sous-titres des cinématiques. JEU est la taille du jeu ; plus grand agrandit les lettres et leurs lignes et les garde en bas de l'écran.", "La dimensione dei sottotitoli dei filmati. GIOCO è la dimensione del gioco; più grande ingrandisce lettere e righe e le tiene in basso sullo schermo.", "Wie groß die Untertitel der Zwischensequenzen sind. SPIEL ist die Größe des Spiels; größere Stufen machen Buchstaben und Zeilen größer und lassen sie unten am Bildschirm.", "El tamaño de los subtítulos de las escenas. JUEGO es el tamaño del juego; más grande agranda las letras y sus líneas y las mantiene abajo en la pantalla."}}, // port 12502
+        {"SUBTITLE BACKGROUND", {"FOND DES SOUS-TITRES", "SFONDO SOTTOTITOLI", "UNTERTITELHINTERGRUND", "FONDO DE SUBTÍTULOS"}}, // port 12502
+        {"Puts a see-through dark box behind each subtitle line so it is easier to read on bright scenes. LIGHT lets more of the picture through, DARK less. OFF is the game's own look.", {"Place un cadre sombre transparent derrière chaque ligne de sous-titres pour mieux les lire sur les scènes claires. CLAIR laisse voir plus l'image, SOMBRE moins. NON garde l'aspect du jeu.", "Mette un riquadro scuro trasparente dietro ogni riga di sottotitoli, così si leggono meglio sulle scene chiare. CHIARO lascia vedere di più l'immagine, SCURO meno. NO è l'aspetto del gioco.", "Legt einen durchsichtigen dunklen Kasten hinter jede Untertitelzeile, damit sie auf hellen Szenen besser lesbar ist. HELL lässt mehr vom Bild durch, DUNKEL weniger. AUS ist das Aussehen des Spiels.", "Pone un recuadro oscuro transparente detrás de cada línea de subtítulos para leerla mejor en escenas claras. CLARO deja ver más la imagen, OSCURO menos. NO es el aspecto del juego."}}, // port 12502
+        {"LIGHT", {"CLAIR", "CHIARO", "HELL", "CLARO"}}, // port 12502
+        {"DARK", {"SOMBRE", "SCURO", "DUNKEL", "OSCURO"}}, // port 12502
+        {"COLOUR HELP", {"AIDE COULEURS", "AIUTO COLORI", "FARBHILFE", "AYUDA DE COLOR"}}, // port 12502
+        {"Shows coloured words and highlights in the game's text in colours that stay easy to tell apart with red-green or blue-yellow colour blindness. White text never changes. OFF keeps the game's colours.", {"Affiche les mots et surlignages colorés du jeu dans des couleurs faciles à distinguer en cas de daltonisme rouge-vert ou bleu-jaune. Le texte blanc ne change jamais. NON garde les couleurs du jeu.", "Mostra parole e evidenziazioni colorate del gioco in colori facili da distinguere con daltonismo rosso-verde o blu-giallo. Il testo bianco non cambia mai. NO mantiene i colori del gioco.", "Zeigt farbige Wörter und Hervorhebungen im Spieltext in Farben, die bei Rot-Grün- oder Blau-Gelb-Farbenblindheit gut zu unterscheiden sind. Weißer Text bleibt immer gleich. AUS behält die Farben des Spiels.", "Muestra las palabras y resaltados de color del juego en colores fáciles de distinguir con daltonismo rojo-verde o azul-amarillo. El texto blanco nunca cambia. NO mantiene los colores del juego."}}, // port 12502
+        {"RED-GREEN", {"ROUGE-VERT", "ROSSO-VERDE", "ROT-GRÜN", "ROJO-VERDE"}}, // port 12502
+        {"BLUE-YELLOW", {"BLEU-JAUNE", "BLU-GIALLO", "BLAU-GELB", "AZUL-AMARILLO"}}, // port 12502
+        {"MUTE IN BACKGROUND", {"SILENCE EN ARRIÈRE-PLAN", "MUTO IN SECONDO PIANO", "IM HINTERGRUND STUMM", "SILENCIO EN SEGUNDO PLANO"}}, // port 12501
+        {"ON makes the game silent while its window isn't the one in use (another window clicked, Alt+Tab, minimized). OFF keeps the sound playing, as before.", {"OUI rend le jeu muet quand sa fenêtre n'est pas celle utilisée (autre fenêtre, Alt+Tab, réduite). NON garde le son, comme avant.", "SÌ rende il gioco muto quando la sua finestra non è quella in uso (altra finestra, Alt+Tab, ridotta). NO mantiene il suono, come prima.", "AN macht das Spiel stumm, solange sein Fenster nicht benutzt wird (anderes Fenster, Alt+Tab, minimiert). AUS lässt den Ton weiterlaufen, wie bisher.", "SÍ silencia el juego mientras su ventana no es la que se usa (otra ventana, Alt+Tab, minimizada). NO mantiene el sonido, como antes."}}, // port 12501
+        {"CUTSCENE VOLUME", {"VOLUME DES CINÉMATIQUES", "VOLUME FILMATI", "LAUTSTÄRKE DER ZWISCHENSEQUENZEN", "VOLUMEN DE LAS ESCENAS"}}, // port 12501
+        {"How loud cutscenes and movies are: their voices, music and sounds together, as the game keeps them in one track. 100% is the game's own level.", {"Le volume des cinématiques et des vidéos : leurs voix, musique et sons ensemble, car le jeu les garde sur une seule piste. 100 % est le niveau du jeu.", "Il volume di filmati e video: voci, musica e suoni insieme, perché il gioco li tiene in una sola traccia. 100% è il livello del gioco.", "Wie laut Zwischensequenzen und Filme sind: ihre Stimmen, Musik und Geräusche zusammen, da das Spiel sie in einer Spur hält. 100 % ist die Lautstärke des Spiels.", "El volumen de las escenas y los vídeos: sus voces, música y sonidos juntos, ya que el juego los guarda en una sola pista. 100 % es el nivel del juego."}}, // port 12501
+        {"EFFECTS VOLUME", {"VOLUME DES EFFETS", "VOLUME EFFETTI", "EFFEKTLAUTSTÄRKE", "VOLUMEN DE EFECTOS"}}, // port 12501
+        {"How loud everything else is during play: footsteps, monsters, the radio, doors and menus. 100% is the game's own level.", {"Le volume de tout le reste en jeu : pas, monstres, radio, portes et menus. 100 % est le niveau du jeu.", "Il volume di tutto il resto durante il gioco: passi, mostri, radio, porte e menu. 100% è il livello del gioco.", "Wie laut alles andere beim Spielen ist: Schritte, Monster, das Radio, Türen und Menüs. 100 % ist die Lautstärke des Spiels.", "El volumen de todo lo demás al jugar: pasos, monstruos, la radio, puertas y menús. 100 % es el nivel del juego."}}, // port 12501
+        {"MUSIC VOLUME", {"VOLUME DE LA MUSIQUE", "VOLUME MUSICA", "MUSIKLAUTSTÄRKE", "VOLUMEN DE LA MÚSICA"}}, // port 12501
+        {"How loud the game's music is. 100% is the game's own level, 0% turns the music off.", {"Le volume de la musique du jeu. 100 % est le niveau du jeu, 0 % coupe la musique.", "Il volume della musica del gioco. 100% è il livello del gioco, 0% spegne la musica.", "Wie laut die Musik des Spiels ist. 100 % ist die Lautstärke des Spiels, 0 % schaltet die Musik aus.", "El volumen de la música del juego. 100 % es el nivel del juego, 0 % apaga la música."}}, // port 12501
+        {"SAVE BACKUPS", {"SAUVEGARDES DE SECOURS", "COPIE DI SICUREZZA", "SICHERUNGSKOPIEN", "COPIAS DE SEGURIDAD"}}, // port 12500
+        {"Keeps copies of each save before it is saved over, in the saves folder's backups folder. OFF keeps none. 3, 5 or 10 copies of each slot, newest first.", {"Garde des copies de chaque sauvegarde avant qu'elle soit remplacée, dans le dossier backups des sauvegardes. NON n'en garde aucune. 3, 5 ou 10 copies par emplacement, la plus récente d'abord.", "Conserva copie di ogni salvataggio prima che venga sovrascritto, nella cartella backups dei salvataggi. NO non ne conserva. 3, 5 o 10 copie per slot, la più recente per prima.", "Behält Kopien jedes Spielstands, bevor er überschrieben wird, im Ordner backups der Spielstände. AUS behält keine. 3, 5 oder 10 Kopien pro Platz, die neueste zuerst.", "Guarda copias de cada partida antes de sobrescribirla, en la carpeta backups de las partidas. NO no guarda ninguna. 3, 5 o 10 copias por ranura, la más reciente primero."}}, // port 12500
+        {"CUTSCENE DEPTH OF FIELD", {"PROFONDEUR DE CHAMP (CINÉMATIQUES)", "PROFONDITÀ DI CAMPO (FILMATI)", "TIEFENSCHÄRFE (ZWISCHENSEQUENZEN)", "PROFUNDIDAD DE CAMPO (ESCENAS)"}}, // port 11793
+        {"In the game's own cutscenes, what's nearer or farther than what the camera looks at goes softly out of focus, like a film camera. OFF is the game's sharp picture. HIGH blurs more and costs more. Never during play.", {"Dans les cinématiques du jeu, ce qui est plus près ou plus loin que ce que regarde la caméra devient doucement flou, comme avec une caméra de cinéma. NON est l'image nette du jeu. HAUT floute plus et coûte plus. Jamais en jeu.", "Nei filmati del gioco, ciò che è più vicino o più lontano di ciò che inquadra la telecamera va dolcemente fuori fuoco, come una cinepresa. NO è l'immagine nitida del gioco. ALTO sfoca di più e costa di più. Mai durante il gioco.", "In den Zwischensequenzen des Spiels wird, was näher oder ferner ist als das, worauf die Kamera blickt, sanft unscharf, wie bei einer Filmkamera. AUS ist das scharfe Bild des Spiels. HOCH verwischt mehr und kostet mehr. Nie beim Spielen.", "En las escenas del juego, lo que está más cerca o más lejos de lo que mira la cámara se desenfoca suavemente, como una cámara de cine. NO es la imagen nítida del juego. ALTO desenfoca más y cuesta más. Nunca al jugar."}}, // port 11793
         {"HDR OUTPUT", {"SORTIE HDR", "USCITA HDR", "HDR-AUSGABE", "SALIDA HDR"}}, // port 11792
-        {"WEATHER", {"MÉTÉO", "METEO", "WETTER", "CLIMA"}}, // port 12312
-        {"Falling ash in the fog town and blood rain in the Otherworld town, outdoors. OFF is the game's look.", {"Cendres qui tombent dans la ville du brouillard et pluie de sang dans la ville de l'Autre Monde, en extérieur. NON : l'aspect du jeu.", "Cenere che cade nella città nella nebbia e pioggia di sangue nella città dell'Altro Mondo, all'aperto. NO: l'aspetto del gioco.", "Fallende Asche in der Nebelstadt und Blutregen in der Stadt der Anderswelt, im Freien. AUS: das Aussehen des Spiels.", "Ceniza que cae en el pueblo de la niebla y lluvia de sangre en el pueblo del Otro Mundo, al aire libre. NO: el aspecto del juego."}}, // port 12312
         {"Sends the picture to an HDR screen as HDR. ON keeps the game's own colours, VIVID also makes lamps and the flashlight brighter. Needs the VULKAN renderer and HDR turned on in Windows' display settings; shows OFF otherwise.", {"Envoie l'image à un écran HDR en HDR. OUI garde les couleurs du jeu, VIF rend aussi les lampes et la lampe torche plus lumineuses. Demande le rendu VULKAN et le HDR activé dans les réglages d'affichage de Windows ; sinon NON.", "Invia l'immagine a uno schermo HDR in HDR. SÌ mantiene i colori del gioco, VIVIDO rende anche più luminose le lampade e la torcia. Richiede il renderer VULKAN e l'HDR attivo nelle impostazioni dello schermo di Windows; altrimenti NO.", "Schickt das Bild als HDR an einen HDR-Bildschirm. AN behält die Farben des Spiels, LEBHAFT macht auch Lampen und die Taschenlampe heller. Braucht den VULKAN-Renderer und HDR in den Windows-Anzeigeeinstellungen; sonst AUS.", "Envía la imagen a una pantalla HDR como HDR. SÍ mantiene los colores del juego, VIVO también hace más brillantes las lámparas y la linterna. Necesita el renderizador VULKAN y el HDR activado en la configuración de pantalla de Windows; si no, NO."}}, // port 11792
+        {"BLOOD RAIN", {"PLUIE DE SANG", "PIOGGIA DI SANGUE", "BLUTREGEN", "LLUVIA DE SANGRE"}}, // port 11791
+        {"Dark red rain falls in the Otherworld town's streets. OFF is the game's look. HIGH has more drops and costs more. Only outdoors in the Otherworld town, never under a roof you can see.", {"Une pluie rouge sombre tombe dans les rues de la ville de l'Autre Monde. NON est l'aspect du jeu. HAUT a plus de gouttes et coûte plus. Seulement dehors dans la ville de l'Autre Monde, jamais sous un toit visible.", "Una pioggia rosso scuro cade nelle strade della città dell'Altro Mondo. NO è l'aspetto del gioco. ALTO ha più gocce e costa di più. Solo all'aperto nella città dell'Altro Mondo, mai sotto un tetto visibile.", "Dunkelroter Regen fällt in den Straßen der Stadt der Anderwelt. AUS ist das Aussehen des Spiels. HOCH hat mehr Tropfen und kostet mehr. Nur draußen in der Stadt der Anderwelt, nie unter einem sichtbaren Dach.", "Una lluvia rojo oscuro cae en las calles del pueblo del Otro Mundo. NO es el aspecto del juego. ALTO tiene más gotas y cuesta más. Solo al aire libre en el pueblo del Otro Mundo, nunca bajo un techo visible."}}, // port 11791
+        {"FALLING ASH", {"CENDRES QUI TOMBENT", "CENERE CHE CADE", "FALLENDE ASCHE", "CENIZA QUE CAE"}}, // port 11791
+        {"Grey ash drifts down from the sky in the fog town's streets. OFF is the game's look. HIGH has more flakes and costs more. Only outdoors in the town, never under a roof you can see.", {"De la cendre grise tombe du ciel dans les rues de la ville dans le brouillard. NON est l'aspect du jeu. HAUT a plus de flocons et coûte plus. Seulement dehors en ville, jamais sous un toit visible.", "Cenere grigia scende dal cielo nelle strade della città nella nebbia. NO è l'aspetto del gioco. ALTO ha più fiocchi e costa di più. Solo all'aperto in città, mai sotto un tetto visibile.", "Graue Asche fällt in den Straßen der Nebelstadt vom Himmel. AUS ist das Aussehen des Spiels. HOCH hat mehr Flocken und kostet mehr. Nur draußen in der Stadt, nie unter einem sichtbaren Dach.", "Ceniza gris cae del cielo en las calles del pueblo con niebla. NO es el aspecto del juego. ALTO tiene más copos y cuesta más. Solo al aire libre en el pueblo, nunca bajo un techo visible."}}, // port 11791
+        {"FOG AMOUNT", {"QUANTITÉ DE BROUILLARD", "QUANTITÀ DI NEBBIA", "NEBELMENGE", "CANTIDAD DE NIEBLA"}}, // port 12309
+        {"How many of the game's drifting fog sheets are drawn outdoors. ORIGINAL is the game's. MEDIUM draws 2/3 of them and LOW 1/3, each a little thicker so the fog looks about as deep: faster on weaker PCs.", {"Combien des nappes de brouillard du jeu sont dessinées en extérieur. ORIGINAL est celui du jeu. MOYEN en dessine 2/3 et BAS 1/3, chacune un peu plus épaisse pour que le brouillard paraisse aussi profond : plus rapide sur les PC modestes.", "Quanti dei banchi di nebbia del gioco vengono disegnati all'aperto. ORIGINALE è quello del gioco. MEDIO ne disegna 2/3 e BASSO 1/3, ognuno un po' più fitto perché la nebbia sembri profonda uguale: più veloce sui PC deboli.", "Wie viele der treibenden Nebelschwaden des Spiels draußen gezeichnet werden. ORIGINAL ist die des Spiels. MITTEL zeichnet 2/3 davon und NIEDRIG 1/3, jede etwas dichter, damit der Nebel ähnlich tief wirkt: schneller auf schwächeren PCs.", "Cuántas de las capas de niebla del juego se dibujan en exteriores. ORIGINAL es la del juego. MEDIO dibuja 2/3 y BAJO 1/3, cada una algo más densa para que la niebla parezca igual de profunda: más rápido en PC modestos."}}, // port 12309
+        {"DISTANCE FOG QUALITY", {"QUALITÉ DU BROUILLARD LOINTAIN", "QUALITÀ NEBBIA LONTANA", "FERNNEBEL-QUALITÄT", "CALIDAD DE NIEBLA LEJANA"}}, // port 11790
+        {"HIGH works the game's fog out for every pixel instead of every corner, with no bands, a little thicker low down and thinner up high. ORIGINAL is the game's fog. Its distance and colour stay the game's.", {"HAUT calcule le brouillard du jeu pour chaque pixel au lieu de chaque coin, sans bandes, un peu plus épais en bas et plus fin en haut. ORIGINAL est le brouillard du jeu. Sa distance et sa couleur restent celles du jeu.", "ALTO calcola la nebbia del gioco per ogni pixel invece che per ogni vertice, senza bande, un po' più fitta in basso e più rada in alto. ORIGINALE è la nebbia del gioco. Distanza e colore restano quelli del gioco.", "HOCH berechnet den Nebel des Spiels für jedes Pixel statt für jede Ecke, ohne Streifen, unten etwas dichter und oben dünner. ORIGINAL ist der Nebel des Spiels. Entfernung und Farbe bleiben die des Spiels.", "ALTO calcula la niebla del juego en cada píxel en lugar de en cada vértice, sin bandas, algo más densa abajo y más fina arriba. ORIGINAL es la niebla del juego. Su distancia y color siguen siendo los del juego."}}, // port 11790
+        {"FOG STYLE", {"STYLE DE BROUILLARD", "STILE NEBBIA", "NEBELSTIL", "ESTILO DE NIEBLA"}}, // port 11790
+        {"DISTANCE FOG", {"BROUILLARD LOINTAIN", "NEBBIA LONTANA", "FERNNEBEL", "NIEBLA LEJANA"}}, // port 12303
+        {"ORIGINAL is the game's fog. HIGH works it out for every pixel, with no bands, a little thicker low down. SMOOTH starts as a light haze close up and thickens steadily, colours fading in the middle distance first. DEEP keeps things clear close up, then thickens quickly. Its distance and colour stay the game's.", {"ORIGINAL est le brouillard du jeu. HAUT le calcule pour chaque pixel, sans bandes, un peu plus épais en bas. DOUX commence par une légère brume de près et s'épaissit régulièrement, les couleurs s'estompant d'abord à mi-distance. PROFOND garde la vue nette de près, puis s'épaissit vite. Sa distance et sa couleur restent celles du jeu.", "ORIGINALE è la nebbia del gioco. ALTO la calcola per ogni pixel, senza bande, un po' più fitta in basso. MORBIDA inizia come una leggera foschia da vicino e si infittisce gradualmente, con i colori che sbiadiscono prima a media distanza. PROFONDA lascia nitido da vicino, poi si infittisce in fretta. Distanza e colore restano quelli del gioco.", "ORIGINAL ist der Nebel des Spiels. HOCH berechnet ihn für jedes Pixel, ohne Streifen, unten etwas dichter. WEICH beginnt nah als leichter Dunst und wird stetig dichter, die Farben verblassen zuerst in mittlerer Entfernung. TIEF lässt die Nähe klar und wird dann schnell dicht. Entfernung und Farbe bleiben die des Spiels.", "ORIGINAL es la niebla del juego. ALTO la calcula en cada píxel, sin bandas, algo más densa abajo. SUAVE empieza como una ligera bruma de cerca y se espesa poco a poco, con los colores apagándose primero a media distancia. PROFUNDA deja nítido lo cercano y luego se espesa rápido. Su distancia y color siguen siendo los del juego."}}, // port 12303
+        {"SMOOTH", {"DOUX", "MORBIDA", "WEICH", "SUAVE"}}, // port 12303
+        {"DEEP", {"PROFOND", "PROFONDA", "TIEF", "PROFUNDA"}}, // port 12303
+        {"SOFT DRIFTING makes the outdoor fog drift and billow in thicker and thinner patches on a slow wind, around the game's own fog. ORIGINAL is the game's even fog. Its distance and colour stay the game's.", {"DÉRIVE DOUCE fait dériver et onduler le brouillard extérieur en nappes plus épaisses et plus fines sur un vent lent, autour du brouillard du jeu. ORIGINAL est le brouillard uniforme du jeu. Sa distance et sa couleur restent celles du jeu.", "DERIVA MORBIDA fa scorrere e ondeggiare la nebbia all'aperto in banchi più fitti e più radi su un vento lento, attorno alla nebbia del gioco. ORIGINALE è la nebbia uniforme del gioco. Distanza e colore restano quelli del gioco.", "SANFT TREIBEND lässt den Nebel draußen in dichteren und dünneren Schwaden in einem langsamen Wind treiben und wogen, um den Nebel des Spiels herum. ORIGINAL ist der gleichmäßige Nebel des Spiels. Entfernung und Farbe bleiben die des Spiels.", "DERIVA SUAVE hace que la niebla exterior se desplace y ondule en bancos más densos y más finos con un viento lento, alrededor de la niebla del juego. ORIGINAL es la niebla uniforme del juego. Su distancia y color siguen siendo los del juego."}}, // port 11790
+        {"VOLUMETRIC FOG", {"BROUILLARD VOLUMÉTRIQUE", "NEBBIA VOLUMETRICA", "VOLUMETRISCHER NEBEL", "NIEBLA VOLUMÉTRICA"}}, // port 11790
+        {"Lets the flashlight's beam light up the fog it passes through. OFF is the game's fog. HIGH is smoother and costs more. Only where the game has fog.", {"Le faisceau de la lampe éclaire le brouillard qu'il traverse. NON est le brouillard du jeu. HAUT est plus doux et coûte plus. Seulement là où le jeu a du brouillard.", "Il fascio della torcia illumina la nebbia che attraversa. NO è la nebbia del gioco. ALTO è più morbido e costa di più. Solo dove il gioco ha nebbia.", "Der Strahl der Taschenlampe erhellt den Nebel, durch den er geht. AUS ist der Nebel des Spiels. HOCH ist weicher und kostet mehr. Nur wo das Spiel Nebel hat.", "El haz de la linterna ilumina la niebla que atraviesa. NO es la niebla del juego. ALTO es más suave y cuesta más. Solo donde el juego tiene niebla."}}, // port 11790
+        {"MODEL ROUNDING", {"ARRONDI DES MODÈLES", "ARROTONDAMENTO MODELLI", "MODELLRUNDUNG", "REDONDEO DE MODELOS"}}, // port 11780
+        {"Rounds the characters' blocky edges as they load: heads, shoulders and arms get smooth curves made from the models' own shapes, on every renderer. OFF is the PS2's shapes. HIGH is smoother and costs a little more. Takes effect from the next room.", {"Arrondit les angles des personnages à leur chargement : têtes, épaules et bras reçoivent des courbes douces tirées de leurs propres formes, sur tous les moteurs de rendu. NON garde les formes de la PS2. HAUT est plus lisse et coûte un peu plus. Prend effet à la pièce suivante.", "Arrotonda gli spigoli dei personaggi al caricamento: teste, spalle e braccia ricevono curve morbide tratte dalle loro forme, con ogni renderer. NO mantiene le forme della PS2. ALTO è più liscio e costa un po' di più. Vale dalla stanza successiva.", "Rundet die kantigen Figuren beim Laden ab: Köpfe, Schultern und Arme bekommen weiche Kurven aus ihren eigenen Formen, mit jedem Renderer. AUS behält die Formen der PS2. HOCH ist glatter und kostet etwas mehr. Gilt ab dem nächsten Raum.", "Redondea las aristas de los personajes al cargarlos: cabezas, hombros y brazos reciben curvas suaves sacadas de sus propias formas, con cualquier renderizador. NO mantiene las formas de PS2. ALTO es más suave y cuesta un poco más. Se aplica desde la siguiente sala."}}, // port 11780
+        {"SURFACE DETAIL", {"DÉTAIL DES SURFACES", "DETTAGLIO SUPERFICI", "OBERFLÄCHENDETAIL", "DETALLE DE SUPERFICIES"}}, // port 11770
+        {"Makes the level's surfaces catch the flashlight: cracks, bricks and boards get small bumps made from their own textures. OFF is the PS2's smooth light. Only the flashlight's light changes; characters and menus never.", {"Les surfaces du niveau accrochent la lampe : fissures, briques et planches reçoivent de petits reliefs tirés de leurs propres textures. NON est la lumière douce de la PS2. Seule la lumière de la lampe change ; jamais les personnages ni les menus.", "Le superfici del livello catturano la torcia: crepe, mattoni e assi ricevono piccoli rilievi presi dalle loro texture. NO è la luce morbida della PS2. Cambia solo la luce della torcia; mai i personaggi o i menu.", "Die Oberflächen des Levels fangen die Taschenlampe ein: Risse, Ziegel und Bretter bekommen kleine Unebenheiten aus ihren eigenen Texturen. AUS ist das weiche Licht der PS2. Nur das Licht der Lampe ändert sich; nie Figuren oder Menüs.", "Las superficies del nivel captan la linterna: grietas, ladrillos y tablas reciben pequeños relieves sacados de sus propias texturas. NO es la luz suave de PS2. Solo cambia la luz de la linterna; nunca los personajes ni los menús."}}, // port 11770
+        {"TEXTURE QUALITY", {"QUALITÉ DES TEXTURES", "QUALITÀ TEXTURE", "TEXTURQUALITÄT", "CALIDAD DE TEXTURAS"}}, // port 11760
+        {"SHARP reads the game's own textures better: crisp up close instead of smeary, and cleaner small copies so distant floors don't go muddy. ORIGINAL reads them as the game does. New small copies are made for textures loaded after the change.", {"NET lit mieux les textures du jeu : nettes de près au lieu de baveuses, et des petites copies plus propres pour que les sols lointains ne deviennent pas boueux. ORIGINAL les lit comme le jeu. Les nouvelles petites copies sont faites pour les textures chargées après le changement.", "NITIDA legge meglio le texture del gioco: nitide da vicino invece che impastate, e copie piccole più pulite perché i pavimenti lontani non diventino fangosi. ORIGINALE le legge come il gioco. Le nuove copie piccole valgono per le texture caricate dopo il cambio.", "SCHARF liest die Texturen des Spiels besser: aus der Nähe klar statt verschmiert, und sauberere kleine Kopien, damit ferne Böden nicht matschig werden. ORIGINAL liest sie wie das Spiel. Neue kleine Kopien gibt es für Texturen, die nach der Änderung geladen werden.", "NÍTIDA lee mejor las texturas del juego: nítidas de cerca en vez de borrosas, y copias pequeñas más limpias para que los suelos lejanos no se vean turbios. ORIGINAL las lee como el juego. Las nuevas copias pequeñas son para texturas cargadas tras el cambio."}}, // port 11760
+        {"SHARPENING", {"NETTETÉ", "NITIDEZZA", "SCHÄRFE", "NITIDEZ"}}, // port 11750
+        {"CLARITY", {"CLARTÉ", "CHIAREZZA", "KLARHEIT", "CLARIDAD"}}, // port 12306
+        {"Local contrast: brings out shape and texture in the middle tones (stone, wood, cloth, faces) without making edges harsh or the picture noisy. OFF is the picture as it is drawn; higher is stronger. Bright and dark parts and film grain stay as they are.", {"Contraste local : fait ressortir les formes et les textures dans les tons moyens (pierre, bois, tissu, visages) sans durcir les contours ni ajouter de bruit. OFF est l'image telle qu'elle est dessinée ; plus haut est plus fort. Les parties claires et sombres et le grain de film restent tels quels.", "Contrasto locale: fa risaltare forme e texture nei toni medi (pietra, legno, stoffa, volti) senza indurire i bordi né aggiungere rumore. OFF è l'immagine come viene disegnata; più alto è più forte. Le parti chiare e scure e la grana pellicola restano come sono.", "Lokaler Kontrast: hebt Formen und Texturen in den Mitteltönen hervor (Stein, Holz, Stoff, Gesichter), ohne Kanten hart oder das Bild unruhig zu machen. OFF ist das Bild, wie es gezeichnet wird; höher ist stärker. Helle und dunkle Teile und das Filmkorn bleiben, wie sie sind.", "Contraste local: resalta formas y texturas en los tonos medios (piedra, madera, tela, caras) sin endurecer los bordes ni añadir ruido. OFF es la imagen tal como se dibuja; más alto es más fuerte. Las partes claras y oscuras y el grano de película siguen igual."}}, // port 12306
+        {"Brings back soft texture detail after anti-aliasing and upscaling. OFF is the picture as it is drawn; higher is sharper. Crisp edges get less, so no halos, and film grain stays as it is.", {"Ramène le détail doux des textures après l'anticrénelage et la mise à l'échelle. NON garde l'image telle qu'elle est dessinée ; plus haut est plus net. Les bords nets en reçoivent moins, donc pas de halos, et le grain de film reste tel quel.", "Riporta il dettaglio morbido delle texture dopo l'anti-aliasing e l'upscaling. NO lascia l'immagine com'è disegnata; più alto è più nitido. I bordi già netti ne ricevono meno, quindi niente aloni, e la grana resta com'è.", "Holt weiches Texturdetail nach Kantenglättung und Hochskalierung zurück. AUS lässt das Bild wie gezeichnet; höher ist schärfer. Scharfe Kanten bekommen weniger, also keine Lichthöfe, und das Filmkorn bleibt, wie es ist.", "Recupera el detalle suave de las texturas tras el antialiasing y el escalado. NO deja la imagen como se dibuja; más alto es más nítido. Los bordes ya nítidos reciben menos, así que no hay halos, y el grano sigue igual."}}, // port 11750
+        {"TEXTURE FILTERING", {"FILTRAGE DES TEXTURES", "FILTRO TEXTURE", "TEXTURFILTER", "FILTRADO DE TEXTURAS"}}, // port 11740
+        {"Keeps floors, roads and walls sharp when seen at a shallow angle, further away. OFF is the game's own filtering. Higher is sharper; nearly free on most GPUs. Pixel-sharp textures keep their PS2 look.", {"Garde les sols, routes et murs nets vus de biais, plus loin. NON garde le filtrage du jeu. Plus haut est plus net ; presque gratuit sur la plupart des GPU. Les textures nettes au pixel gardent leur aspect PS2.", "Mantiene nitidi pavimenti, strade e muri visti di sbieco, più lontano. NO lascia il filtro del gioco. Più alto è più nitido; quasi gratis sulla maggior parte delle GPU. Le texture nitide al pixel tengono l'aspetto PS2.", "Hält Böden, Straßen und Wände auch schräg gesehen weiter entfernt scharf. AUS behält die Filterung des Spiels. Höher ist schärfer; auf den meisten GPUs fast kostenlos. Pixelscharfe Texturen behalten ihren PS2-Look.", "Mantiene nítidos suelos, calles y paredes vistos de lado, más lejos. NO deja el filtrado del juego. Más alto es más nítido; casi gratis en la mayoría de GPU. Las texturas nítidas al píxel conservan su aspecto PS2."}}, // port 11740
         {"COLOR GRADING", {"ÉTALONNAGE", "CORREZIONE COLORE", "FARBGEBUNG", "GRADACIÓN DE COLOR"}}, // port 11730
         {"A colour look over the 3D. OFF is the game's own colours. PS2 TV: as on a CRT television. FILM: soft film contrast. COLD: less colour, a cold cast. WARM: an old-photo warmth. Menus keep their colours.", {"Un rendu des couleurs sur la 3D. NON garde les couleurs du jeu. PS2 TV : comme sur un téléviseur cathodique. FILM : contraste doux de pellicule. COLD : moins de couleur, une teinte froide. WARM : la chaleur d'une vieille photo. Les menus gardent leurs couleurs.", "Un aspetto dei colori sul 3D. NO lascia i colori del gioco. PS2 TV: come su un televisore a tubo. FILM: contrasto morbido da pellicola. COLD: meno colore, una tinta fredda. WARM: il calore di una vecchia foto. I menu tengono i loro colori.", "Ein Farblook über dem 3D-Bild. AUS behält die Farben des Spiels. PS2 TV: wie auf einem Röhrenfernseher. FILM: weicher Filmkontrast. COLD: weniger Farbe, ein kalter Stich. WARM: die Wärme eines alten Fotos. Menüs behalten ihre Farben.", "Un aspecto de color sobre el 3D. NO deja los colores del juego. PS2 TV: como en un televisor de tubo. FILM: contraste suave de película. COLD: menos color, un tono frío. WARM: la calidez de una foto antigua. Los menús conservan sus colores."}}, // port 11730
+        {"REFLECTIONS", {"RÉFLEXIONS", "RIFLESSI", "SPIEGELUNGEN", "REFLEJOS"}}, // port 11720
+        {"Wet-look reflections on floors and the ground, seen most when looking along them. LOW is lighter on the GPU, HIGH is sharper and reaches further. Fades out in fog.", {"Reflets mouillés sur les sols, surtout visibles en regardant le long du sol. BAS ménage la carte graphique, ÉLEVÉ est plus net et va plus loin. S'efface dans le brouillard.", "Riflessi bagnati su pavimenti e terreno, visibili soprattutto guardando lungo il suolo. BASSO pesa meno sulla scheda video, ALTO è più nitido e arriva più lontano. Svanisce nella nebbia.", "Nasse Spiegelungen auf Böden, am deutlichsten beim Blick am Boden entlang. NIEDRIG schont die Grafikkarte, HOCH ist schärfer und reicht weiter. Verblasst im Nebel.", "Reflejos mojados en suelos, sobre todo al mirar a lo largo del suelo. BAJO exige menos a la gráfica, ALTO es más nítido y llega más lejos. Se desvanece en la niebla."}}, // port 11720
+        {"AMBIENT OCCLUSION", {"OCCLUSION AMBIANTE", "OCCLUSIONE AMBIENTALE", "UMGEBUNGSVERDECKUNG", "OCLUSIÓN AMBIENTAL"}}, // port 11700
+        {"Soft shading where surfaces meet: room corners, under furniture, around feet. LOW is lighter on the GPU, HIGH is finer and stronger. Never darkens the flashlight or lights.", {"Ombrage doux là où les surfaces se rejoignent : coins, sous les meubles, autour des pieds. BAS ménage la carte graphique, ÉLEVÉ est plus fin et plus marqué. N'assombrit jamais la lampe ni les lumières.", "Ombreggiatura morbida dove le superfici si incontrano: angoli, sotto i mobili, intorno ai piedi. BASSO pesa meno sulla scheda video, ALTO è più fine e più forte. Non scurisce mai la torcia né le luci.", "Weiche Schatten, wo Flächen aufeinandertreffen: Ecken, unter Möbeln, um die Füße. NIEDRIG schont die Grafikkarte, HOCH ist feiner und stärker. Dunkelt nie die Taschenlampe oder Lichter ab.", "Sombreado suave donde se juntan las superficies: esquinas, bajo los muebles, alrededor de los pies. BAJO exige menos a la gráfica, ALTO es más fino y más intenso. Nunca oscurece la linterna ni las luces."}}, // port 11700
         {"ON shows the game's film grain over the picture, OFF turns it off. The same switch as Extra Options', always here.", {"ACTIVÉ affiche le grain de film du jeu sur l'image, DÉSACTIVÉ l'enlève. Le même réglage que dans les Options bonus, toujours ici.", "SÌ mostra la grana pellicola del gioco sull'immagine, NO la toglie. Lo stesso interruttore delle Opzioni extra, sempre qui.", "AN zeigt das Filmkorn des Spiels über dem Bild, AUS schaltet es ab. Derselbe Schalter wie in den Extra-Optionen, immer hier.", "SÍ muestra el grano de película del juego sobre la imagen, NO lo quita. El mismo ajuste que en Opciones extra, siempre aquí."}}, // port 8007
         {"FSR QUALITY", {"FSR QUALITÉ", "FSR QUALITÀ", "FSR QUALITÄT", "FSR CALIDAD"}}, // port 8000
         {"FSR BALANCED", {"FSR ÉQUILIBRÉ", "FSR BILANCIATO", "FSR AUSGEWOGEN", "FSR EQUILIBRADO"}}, // port 8000
@@ -1643,10 +2752,38 @@ namespace
     }
     std::string trs(const std::string &en) { return tr(en.c_str()); }
 
-    void noteHelp(const Opt &o)
+    // port 13106: the Extras lines explain the choice now picked (short, one line), not every choice at once
+    const char *valueHelp13106(const std::string &key, const std::string &v)
+    {
+        if (key == "game_mode")
+            return v == "boss_rush" ? "BOSS RUSH: New Game is all six boss fights in a row, with every gun. Timed, best time kept." : v == "survival" ? "SURVIVAL: New Game puts you on the streets as more and more monsters come. Time and kills kept." : "NORMAL: New Game plays the story as usual.";
+        if (key == "difficulty")
+            return v == "nightmare" ? "NIGHTMARE: Travis takes twice the damage, and monsters and bosses take twice the hits." : "NORMAL: the game's own difficulty.";
+        if (key == "hd_fonts") // port 13108
+            return v == "original" ? "PS2: the game's own letters everywhere." : "HD: sharp new letters in menus, subtitles, notes, PC SETTINGS and the map.";
+        if (key == "hd_buttons") // port 13108
+            return v == "original" ? "PS2: the button pictures as the PS2 draws them." : "HD: sharp button pictures for BUTTON ICONS PLAYSTATION and XBOX.";
+        if (key == "unlockables")
+            return v == "0" ? "OFF: New Games start without your unlocked outfits and weapons. They stay unlocked for later." : "ON: every New Game starts with the outfits and weapons you have unlocked in any save.";
+        return nullptr;
+    }
+
+    void noteHelp(App &a, const Opt &o)
     {
         if (ImGui::IsItemHovered() || ImGui::IsItemFocused())
-            g_help = tr(o.help.c_str()); // port 3065
+        {
+            const char *v13106 = valueHelp13106(o.key, a.value.count(o.key) ? a.value[o.key] : o.def); // port 13106
+            g_help = tr(v13106 ? v13106 : o.help.c_str()); // port 3065
+            if (o.kind == kRando && o.key == "rando_seed") // port 13702: the last game's seed shown with it
+            {
+                static std::string seedHelp13702;
+                const std::map<std::string, std::string> m = readRando13700(a);
+                const auto last = m.find("last_seed");
+                const std::string lastText = last != m.end() ? cleanSeed13703(last->second) : std::string(); // port 13703: as text
+                seedHelp13702 = std::string(g_help) + "  Last game's seed: " + (!lastText.empty() ? lastText : std::string("none yet")) + ".";
+                g_help = seedHelp13702.c_str();
+            }
+        }
     }
 
     void drawOption(App &a, const Opt &o, float labelW, float valueW)
@@ -1656,13 +2793,69 @@ namespace
         ImGui::AlignTextToFramePadding();
         if (!ok)
             ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-        ImGui::TextUnformatted(tr(o.label.c_str())); // port 3065
+        ImGui::TextUnformatted(tr(o.kind == kGfxMode && ps2xMerge14403On() ? "PRESET" : o.label.c_str())); // port 3065 (port 14403: GRAPHICS MODE is PRESET)
         if (!ok)
             ImGui::PopStyleColor();
         ImGui::SameLine(labelW);
         ImGui::SetNextItemWidth(valueW);
 
-        if (o.kind == kGfxMode)
+        if (o.kind == kRando && o.key == "rando_seed") // port 13703: the seed typed in (16 letters / digits) + RANDOM
+        {
+            char buf[17] = {};
+            std::snprintf(buf, sizeof buf, "%s", a.value[o.key].c_str());
+            const float button = ImGui::CalcTextSize(tr("RANDOM")).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+            ImGui::SetNextItemWidth(std::max(60.0f, valueW - button - ImGui::GetStyle().ItemSpacing.x));
+            struct Filter
+            {
+                static int only(ImGuiInputTextCallbackData *d)
+                {
+                    const ImWchar c = d->EventChar;
+                    if ((c >= 'a' && c <= 'z'))
+                        d->EventChar = static_cast<ImWchar>(c - 'a' + 'A');
+                    else if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')))
+                        return 1; // anything else is not typed
+                    return 0;
+                }
+            };
+            if (ImGui::InputTextWithHint("##v", tr("NEW EACH GAME"), buf, sizeof buf, ImGuiInputTextFlags_CallbackCharFilter, &Filter::only))
+                setValue(a, o.key, cleanSeed13703(buf));
+            noteHelp(a, o);
+            ImGui::SameLine();
+            if (ImGui::Button(tr("RANDOM")))
+                setValue(a, o.key, randomSeed13703());
+            noteHelp(a, o);
+            ImGui::PopID();
+            return;
+        }
+        if (o.key == "device_preset") // port 12503: PRESET: worked out from the lines, picking one sets them
+        {
+            const int now = preset12503Now(a);
+            if (ImGui::BeginCombo("##v", tr(ps2xPreset12503MenuName(now))))
+            {
+                for (int m = 0; m < kPreset12503Count; ++m)
+                    if (ImGui::Selectable(tr(ps2xPreset12503MenuName(m)), m == now))
+                        preset12503Apply(a, m);
+                ImGui::EndCombo();
+            }
+        }
+        else if (o.kind == kGfxMode && ps2xMerge14403On()) // port 14403: PS2, PSP, HANDHELD, BALANCED, HIGH
+        {
+            const int now = merged14403Now(a);
+            if (ImGui::BeginCombo("##v", tr(ps2xMerge14403Name(now))))
+            {
+                for (int c = 0; c < kMerge14403Count; ++c)
+                {
+                    const bool avail = merged14403Available(a, c);
+                    std::string name = tr(ps2xMerge14403Name(c));
+                    if (!avail)
+                        name += tr(" (needs PSP files)");
+                    if (ImGui::Selectable((name + "##m14403_" + std::to_string(c)).c_str(), c == now, avail ? 0 : ImGuiSelectableFlags_Disabled))
+                        merged14403Apply(a, c);
+                }
+                ImGui::EndCombo();
+            }
+        }
+        else if (o.kind == kGfxMode)
         {
             const int now = gfxNow(a);
             if (ImGui::BeginCombo("##v", now < 0 ? tr("CUSTOM") : tr(kGfxPresets[now].name)))
@@ -1719,13 +2912,82 @@ namespace
                     cur = &c;
             // port 3070: grey unless FLASHLIGHT is ENHANCED (its value kept, shown); port 3600: SHADOW EDGES, not SHADOW RESOLUTION
             const bool flashOnly = o.key == "shadow_edges" && a.value["flashlight"] != "enhanced";
-            std::string preview = !ok ? trs(o.choices[0].shown) + tr("  (needs PSP files)") // port 3065
+            std::string preview = !ok ? trs(o.choices[0].shown) + tr(o.need == kNeedBeaten13119 ? "  (finish the game to unlock)" : "  (needs PSP files)") // port 3065 (port 13119)
                                       : flashOnly ? trs(cur->shown) + tr("  (ENHANCED FLASHLIGHT ONLY)") : trs(cur->shown);
             if (o.kind == kApi && !apiChoiceReady(cur->value)) // port 6600: saved by hand, not built yet: the game uses OPENGL
                 preview += tr(" (NOT READY YET)");
             if (!ok || flashOnly)
                 ImGui::BeginDisabled();
-            if (ImGui::BeginCombo("##v", preview.c_str(), o.choices.size() > 12 ? ImGuiComboFlags_HeightLarge : 0))
+            // port 13413 (12-25: "can you make sliders for volume and clarity."): CLARITY is a slider (its choices in
+            // order, OFF .. 100); a line whose key is in kSliders13413 gets one. PS2X_13413_OFF=1: the list as before
+            static const char *const kSliders13413[] = {"sharpening", "music_volume", "effects_volume", "cutscene_volume"}; // (port 14300: the volumes too)
+            bool slider13413 = false;
+            if (!(std::getenv("PS2X_13413_OFF") && *std::getenv("PS2X_13413_OFF") == '1'))
+                for (const char *k : kSliders13413)
+                    slider13413 = slider13413 || o.key == k;
+            if (slider13413 && o.key != "sharpening" && std::getenv("PS2X_14300_OFF") && *std::getenv("PS2X_14300_OFF") == '1') // port 14300: off: the lists
+                slider13413 = false;
+            // port 14400: CLARITY and the volumes as four steps, OFF / LOW / MEDIUM / HIGH (0, 30, 60, 100; the nearest
+            // shown for a value between). PS2X_14400_OFF=1: the ten-step sliders
+            // port 14402: the volumes 0 .. 100 in steps of 1; CLARITY a normal list of OFF / LOW / MEDIUM / HIGH.
+            // PS2X_14402_OFF=1: 14400's four-step sliders
+            const bool fine14402 = slider13413 && !(std::getenv("PS2X_14400_OFF") && *std::getenv("PS2X_14400_OFF") == '1') &&
+                                   !(std::getenv("PS2X_14402_OFF") && *std::getenv("PS2X_14402_OFF") == '1');
+            const bool grade14404 = o.key == "color_grading" && !(std::getenv("PS2X_14404_OFF") && *std::getenv("PS2X_14404_OFF") == '1'); // port 14404: OFF / ENHANCED
+            if (grade14404)
+            {
+                const bool enh = a.value[o.key] != "off" && !a.value[o.key].empty();
+                if (ImGui::BeginCombo("##v", tr(enh ? "ENHANCED" : "OFF")))
+                {
+                    if (ImGui::Selectable((std::string(tr("OFF")) + "##off").c_str(), !enh))
+                        setValue(a, o.key, "off");
+                    if (ImGui::Selectable((std::string(tr("ENHANCED")) + "##enhanced").c_str(), enh))
+                        setValue(a, o.key, "enhanced");
+                    ImGui::EndCombo();
+                }
+            }
+            else if (fine14402 && o.key != "sharpening")
+            {
+                int pct = std::clamp(std::atoi(a.value[o.key].c_str()), 0, 100);
+                if (ImGui::SliderInt("##v", &pct, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp))
+                    setValue(a, o.key, std::to_string(std::clamp(pct, 0, 100)));
+            }
+            else if (fine14402)
+            {
+                static const char *const kVal14402[4] = {"0", "30", "60", "100"};
+                static const char *const kName14402[4] = {"OFF", "LOW", "MEDIUM", "HIGH"};
+                const int now = std::atoi(cur->value.c_str());
+                int at = 0;
+                for (int i = 1; i < 4; ++i)
+                    if (std::abs(std::atoi(kVal14402[i]) - now) < std::abs(std::atoi(kVal14402[at]) - now))
+                        at = i;
+                if (ImGui::BeginCombo("##v", tr(kName14402[at])))
+                {
+                    for (int i = 0; i < 4; ++i)
+                        if (ImGui::Selectable((std::string(tr(kName14402[i])) + "##" + kVal14402[i]).c_str(), i == at))
+                            setValue(a, o.key, kVal14402[i]);
+                    ImGui::EndCombo();
+                }
+            }
+            else if (slider13413 && !(std::getenv("PS2X_14400_OFF") && *std::getenv("PS2X_14400_OFF") == '1'))
+            {
+                static const char *const kVal14400[4] = {"0", "30", "60", "100"};
+                static const char *const kName14400[4] = {"OFF", "LOW", "MEDIUM", "HIGH"};
+                const int now = std::atoi(cur->value.c_str());
+                int at = 0;
+                for (int i = 1; i < 4; ++i)
+                    if (std::abs(std::atoi(kVal14400[i]) - now) < std::abs(std::atoi(kVal14400[at]) - now))
+                        at = i;
+                if (ImGui::SliderInt("##v", &at, 0, 3, tr(kName14400[at]), ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput))
+                    setValue(a, o.key, kVal14400[std::clamp(at, 0, 3)]);
+            }
+            else if (slider13413)
+            {
+                int at = static_cast<int>(cur - &o.choices[0]);
+                if (ImGui::SliderInt("##v", &at, 0, static_cast<int>(o.choices.size()) - 1, trs(cur->shown).c_str(), ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput))
+                    setValue(a, o.key, o.choices[static_cast<size_t>(std::clamp(at, 0, static_cast<int>(o.choices.size()) - 1))].value);
+            }
+            else if (ImGui::BeginCombo("##v", preview.c_str(), o.choices.size() > 12 ? ImGuiComboFlags_HeightLarge : 0))
             {
                 for (const Choice &c : o.choices)
                     if (const bool notReady = o.kind == kApi && !apiChoiceReady(c.value); // port 6600: greyed until its port makes it work
@@ -1753,12 +3015,36 @@ namespace
             if (!ok || flashOnly)
                 ImGui::EndDisabled();
         }
-        noteHelp(o);
+        noteHelp(a, o);
         ImGui::PopID();
     }
 
     void fitBegin(const char *id, ImVec2 size); // port 3800
     void fitEnd();
+
+    // port 12505: the 12500s lines' help says what the choice now shown does (one short line; launcher words)
+    const char *help12505(const App &a, const Opt &o)
+    {
+        const auto v = [&](const char *k) { const auto it = a.value.find(k); return it == a.value.end() ? std::string() : it->second; };
+        const std::string &k = o.key;
+        if (k == "save_backups") { const std::string x = v("save_backups"); return x == "3" ? "Keeps the last 3 copies of each save in saves\\backups, newest first." : x == "5" ? "Keeps the last 5 copies of each save in saves\\backups, newest first." : x == "10" ? "Keeps the last 10 copies of each save in saves\\backups, newest first." : "OFF: no copies are kept. Saving over a slot replaces it."; }
+        if (k == "music_volume") return "How loud the music is. 100% is the game's own level, 0% is off.";
+        if (k == "effects_volume") return "How loud footsteps, monsters, the radio, doors and menus are.";
+        if (k == "cutscene_volume") return "How loud cutscenes and movies are: voices, music and sounds together.";
+        if (k == "mute_in_background") return v("mute_in_background") == "1" ? "ON: the game goes quiet while its window isn't the one in use." : "OFF: the sound keeps playing when you switch to another window.";
+        if (k == "subtitle_size") return v("subtitle_size") == "game" || v("subtitle_size").empty() ? "GAME: cutscene subtitles at the game's own size." : "Bigger cutscene subtitles. They stay at the bottom of the screen.";
+        if (k == "subtitle_background") { const std::string x = v("subtitle_background"); return x == "dark" ? "DARK: a strong dark box behind each subtitle line, easiest to read." : x == "light" ? "LIGHT: a faint dark box behind each subtitle line." : "OFF: subtitles as the game shows them."; }
+        if (k == "colour_help") { const std::string x = v("colour_help"); return x == "blue_yellow" ? "BLUE-YELLOW: blue words turn pink and yellow words turn orange." : x == "red_green" ? "RED-GREEN: red words turn amber and green words turn blue." : "OFF: the game's own text colours."; }
+        if (k == "gfx_mode" && ps2xMerge14403On()) return ps2xMerge14403Help(merged14403Now(a)); // port 14403
+        if (k == "fog_style" && v("fog_style") == "modern") // port 14405
+            return "MODERN: real fog as modern games draw it: thicker low down and thinner up high, building up smoothly with distance, colours fading first. Indoors and out, in the game's own fog colour and distance.";
+        if (k == "color_grading" && !(std::getenv("PS2X_14404_OFF") && *std::getenv("PS2X_14404_OFF") == '1')) // port 14404
+            return v("color_grading") == "off" || v("color_grading").empty() ? "OFF: the game's own colours. ENHANCED gives a little more colour and contrast while keeping the greys."
+                                                                             : "ENHANCED: a little more colour and contrast. Grey things stay grey, so the fog and the town keep their look. Menus keep their colours.";
+        if (k == "device_preset") { const int p = preset12503Now(a); return p == 0 ? "HANDHELD: light on battery: FSR, FXAA, low shadows, no extras, 60 fps." : p == 1 ? "BALANCED: for most PCs: SMAA, medium shadows, low extras." : p == 2 ? "HIGH: everything up: SMAA, high shadows and extras, far view." : "CUSTOM: the graphics lines were set by hand. Pick a preset to set them all."; }
+        if (k == "performance_overlay") { const std::string x = v("performance_overlay"); return x == "full" ? "FULL: the whole counter, memory too, and the graph, always on." : x == "graph" ? "FPS + GRAPH: the frame rate and a graph of the last frame times." : x == "fps" ? "FPS: the frame rate in the top left corner." : "OFF: nothing shown. Insert still shows the full counter."; }
+        return nullptr;
+    }
 
     void drawPage(App &a, const Page &p, float scale, float h)
     {
@@ -1791,7 +3077,12 @@ namespace
                     continue;
                 }
                 if (const Opt *o = findOpt(a, l.key))
+                {
                     drawOption(a, *o, labelW, std::max(valueW, 120.0f * scale));
+                    if (ImGui::IsItemHovered() || ImGui::IsItemFocused()) // port 12505: the choice shown, for the 12500s lines
+                        if (const char *h12505 = help12505(a, *o))
+                            g_help = tr(h12505);
+                }
             }
             fitEnd();
         }
@@ -2333,6 +3624,206 @@ namespace
         ImGui::PopStyleColor();
     }
 
+    // port 13304: the MODS tab. The mods found in mods\ (beside the game; PS2X_HOME on Linux, as the game looks), each
+    // with an on / off box, its name, version, author and what it does from its mod.ini, Up / Down to change the order
+    // (the top one wins when two have the same file), LOAD MODS for all of them, Open Mods Folder and Look Again. Play
+    // and Save write mods\mod_order.txt (ps2x_mods_13300.c, the game's own reader); the game reads it when it starts.
+    bool strcasecmp13304(const char *x, const char *y) // (true: the same, case not mattering)
+    {
+        for (; *x && *y; ++x, ++y)
+            if (std::tolower(static_cast<unsigned char>(*x)) != std::tolower(static_cast<unsigned char>(*y)))
+                return false;
+        return *x == *y;
+    }
+
+    std::string modsGameDir13304(const App &a)
+    {
+        std::string d;
+        if (const char *e = std::getenv("PS2X_HOME"); e && *e)
+            d = e;
+        else
+            d = u8(a.dir);
+        if (!d.empty() && d.back() != '/' && d.back() != '\\')
+            d += static_cast<char>(fs::path::preferred_separator);
+        return d;
+    }
+
+    void loadMods13304(App &a)
+    {
+        a.mods.assign(PS2X_MODS_MAX_13300, Ps2xModInfo13300{});
+        int allOff = 0, orderFile = 0;
+        const int n = ps2xMods13300Scan(modsGameDir13304(a).c_str(), a.mods.data(), PS2X_MODS_MAX_13300, &allOff, &orderFile);
+        a.mods.resize(static_cast<size_t>(std::max(n, 0)));
+        a.modsAllOff = allOff != 0;
+        a.modsOrderFile = orderFile != 0;
+        a.modsLoaded = true;
+        a.modsChanged = false;
+    }
+
+    bool saveMods13304(App &a, std::string &why)
+    {
+        std::error_code ec;
+        if (!fs::is_directory(fromU8(modsGameDir13304(a)) / "mods", ec))
+        {
+            a.modsChanged = false;
+            return true; // (no mods folder: nothing to keep)
+        }
+        std::vector<const char *> on;
+        for (const Ps2xModInfo13300 &m : a.mods)
+            if (m.on)
+                on.push_back(m.folder);
+        if (!ps2xMods13300WriteOrder(modsGameDir13304(a).c_str(), on.data(), static_cast<int>(on.size()), a.modsAllOff ? 1 : 0))
+        {
+            why = "Couldn't write mods\\mod_order.txt.";
+            return false;
+        }
+        a.modsChanged = false;
+        a.modsOrderFile = true;
+        return true;
+    }
+
+    // the mods folder, made with a short how-to the first time
+    fs::path modsFolder13304(const App &a)
+    {
+        const fs::path dir = fromU8(modsGameDir13304(a)) / "mods";
+        std::error_code ec;
+        fs::create_directories(dir, ec);
+        const fs::path readme = dir / "README.txt";
+        if (!fs::exists(readme, ec))
+        {
+            std::ofstream o(readme, std::ios::binary);
+            o << "Mods for Silent Hill Origins (port 13300)\r\n"
+                 "\r\n"
+                 "Each mod is one folder here with a mod.ini in it:\r\n"
+                 "\r\n"
+                 "  my_mod\\mod.ini\r\n"
+                 "      [mod]\r\n"
+                 "      name = My Mod\r\n"
+                 "      version = 1.0\r\n"
+                 "      author = you\r\n"
+                 "      description = What it changes.\r\n"
+                 "      needs_api = 1\r\n"
+                 "\r\n"
+                 "  my_mod\\disc_files\\...       a file with the same path as one on the disc (movies, music too),\r\n"
+                 "                                 e.g. disc_files\\MOVIES\\L\\LOGOW.PSS\r\n"
+                 "  my_mod\\disc_files\\SH.ARC\\... one file inside the disc's SH.ARC (models, rooms, textures, sounds,\r\n"
+                 "                                 text), by its name in the archive. Start the game once with\r\n"
+                 "                                 PS2X_13302_LIST=1 set to get the names in mods\\SH.ARC_names.txt\r\n"
+                 "  my_mod\\hd_fonts\\...         HD letters, word pictures and buttons, laid out as gamedata\\hd_fonts\r\n"
+                 "\r\n"
+                 "The launcher's Mods tab turns mods on and off and sets their order (mod_order.txt: the top one wins).\r\n"
+                 "Removing a mod's folder gives the game back as it was. The game's log lists every mod and every file\r\n"
+                 "a mod replaced ([mods] lines in logs\\sho_run.log).\r\n";
+        }
+        return dir;
+    }
+
+    void drawMods(App &a, float scale, float h)
+    {
+        if (!a.modsLoaded)
+            loadMods13304(a);
+        const float colW = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.62f;
+        // the list (it scrolls: there can be many)
+        ImGui::BeginChild("##modlist", ImVec2(colW, h), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.86f, 0.62f, 0.45f, 1.0f));
+        ImGui::SeparatorText(tr("Mods"));
+        ImGui::PopStyleColor();
+        bool load = !a.modsAllOff;
+        if (ImGui::Checkbox((std::string(tr("LOAD MODS")) + "###modsall").c_str(), &load))
+        {
+            a.modsAllOff = !load;
+            a.modsChanged = true;
+        }
+        if (ImGui::IsItemHovered() || ImGui::IsItemFocused())
+            g_help = tr("Off: the game starts without any mod, whatever is ticked below.");
+        ImGui::Spacing();
+        if (a.mods.empty())
+            ImGui::TextWrapped("%s", tr("No mods found. Put each mod's folder (with its mod.ini) in the mods folder, then Look Again."));
+        ImGui::BeginDisabled(a.modsAllOff);
+        int moveFrom = -1, moveTo = -1;
+        for (size_t i = 0; i < a.mods.size(); ++i)
+        {
+            Ps2xModInfo13300 &m = a.mods[i];
+            ImGui::PushID(static_cast<int>(i));
+            ImGui::BeginDisabled(m.skipped != 0);
+            bool on = m.on != 0;
+            const std::string title = std::string(m.name) + (m.version[0] ? std::string("  ") + m.version : std::string()) +
+                                      (m.author[0] ? std::string(tr("  by ")) + m.author : std::string());
+            if (ImGui::Checkbox((title + "###on").c_str(), &on))
+            {
+                m.on = on ? 1 : 0;
+                a.modsChanged = true;
+            }
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) || ImGui::IsItemFocused())
+                g_help = m.description[0] ? m.description : tr("This mod's mod.ini has no description.");
+            ImGui::SameLine();
+            ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowWidth() - 150.0f * scale));
+            ImGui::BeginDisabled(i == 0);
+            if (ImGui::SmallButton((std::string(tr("Up")) + "###up").c_str()))
+                moveFrom = static_cast<int>(i), moveTo = static_cast<int>(i) - 1;
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::BeginDisabled(i + 1 >= a.mods.size());
+            if (ImGui::SmallButton((std::string(tr("Down")) + "###down").c_str()))
+                moveFrom = static_cast<int>(i), moveTo = static_cast<int>(i) + 1;
+            ImGui::EndDisabled();
+            if (m.description[0])
+                wrapColored(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled), "%s", m.description);
+            // warnings: skipped (another game, a newer version), or a [needs] mod off / below it
+            std::string warn = m.skipped ? m.problem : std::string();
+            for (int k = 0; !m.skipped && m.on && warn.empty() && k < m.needsCount; ++k)
+            {
+                int found = -1;
+                for (size_t j = 0; j < a.mods.size(); ++j)
+                    if (a.mods[j].on && (strcasecmp13304(a.mods[j].id, m.needs[k]) || strcasecmp13304(a.mods[j].folder, m.needs[k])))
+                        found = static_cast<int>(j);
+                if (found < 0)
+                    warn = std::string("needs the mod \"") + m.needs[k] + "\", which isn't on";
+                else if (found > static_cast<int>(i))
+                    warn = std::string("needs \"") + m.needs[k] + "\" above it in the list";
+            }
+            if (!warn.empty())
+                wrapColored(m.skipped ? ImVec4(1.0f, 0.55f, 0.45f, 1.0f) : ImVec4(0.92f, 0.76f, 0.55f, 1.0f), "%s", warn.c_str());
+            ImGui::Spacing();
+            ImGui::PopID();
+        }
+        ImGui::EndDisabled();
+        if (moveFrom >= 0 && moveTo >= 0 && moveTo < static_cast<int>(a.mods.size()))
+        {
+            std::swap(a.mods[static_cast<size_t>(moveFrom)], a.mods[static_cast<size_t>(moveTo)]);
+            a.modsChanged = true;
+        }
+        ImGui::EndChild();
+        ImGui::SameLine();
+        fitBegin("##modhelp", ImVec2(0, h));
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.86f, 0.62f, 0.45f, 1.0f));
+        ImGui::SeparatorText(tr("About Mods"));
+        ImGui::PopStyleColor();
+        ImGui::TextWrapped("%s", tr("A mod changes the game's files (pictures, models, sounds, music, movies, text, letters) without "
+                                    "touching your disc or the game folder: removing the mod gives the game back as it was."));
+        ImGui::Spacing();
+        ImGui::TextWrapped("%s", tr("Ticked mods load when the game starts. When two mods change the same file, the one higher "
+                                    "in the list wins."));
+        ImGui::Spacing();
+        if (ImGui::Button((std::string(tr("Open Mods Folder")) + "###modsopen").c_str()))
+        {
+            std::string why;
+            if (!shoLauncherOpenFolder(modsFolder13304(a), why))
+            {
+                a.status = "Couldn't open the mods folder: " + why;
+                a.statusAt = GetTime();
+            }
+        }
+        if (ImGui::IsItemHovered() || ImGui::IsItemFocused())
+            g_help = tr("Opens the mods folder (made if it isn't there, with a README.txt on how a mod is laid out).");
+        if (ImGui::Button((std::string(tr("Look Again")) + "###modsscan").c_str()))
+            loadMods13304(a);
+        if (ImGui::IsItemHovered() || ImGui::IsItemFocused())
+            g_help = tr("Looks in the mods folder again (after you add or remove a mod). Unsaved ticks are dropped.");
+        fitEnd();
+    }
+
     void drawDisc(App &a, float scale, float h)
     {
         // port 3800: the disc and the PSP files side by side, in boxes that never scroll (11-25: "see
@@ -2353,7 +3844,7 @@ namespace
         }
         else
         {
-            const std::string what = a.disc.empty() ? a.discWhy : u8(a.disc.filename()) + " " + a.discWhy;
+            const std::string what = a.disc.empty() ? a.discWhy : (discIsDrive13200(a.disc) ? "the DVD drive (" + u8(a.disc) + ")" : u8(a.disc.filename())) + " " + a.discWhy; // (13200)
             wrapColored(ImVec4(1.0f, 0.55f, 0.45f, 1.0f), tr("No usable disc: %s."), what.c_str());
             ImGui::TextWrapped("%s", tr("Choose your disc image below, or press Play and you'll be asked for it."));
         }
@@ -2362,6 +3853,12 @@ namespace
             chooseDisc(a, a.discOk ? "pick another" : "no disc found");
         if (ImGui::IsItemHovered() || ImGui::IsItemFocused())
             g_help = tr("Opens a window to pick the .iso. It's checked to be the US disc and kept as iso= in sho_pc.ini.");
+        // port 13200: or the real disc in the PC's DVD drive
+        ImGui::SameLine();
+        if (ImGui::Button((std::string(tr("Use Disc Drive")) + "###drive13200").c_str()))
+            useDisc(a, fs::path("drive"));
+        if (ImGui::IsItemHovered() || ImGui::IsItemFocused())
+            g_help = tr("Plays from your Silent Hill Origins (US) disc in the PC's DVD drive instead of an .iso. The first drive with the disc in it is used each time. You can also type a drive below, like D:");
         ImGui::Spacing();
         ImGui::TextUnformatted(tr("Or type its path:"));
         ImGui::SetNextItemWidth(std::max(ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(tr("Use This Path")).x -
@@ -2496,10 +3993,10 @@ namespace
         }
         if (force)
             args.push_back("--force");
-        a.job = shoLauncherRunBat(a.tools / "import_psp.bat", args, why);
+        a.job = shoLauncherRunBat(a.tools / kImport11100, args, why); // port 11100
         a.jobThen = 1;
         a.jobPicked = pick;
-        a.status = a.job ? "Importing the PSP files: see its window (the log is logs\\psp_import.log)." : "Couldn't start tools\\import_psp.bat: " + why;
+        a.status = a.job ? "Importing the PSP files: see its window (the log is logs\\psp_import.log)." : "Couldn't start tools/" + std::string(kImport11100) + ": " + why; // port 11100
         a.statusAt = GetTime();
     }
 
@@ -2548,10 +4045,10 @@ namespace
         // never needs a rebuild, so the game starts at once while that file is newer than the PSP tools (its .stamp);
         // run.bat --quick only when it's missing (and a PSP copy was imported) or a tool changed since
         // port 7920: tools\psp_check.bat (psp_tool.exe --quick, build\pc\tools), no longer the project's run.bat
-        const fs::path run = a.tools / "psp_check.bat";
+        const fs::path run = a.tools / kCheck11100; // port 11100
         bool needQuick = true;
         {
-            const fs::path base = (a.disc.empty() ? a.gamedata : a.disc.parent_path()) / "psp"; // port 3305
+            const fs::path base = ((a.disc.empty() || discIsDrive13200(a.disc)) ? a.gamedata : a.disc.parent_path()) / "psp"; // port 3305 (13200: drive)
             const fs::path stamp = base / "SH_psp_v2.pak.stamp";
             std::error_code e2;
             const fs::path pt = a.tools / kPspTool7920; // port 7920
@@ -2573,6 +4070,13 @@ namespace
             }
             else // port 7920: the Python tools' date check is gone (they are in the project folder, not build\pc)
                 needQuick = true; // port 3304: not made yet: psp_check.bat makes it (the bug fixes alone without a PSP copy)
+        }
+        // port 13200: playing from the DVD drive, the PSP data file is never rebuilt here (the PSP tools read an .iso);
+        // one made from the same disc's image keeps working
+        if (needQuick && discIsDrive13200(a.disc))
+        {
+            std::printf("[launcher] port 13200: the disc is in the DVD drive: the PSP files are not checked or rebuilt\n");
+            needQuick = false;
         }
         if (needQuick && fs::is_regular_file(run, ec) && fs::is_regular_file(a.tools / kPspTool7920, ec))
         {
@@ -2604,7 +4108,7 @@ namespace
         { // port 7920: what Import PSP Files and the Play check use (build\pc\tools only)
             std::error_code ec;
             std::printf("  tools:    %s\n", u8(a.tools).c_str());
-            for (const char *f : {"import_psp.bat", "psp_check.bat", kPspTool7920})
+            for (const char *f : {kImport11100, kCheck11100, kPspTool7920}) // port 11100
                 std::printf("    %-16s %s\n", f, fs::is_regular_file(a.tools / f, ec) ? "found" : "missing");
             std::printf("  Import PSP Files: %s\n", a.pspTools ? "on" : "off (tools\\import_psp.bat or psp_tool missing: run build.bat)");
         }
@@ -2617,8 +4121,12 @@ namespace
                         if (const Opt *o = findOpt(a, l.key))
                         {
                             std::string v;
-                            if (o->kind == kGfxMode)
+                            if (o->kind == kGfxMode && ps2xMerge14403On()) // port 14403
+                                v = ps2xMerge14403Name(merged14403Now(a));
+                            else if (o->kind == kGfxMode)
                                 v = gfxNow(a) < 0 ? "CUSTOM" : kGfxPresets[gfxNow(a)].name;
+                            else if (o->key == "device_preset") // port 12503
+                                v = ps2xPreset12503MenuName(preset12503Now(a));
                             else if (o->kind == kResolution) // (port 6602: the sizes of this aspect ratio; BORDERLESS uses the screen's)
                                 v = a.value.at(o->key) + " (" + std::to_string(sizesFor(a, a.value.at("aspect_ratio")).size()) + " " +
                                     a.value.at("aspect_ratio") + " sizes offered" + (a.value.at("fullscreen") == "1" ? "; BORDERLESS: the screen's own size is used)" : ")");
@@ -3063,17 +4571,78 @@ namespace
     }
 }
 
+extern "C" const char *volatile ps2xWindowPhase10603; // port 10603 (ps2x_app_sdl3.cpp)
+static std::atomic<unsigned> g_frames10603{0};
+static const char *volatile g_part10603 = "starting";
+
 int main(int argc, char **argv)
 {
     App a;
     a.dir = shoLauncherExeDir(argc > 0 ? argv[0] : nullptr);
+    // port 10603 (log only; 12-18: "stalls and goes into not responding"): the launcher's messages (and the
+    // window layer's slow-frame lines, 7600) go to logs\launcher_run.log beside it, and a watcher thread writes a line
+    // when the window thread hasn't finished a frame for 1 s, naming the part it is in (launcher page / ImGui / swap /
+    // events and controllers), and again when it gets going. Not in 10400's update-check copy (--sho-...).
+    // PS2X_10603_OFF=1: none of it.
+    {
+        bool child = false;
+        for (int i = 1; i < argc; ++i)
+            child = child || std::strncmp(argv[i], "--sho-", 6) == 0;
+        const char *off = std::getenv("PS2X_10603_OFF");
+        if (!child && !(off && *off == '1'))
+        {
+            std::error_code ec;
+            fs::create_directories(a.dir / "logs", ec);
+            if (std::freopen((a.dir / "logs" / "launcher_run.log").string().c_str(), "w", stderr))
+                std::setvbuf(stderr, nullptr, _IONBF, 0);
+            std::fprintf(stderr, "[launcher] port 10603: this log; a line when the window is stuck over 1 s\n");
+            std::thread([] {
+                unsigned last = g_frames10603.load();
+                auto since = std::chrono::steady_clock::now();
+                bool told = false;
+                for (;;)
+                {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    const unsigned now = g_frames10603.load();
+                    const auto t = std::chrono::steady_clock::now();
+                    const double s = std::chrono::duration<double>(t - since).count();
+                    if (now != last)
+                    {
+                        if (told)
+                            std::fprintf(stderr, "[launcher] port 10603: window going again after %.1f s\n", s);
+                        last = now;
+                        since = t;
+                        told = false;
+                    }
+                    else if (!told && s >= 1.0)
+                    {
+                        const char *part = g_part10603;
+                        std::fprintf(stderr, "[launcher] port 10603: window stuck %.1f s in %s%s%s (frame %u)\n", s, part,
+                                     std::strcmp(part, "end of frame") == 0 ? ": " : "",
+                                     std::strcmp(part, "end of frame") == 0 ? ps2xWindowPhase10603 : "", now);
+                        told = true;
+                    }
+                }
+            }).detach();
+        }
+    }
     a.ini_path = a.dir / "sho_pc.ini";
     a.gamedata = a.dir / "gamedata";
     {
         std::error_code ec;
+        // port 11102 (12-27, the tester on Linux: "I used sho not exe"): the game folder can be shared by Windows and Linux
+        // builds (the laptop's build\pc), and the launcher took sho.exe whenever it was there, so Linux's Play started
+        // the old Windows sho.exe instead of the Linux build. Each system now starts its own game first: sho.exe on
+        // Windows, sho on Linux (the other one only when its own is missing, as before)
+#if defined(_WIN32)
         a.gameExe = a.dir / "sho.exe";
         if (!fs::exists(a.gameExe, ec) && fs::exists(a.dir / "sho", ec))
             a.gameExe = a.dir / "sho";
+#else
+        a.gameExe = a.dir / "sho";
+        if (!fs::exists(a.gameExe, ec) && fs::exists(a.dir / "sho.exe", ec))
+            a.gameExe = a.dir / "sho.exe";
+#endif
     }
     a.ini.path = a.ini_path;
     // port 3801: the Linux app's Launcher / Play choice (start_choice.txt beside the launcher)
@@ -3106,9 +4675,21 @@ int main(int argc, char **argv)
         // up (its import_psp.bat and tools\psp\run.bat) was used, so a build\pc on its own had no PSP import
         std::error_code ec;
         a.tools = a.dir / "tools";
-        a.pspTools = fs::is_regular_file(a.tools / "import_psp.bat", ec) && fs::is_regular_file(a.tools / kPspTool7920, ec);
+        a.pspTools = fs::is_regular_file(a.tools / kImport11100, ec) && fs::is_regular_file(a.tools / kPspTool7920, ec); // port 11100
     }
     a.opts = makeOptions();
+    if (fogEdge15001On()) // port 15001: FOG EDGE (sho_pc.ini fog_edge=ps2|soft)
+        a.opts.push_back(Opt{"fog_edge", "FOG EDGE", {{"ps2", "PS2"}, {"soft", "SOFT"}}, "ps2", kNeedNone,
+                             "PS2 is the game's fog, with its line where the view fades into flat fog. SOFT levels the far fog off so that line is gone."});
+    psp14599Opts(a.opts); // port 14599
+    if (!(std::getenv("PS2X_15002_OFF") && *std::getenv("PS2X_15002_OFF") == '1')) // port 15002: ADD PSP GEOMETRY, ON / OFF
+        for (Opt &o : a.opts)
+            if (o.key == "psp_geometry")
+            {
+                o.label = "ADD PSP GEOMETRY";
+                o.choices = kOnOff;
+                o.help = "ON adds the PSP version's extra props to the PS2's rooms. You walk through them. At the next start.";
+            }
     { // port 8906: FOG RESOLUTION gone from the launcher (its page line is taken out in kPages8002); PS2X_8906_OFF=1: back
         const char *off8906 = std::getenv("PS2X_8906_OFF"); // port 8906
         if (!(off8906 && off8906[0] && off8906[0] != '0')) // port 8906
@@ -3123,7 +4704,9 @@ int main(int argc, char **argv)
         std::error_code iniEc; // port 3071: a first start (no sho_pc.ini yet) begins in GRAPHICS MODE RECOMMENDED
         const bool firstStart = !fs::exists(a.ini_path, iniEc);
         loadAll(a);
-        if (firstStart)
+        if (firstStart && ps2xMerge14403On()) // port 14403: PRESET BALANCED
+            merged14403Apply(a, kMerge14403Handheld + kPreset12503Balanced);
+        else if (firstStart)
             gfxApply(a, kGfxRecommended);
         ctlLoad(a); // port 3800
     }
@@ -3233,7 +4816,8 @@ int main(int argc, char **argv)
 
     // the tab shown first: the Disc tab when there's no usable disc, else the first page
     const int controlsTab = static_cast<int>(kPages.size()); // port 3800: Controls, then Disc
-    const int discTab = controlsTab + 1;
+    const int modsTab13304 = controlsTab + 1; // port 13304: Controls, Mods, then Disc
+    const int discTab = controlsTab + 2;
     int tab = a.discOk ? 0 : discTab, wantTab = tab;
     bool firstFrame = true;
 
@@ -3335,7 +4919,9 @@ int main(int argc, char **argv)
         g_lang = langIndex(a.value["language"]); // port 3065: the launcher in the language picked on its LANGUAGE line
         BeginDrawing();
         ClearBackground(Color{22, 9, 8, 255});
+        g_part10603 = "ImGui frame start"; // port 10603
         ps2x::imgui::begin();
+        g_part10603 = "launcher page"; // port 10603
         g_help = nullptr;
 
         const ImGuiViewport *vp = ImGui::GetMainViewport();
@@ -3370,11 +4956,13 @@ int main(int argc, char **argv)
             const int tabBefore = tab;
             for (int t = 0; t < tabs; ++t)
             {
-                const char *name = t < controlsTab ? kPages[static_cast<size_t>(t)].name : t == controlsTab ? "Controls" : "Disc";
+                const char *name = t < controlsTab ? kPages[static_cast<size_t>(t)].name : t == controlsTab ? "Controls" : t == modsTab13304 ? "Mods" : "Disc";
                 const ImGuiTabItemFlags f = (t == wantTab && (wantTab != tabBefore || firstFrame)) ? ImGuiTabItemFlags_SetSelected : 0;
                 std::string label = tr(name); // port 3065 (the ##tab id keeps it the same tab)
                 if (t == discTab && !a.discOk)
                     label += "  (!)";
+                if (std::strcmp(ps2xTabName12312(name), name) != 0) // port 12312: VIDEO shown as DISPLAY
+                    label = tr(ps2xTabName12312(name));
                 label += "##tab";
                 label += std::to_string(t);
                 if (ImGui::BeginTabItem(label.c_str(), nullptr, f))
@@ -3390,6 +4978,8 @@ int main(int argc, char **argv)
                         drawPage(a, kPages[static_cast<size_t>(t)], scale, pageH);
                     else if (t == controlsTab)
                         drawControls(a, scale, pageH);
+                    else if (t == modsTab13304)
+                        drawMods(a, scale, pageH); // port 13304
                     else
                         drawDisc(a, scale, pageH);
                     ImGui::EndTabItem();
@@ -3418,7 +5008,7 @@ int main(int argc, char **argv)
         if (!a.status.empty() && GetTime() - a.statusAt < 8.0)
             ImGui::TextColored(ImVec4(0.92f, 0.76f, 0.55f, 1.0f), "%s", tr(a.status.c_str())); // port 3065 (fixed messages only)
         else
-            ImGui::TextUnformatted(a.changed.empty() && !a.ctlChanged ? " " : tr("Changes not saved yet: Play or Save keeps them."));
+            ImGui::TextUnformatted(a.changed.empty() && !a.ctlChanged && !a.modsChanged ? " " : tr("Changes not saved yet: Play or Save keeps them.")); // (port 13304: + mods)
 
         const float bw = 170.0f * scale;
         ImGui::SetCursorPosX(ImGui::GetWindowWidth() - 3.0f * bw - 2.0f * ImGui::GetStyle().ItemSpacing.x - ImGui::GetStyle().WindowPadding.x);
@@ -3440,8 +5030,12 @@ int main(int argc, char **argv)
         ImGui::EndDisabled();
 
         ImGui::End();
+        g_part10603 = "ImGui drawing"; // port 10603
         ps2x::imgui::end();
+        g_part10603 = "end of frame"; // port 10603: swap, frame wait, events and controllers (window layer)
         EndDrawing();
+        g_part10603 = "loop top (input, tabs)"; // port 10603
+        ++g_frames10603;
     }
 
     ps2x::imgui::shutdown();

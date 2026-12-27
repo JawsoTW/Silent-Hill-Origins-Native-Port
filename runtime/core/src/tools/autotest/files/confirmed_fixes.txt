@@ -1,0 +1,263 @@
+# port 12601: the confirmed fixes (from the GitHub CHANGELOG + fixes the tester confirmed since), one per line: <port> <what it fixed>
+# sho_autotest fixseed finds each one's log line in a real run and writes the fix checks from them
+1017 Level Select, including boss jumps (boss rush).
+2200 One script, nothing to install
+2201 One script, nothing to install
+2300 Controller vibration.
+2400 Saves are plain numbered files (1.sav, 2.sav …) in the saves folder, with no memory card l
+2401 The save list scrolls with no limit, "Create New Save" first, with menu sounds.
+2500 Walls with broken lighting smoothed (sanitarium stairway).
+2600 Skip the intro logos.
+2701 Graphics Mode PS2 / PSP / Recommended; flashlight PS2 / PSP / Enhanced; shadow resolution 
+3020 PSP flashlight, shadows and Travis/item models, set in their own PC Settings page.
+3022 Language change in PC Settings switches the text at once.
+3023 Language change in PC Settings switches the text at once.
+3030 PSP flashlight, shadows and Travis/item models, set in their own PC Settings page.
+3031 Graphics Mode PS2 / PSP / Recommended; flashlight PS2 / PSP / Enhanced; shadow resolution 
+3070 Graphics Mode PS2 / PSP / Recommended; flashlight PS2 / PSP / Enhanced; shadow resolution 
+3071 Graphics Mode PS2 / PSP / Recommended; flashlight PS2 / PSP / Enhanced; shadow resolution 
+3101 Game files are read from the ISO by PC code; no emulated disc drive for files.
+3103 Game files are read from the ISO by PC code; no emulated disc drive for files.
+3106 Rebindable controls for keyboard, mouse and controller, in the launcher's Controls tab and
+3107 Rebindable controls for keyboard, mouse and controller, in the launcher's Controls tab and
+3400 The PSP tool is a single exe; no Python needed.
+3401 The PSP tool is a single exe; no Python needed.
+3402 Pause screen shows the keyboard quit key.
+3500 The PSP tool is a single exe; no Python needed.
+3501 The PSP tool is a single exe; no Python needed.
+3600 Graphics Mode PS2 / PSP / Recommended; flashlight PS2 / PSP / Enhanced; shadow resolution 
+3800 AppImage with a "Launcher or Play?" prompt.
+3801 AppImage with a "Launcher or Play?" prompt.
+4100 The PSP tool is a single exe; no Python needed.
+4101 The PSP tool is a single exe; no Python needed.
+4200 Rebindable controls for keyboard, mouse and controller, in the launcher's Controls tab and
+4201 Full keyboard and mouse in every menu, including inventory, map, elevator and puzzles.
+4300 Full keyboard and mouse in every menu, including inventory, map, elevator and puzzles.
+4301 Full keyboard and mouse in every menu, including inventory, map, elevator and puzzles.
+4405 Floating pickups put back on the ground.
+4420 PSP flashlight, shadows and Travis/item models, set in their own PC Settings page.
+4600 Sidewalks and ledges you could fall through fixed (the PS2's small vector programs now run
+4700 Game maths (float rounding and compares) behave exactly like the PS2's processor.
+4701 Game maths (float rounding and compares) behave exactly like the PS2's processor.
+4801 Movies are decoded on the PC, with a native movie player; no stutter on the Konami logo.
+4822 Movies are decoded on the PC, with a native movie player; no stutter on the Konami logo.
+4823 Movies are decoded on the PC, with a native movie player; no stutter on the Konami logo.
+4825 Movies are decoded on the PC, with a native movie player; no stutter on the Konami logo.
+4840 Game timers run off a clock the port keeps itself, not the operating system's.
+4841 Game timers run off a clock the port keeps itself, not the operating system's.
+4862 Level Select, including boss jumps (boss rush).
+5102 Menu cursor sounds keep working after quitting to the main menu.
+5104 Menu cursor sounds keep working after quitting to the main menu.
+5300 Faster start-up
+5301 Faster start-up
+5302 The FPS counter (Insert) shows graphics memory too.
+5521 Fog streak across the screen fixed; close-up pictures (memos, doors, drawings) no longer g
+5523 Fog streak across the screen fixed; close-up pictures (memos, doors, drawings) no longer g
+5525 Fog streak across the screen fixed; close-up pictures (memos, doors, drawings) no longer g
+5526 Fog streak across the screen fixed; close-up pictures (memos, doors, drawings) no longer g
+5560 Start-up crash fixed (about 1 in 4 starts).
+5564 Start-up crash fixed (about 1 in 4 starts).
+5611 The FPS counter (Insert) shows graphics memory too.
+5617 Inventory item photos no longer black.
+6002 Game maths (float rounding and compares) behave exactly like the PS2's processor.
+6201 Faster full builds (unity batches, shared headers).
+6202 Faster full builds (unity batches, shared headers).
+6300 Accolades show the right picture; Travis's shadow stays under him.
+6301 Accolades show the right picture; Travis's shadow stays under him.
+6503 Controllers on Linux and Steam through SDL3.
+6507 Linux build fills the game folder
+6600 Graphics card choice by name, and the game picks the fast card by default on laptops with 
+6602 Fullscreen choice
+6615 Fullscreen choice
+6616 Fullscreen choice
+6629 Optional Tracy profiler build (set TRACY=1).
+6661 Graphics card choice by name, and the game picks the fast card by default on laptops with 
+6700 Render distance. New setting NORMAL / X2 / X3 / ZONE
+7000 Items in sinks and on cars stay where the game puts them; all items checked against their 
+7001 No black triangle on some items when picking them up.
+7002 Items in sinks and on cars stay where the game puts them; all items checked against their 
+7004 Button presses no longer stick when pausing or picking up.
+7100 The last 20 game logs are kept in logs\backup.
+7200 Button prompts for quick-time "tap" moments match your controller.
+7201 A big inventory stays smooth, and item pictures no longer go missing or repeat.
+7202 Reloading a gun no longer moves the cursor to another gun or changes how it looks.
+7203 Items lying in dark torch-lit rooms (e.g. the sanitarium otherworld laundry) are no longer
+7204 The staff lounge note is lit only by the flashlight beam.
+7206 The save list scrolls with no limit, "Create New Save" first, with menu sounds.
+7207 Mouse pointer hides while you play and comes back when you move it; panel pointer matches 
+7208 Mouse pointer hides while you play and comes back when you move it; panel pointer matches 
+7209 Items lying in dark torch-lit rooms (e.g. the sanitarium otherworld laundry) are no longer
+7211 Button prompts for quick-time "tap" moments match your controller.
+7215 The staff lounge note is lit only by the flashlight beam.
+7300 Menus keep their own shape and are drawn as large as the window allows; gameplay always fi
+7305 Menus keep their own shape and are drawn as large as the window allows; gameplay always fi
+7306 Menus keep their own shape and are drawn as large as the window allows; gameplay always fi
+7307 Inventory STATUS picture shows again at any window size.
+7308 Inventory STATUS picture shows again at any window size.
+7400 Pick the game disc easily
+7402 Exes carry plain placeholder icons; Import Icons takes the real ones from your own disc, w
+7404 Exes carry plain placeholder icons; Import Icons takes the real ones from your own disc, w
+7500 Cooler lid in hospital room 204 lit like the rest of the room; soft model edges blended li
+7501 Cooler lid in hospital room 204 lit like the rest of the room; soft model edges blended li
+7602 The window never waits for a load to finish before drawing.
+7606 Character models are converted once, before play, and kept in a cache on disk, so nothing 
+7607 Controllers are read on one thread only, which removed input hiccups.
+7608 All shaders are built at start-up, before the save check, so there are no shader hitches i
+7612 Room fog no longer drops out for a moment outdoors.
+7617 Character models are converted once, before play, and kept in a cache on disk, so nothing 
+7647 Fixed the slow and sometimes ignored pause
+7654 Fixed the outdoor hitches
+7700 Launcher always copied. The build now copies launcher.exe and the PSP tool every time, so 
+7920 PSP import from the build folder. Everything Import PSP Files needs now lives in build\pc\
+7940 Rebindable controls for keyboard, mouse and controller, in the launcher's Controls tab and
+8000 Anti-aliasing and upscaling. New settings under Resolution
+8001 Anti-aliasing and upscaling. New settings under Resolution
+8002 SMAA and FSR sharpness
+8003 Size readout
+8004 FSR is a little cheaper
+8005 FSR ULTRA QUALITY
+8006 FSR is a little cheaper
+8007 Film grain setting moved
+8111 Character posing on the graphics card (OpenGL)
+8127 No more outdoor blinks from the screen refresh timer firing in the middle of a frame.
+8128 Freeze fixes
+8132 Freeze fixes
+8133 Freeze fixes
+8134 Burning house cutscene no longer freezes when it plays to the end (Alessa pickup). The out
+8146 Burning house cutscene no longer freezes when it plays to the end (Alessa pickup). The out
+8147 Fire, effects and 2D drawn in fewer draws
+8148 Fire, effects and 2D drawn in fewer draws
+8149 Fire, effects and 2D drawn in fewer draws
+8150 Fire, effects and 2D drawn in fewer draws
+8151 Solid surfaces depth-tested before the lit shader runs, with that program built at boot (n
+8152 Solid surfaces depth-tested before the lit shader runs, with that program built at boot (n
+8153 A long window stall no longer skips part of a cutscene.
+8154 Solid surfaces depth-tested before the lit shader runs, with that program built at boot (n
+8161 Fire, effects and 2D drawn in fewer draws
+8164 Fire, effects and 2D drawn in fewer draws
+8166 Fire, effects and 2D drawn in fewer draws
+8501 First step of a fully native Vulkan renderer
+8609 Save list scrolling fixed
+8610 Mouse lines up on the save screen
+8611 Mouse lines up on the save screen
+8700 Arena memory in plain C
+8701 Arena memory in plain C
+8702 Arena memory in plain C
+8800 Version number shown in the launcher (next to PC SETTINGS) and in the bottom-right corner 
+8801 The launcher keeps the game up to date. When it opens, it checks this repository's GitHub 
+8802 Version number shown in the launcher (next to PC SETTINGS) and in the bottom-right corner 
+8803 Test-only switches for trying the updater without a real release (update.ini
+8804 The launcher keeps the game up to date. When it opens, it checks this repository's GitHub 
+8805 Test-only switches for trying the updater without a real release (update.ini
+8806 Each platform updates from its own file
+8809 Each platform updates from its own file
+8810 Version number Beta 0.901.
+8901 No more CPU wait for the black-picture check
+9000 Name, copy and delete saves. On a save in the save / load list, Square (X on an Xbox pad, 
+9001 Button prompts on the save screen
+9004 Button prompts on the save screen
+9100 PC Settings split into Video and Graphics pages
+9201 Coloured menu text keeps its colour
+9202 PSP GEOMETRY props lit right in torch-lit rooms
+9203 Mirror rooms faster
+9205 Coloured menu text keeps its colour
+9206 Coloured words match the text around them
+9207 Menu highlight colour changes at once when you scroll, instead of fading over a third of a
+9208 Save / load screen text is bold and black, matching the weight of the red current line.
+9300 Shaders are built before play, with a "getting the graphics ready" screen
+9303 Shaders are built before play, with a "getting the graphics ready" screen
+9304 Shaders are built before play, with a "getting the graphics ready" screen
+9305 Shaders are built before play, with a "getting the graphics ready" screen
+9306 Shaders are built before play, with a "getting the graphics ready" screen
+9307 Shaders are built before play, with a "getting the graphics ready" screen
+9308 Shaders are built before play, with a "getting the graphics ready" screen
+9312 Shaders build on the game's first loading screen
+9313 Shaders build on the game's first loading screen
+9314 Shaders build on the game's first loading screen
+9315 Shaders build on the game's first loading screen
+9316 Shaders build on the game's first loading screen
+9317 Shaders build on the game's first loading screen
+9318 Shaders build on the game's first loading screen
+9319 Shaders no longer rebuilt in play after short runs
+9320 Model cache keeps frame order
+9322 Shader copies in use are kept (no program 17 rebuilds)
+9400 Saving is fully native
+9500 Sound is fully native
+9501 Sound is fully native
+9502 No freeze when pausing or skipping a cutscene
+9506 Radio static, heartbeat and fading sounds are back
+9600 3D goes straight to the PC renderer
+9601 Textures found faster
+9602 OpenGL state kept by the game instead of asked of the driver (about 25 questions fewer per
+9603 PSP GEOMETRY props lit right in torch-lit rooms
+9604 Menus with the PS2 graphics-chip front end off
+9605 The emulated PS2 graphics chip's front end is off by default
+9606 PSP GEOMETRY props lit right in torch-lit rooms
+9607 Moved pieces keep the room's lighting
+9609 Moved pieces keep the room's lighting
+9612 The game's vblank work finishes in its own turn
+9613 RECOMMENDED graphics preset leaves PSP GEOMETRY off.
+9614 PSP GEOMETRY rooms no longer go black
+9615 PSP GEOMETRY rooms no longer go black
+9616 PSP GEOMETRY rooms no longer go black
+9617 Room 205's door handle looks like room 206's (PS2 BUG FIXES)
+9618 PSP GEOMETRY rooms no longer go black
+9619 Room 205's door handle looks like room 206's (PS2 BUG FIXES)
+9623 Room 205's door handle looks like room 206's (PS2 BUG FIXES)
+9624 OpenGL state kept by the game instead of asked of the driver (about 25 questions fewer per
+9700 Much less memory used
+9702 Much less memory used
+9703 Much less memory used
+9704 Much less memory used
+9705 Much less memory used
+9706 Much less memory used
+9707 Much less memory used
+9708 Much less memory used
+9709 Much less memory used
+9710 Much less memory used
+9711 Much less memory used
+9712 Much less memory used
+9713 Game heap and malloc native
+9714 Game heap and malloc native
+9715 Game heap and malloc native
+9850 Disc reading fully native
+9900 Faster calls between game functions
+9901 Faster calls between game functions
+9902 Faster calls between game functions
+9903 Faster calls between game functions
+9950 Fewer draw calls
+9951 Fewer draw calls
+9952 Fewer draw calls
+9953 Fewer draw calls
+9970 Job system
+9971 Job system
+9972 Job system
+9973 Job system
+9980 CPU time log by thread and part (log only).
+9990 Torch rooms need less GPU work
+9999 Native Vulkan renderer
+10000 Japanese switches without a restart
+10001 Japanese switches without a restart
+10002 Japanese switches without a restart
+10003 Japanese switches without a restart
+10100 Mirror rooms faster
+10221 Flashlight dot on Travis's chest stays with him
+10223 Flashlight glow stays pinned to Travis
+10224 Flashlight glow stays pinned to Travis
+10300 The intro road has fog like the town streets
+10400 Launcher no longer stutters while it checks for updates
+10500 Native Vulkan renderer
+10501 Native Vulkan renderer
+10502 Native Vulkan renderer
+10503 Native Vulkan renderer
+10504 Native Vulkan renderer
+10505 Native Vulkan renderer
+10506 Native Vulkan renderer
+10507 Native Vulkan renderer
+10600 Controllers work in the launcher again
+10601 The launcher's controller buttons line shows again
+10602 ROG Ally touch screen works in the launcher
+10801 No more seams in the burning house floor (PS2 BUG FIXES)
+10808 No more seams in the burning house floor (PS2 BUG FIXES)
+10809 No more seams in the burning house floor (PS2 BUG FIXES)
+11020 Automatic test rides the elevator

@@ -19,6 +19,7 @@
 001d1018_Startup4_1D1018.cpp
 001ea090_BuildNodeTree.cpp
 001f39e0_DrawNodeTree.cpp
+002023c0_OperatorNewTagged_2023C0.cpp
 00225388_RegisterEnginePlugins225388.cpp
 00225798_RwEngineRegisterPlugin.cpp
 00226438_FrameDestroyRecurse.cpp

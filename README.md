@@ -16,15 +16,18 @@ An unofficial, fan-made native PC port of **Silent Hill: Origins** (PS2, SLUS-21
   > ⚠️ **Experimental:** Vulkan and DirectX 9 are still experimental and may show graphics glitches, crashes or slowdowns. OpenGL is the most tested choice.
 - **Smooth frame pacing:** the game keeps its original 30 frames a second while the PC draws smooth in-between frames, up to your monitor's refresh rate. A PSP pacing choice runs the game itself at 60.
 - **Any resolution and aspect ratio:** windowed, borderless or exclusive fullscreen; gameplay fills the whole window, menus keep their shape with plain black around them, and a 4:3 mode follows the game's own 4:3 layout.
-- **Image quality:** anti-aliasing (FXAA, SMAA, SSAA 1.5x / 2x), FSR upscaling with a sharpness setting, render scale, and a render distance setting for less pop-in outdoors.
-- **Graphics modes:** PS2, PSP or Recommended. The flashlight can be PS2, PSP or Enhanced, with shadow resolution and distance settings.
+- **Image quality:** anti-aliasing (FXAA, SMAA, SSAA 1.5x / 2x), FSR upscaling with a sharpness setting, render scale, and a Clarity setting for the 3D world.
+- **Presets:** one PRESET setting: PS2, PSP, HANDHELD, BALANCED or HIGH. The flashlight can be PS2, PSP or Enhanced, with shadow resolution and distance settings.
+- **New graphics options:** weather (falling ash and blood rain), colour grading, HDR (Vulkan), new fog looks and ground fog, ambient occlusion, reflections, texture filtering, surface detail, model rounding, cutscene depth of field and field of view. Most are off by default.
+- **New ways to play:** New Game difficulty (NORMAL, HARD, EXTREME 1-10), New Game Plus, Boss Rush, Survival, a music player, a model viewer, and a Randomizer tab in the launcher with shareable seeds.
+- **Mods:** drop a mod's folder into the `mods` folder; the launcher's Mods tab turns mods on and off.
 - **PSP extras (optional):** import files from your own PSP copy for PSP rooms, models, props and sounds.
   > ⚠️ **Experimental:** PSP mode and the PSP extras are still a work in progress. Some things may look wrong or not work yet.
 - **Bug Fixes toggle:** fixes for bugs in the original game, which you can turn off for a pure PS2 experience.
 - **Controls:** Xbox and PlayStation pads, plus full keyboard and mouse in every menu. Button icons switch on their own to match what you're using (PlayStation, Xbox or keyboard keys in your keyboard layout). Every control can be changed on the in-game Controls page or in the launcher.
 - **Languages:** English, French, Italian, German, Spanish and Japanese, all from your own disc. The game's text uses new open-licence look-alike fonts.
 - **Updates:** the launcher checks for new releases when it opens and can update the game in place with **Update now**, without touching your saves, settings or PSP files. The version is shown in the launcher and on the main menu.
-- **Quality of life:** skip intro logos, plain save files with no memory card limit, numbered log backups, and a launcher with every setting.
+- **Quality of life:** skip intro logos, plain save files with no memory card limit, save backups, separate music / effects / cutscene volume, bigger subtitles with a dark box, numbered log backups, and a launcher with every setting.
 
 ## Installation
 
@@ -67,8 +70,9 @@ The full list, grouped by area, is in [CHANGELOG.md](CHANGELOG.md). Highlights:
 - Smooth in-between frames over the game's 30 frames a second (PS2 pacing), or PSP pacing at 60.
 - Any resolution, windowed, borderless or exclusive fullscreen; gameplay always fills the window.
 - 16:9 widescreen, or a 4:3 mode that uses the game's own 4:3 menu layout; plain black outside the picture.
-- Anti-aliasing (FXAA, SMAA, SSAA), FSR upscaling and sharpness, render distance.
-- Graphics Mode PS2, PSP or Recommended; flashlight PS2, PSP or Enhanced.
+- Anti-aliasing (FXAA, SMAA, SSAA), FSR upscaling and sharpness, Clarity.
+- One PRESET setting (PS2, PSP, HANDHELD, BALANCED, HIGH); flashlight PS2, PSP or Enhanced.
+- Weather, colour grading, HDR, fog looks, ambient occlusion, reflections, depth of field and field of view.
 - No hitches from loading, shaders or model conversion: models are prepared once and cached, shaders are built at start-up.
 - Much lower memory and graphics memory use than the first versions.
 
@@ -81,7 +85,9 @@ The full list, grouped by area, is in [CHANGELOG.md](CHANGELOG.md). Highlights:
 - Save messages written for PC (save data, not memory cards).
 - Controller vibration and a quit key hint on the pause screen.
 - Option to skip the intro logos.
-- Level Select with boss jumps (boss rush).
+- Level Select with boss jumps.
+- New Game difficulty, New Game Plus, Boss Rush, Survival, music player, model viewer and a Randomizer.
+- Mods from the `mods` folder, with a Mods tab in the launcher.
 
 ## Building
 
@@ -128,13 +134,13 @@ The old HD fonts and HD main-menu words were made from the game's own letters, s
 
 ## Status
 
-The game is playable start to finish. Remaining bugs are being fixed from playthroughs. Work in progress: a fully native Vulkan renderer, more of the drawing moved to the graphics card, and lower memory use. Planned after that: a plain-C cleanup of the hand-written code, mod support, and possible handheld ports.
+The game is playable start to finish. Remaining bugs are being fixed from playthroughs. Work in progress: ray traced / outdoor sun shadows and more of the drawing moved to the graphics card. Planned after that: a plain-C cleanup of the hand-written code and possible handheld ports.
 
 ## Credits and thanks
 This project stands on the work of these open-source projects:
 - **[PS2Recomp](https://github.com/ran-j/PS2Recomp)** (ran-j): the static recompiler the port started from. It got the game running on PC first, and its runtime was the base the native code grew from before the project moved off it.
 - **[librw](https://github.com/aap/librw)** (aap): the open RenderWare reimplementation that does all the game's 3D and 2D drawing.
-- **[SDL3](https://github.com/libsdl-org/SDL)**: window, input, controllers, audio, and SDL_GPU for the Vulkan renderer (DirectX 9 uses the project's own layer).
+- **[SDL3](https://github.com/libsdl-org/SDL)**: window, input, controllers and audio (the renderers are the project's own, on a shared drawing base).
 - **[glslang](https://github.com/KhronosGroup/glslang)** and **[SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross)** (Khronos): shader compiling for Vulkan.
 - **[FFmpeg](https://ffmpeg.org/)**: playback of the game's MPEG-2 movies.
 - **[Dear ImGui](https://github.com/ocornut/imgui)** (Omar Cornut): the launcher and debug panels.

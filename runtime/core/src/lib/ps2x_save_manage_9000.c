@@ -548,6 +548,32 @@ void sm9000Hint(const Sm9000Names *names, char *out, int size)
         snprintf(out, (size_t)size, "%s Name, Copy, Delete", faceName(names, names ? names->optionsFace : 2));
 }
 
+/* port 13000: the hint's two button sets apart ("<accept> Confirm" and "<options> Edit"), for placing each one
+ * (ps2x_save_hint_13000.h); 0 = no two sets (9004 off, or a mode is up) */
+int sm9000HintParts(const Sm9000Names *names, char *confirm, char *edit, int size)
+{
+    if (size <= 0)
+        return 0;
+    confirm[0] = 0;
+    edit[0] = 0;
+    char whole[64];
+    sm9000Hint(names, whole, (int)sizeof whole);
+    const char *e = getenv("PS2X_9004_OFF");
+    if (!whole[0] || (e && e[0] == '1'))
+        return 0;
+    if (!glyphsOn() && names && names->keyboardLast)
+    {
+        snprintf(confirm, (size_t)size, "Enter: Confirm");
+        snprintf(edit, (size_t)size, "Tab: Edit");
+    }
+    else
+    {
+        snprintf(confirm, (size_t)size, "%s Confirm", faceName(names, names ? names->acceptFace : 0));
+        snprintf(edit, (size_t)size, "%s Edit", faceName(names, names ? names->optionsFace : 2));
+    }
+    return 1;
+}
+
 /* ---- names on disk ---- */
 static void namePath(const char *dir, unsigned number, char *out, size_t size)
 {

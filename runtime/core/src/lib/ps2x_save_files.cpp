@@ -27,11 +27,14 @@
 // saves=card in sho_pc.ini (or PS2X_SAVES=card) leaves all of this off: the emulated card as before (the reference).
 // [saves] lines in sho_run.log say what happens.
 
+#include <atomic> // port 11021
 #include "ps2_runtime.h"
 #include "runtime/ps2_memory.h"
+#include "native/ps2x_savebak_12500.h" // port 12500: SAVE BACKUPS (plain C setting)
 
 #include <algorithm>
 #include <cctype>
+#include <chrono> // port 12500
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -57,6 +60,10 @@ void ps2xWarmWait7608(); // gfx/ps2x_gfx_ogl.cpp (port 7608)
 // (RunSteps_1515F8 / CheckState_151C28). Its first call now waits first (7606's pre-convert, then 7608's shaders), so
 // the game stays on its loading screen with 9312's bar while they build; mcCheck's wait then finds nothing left.
 // PS2X_9318_OFF=1: as before (the wait in mcCheck only)
+// port 11021 (test runs 013-015, 12-23: every spot logged one "[hang] no frame for 5-10 s" at boot, its call chain
+// ending in 0x1521C0 = this wait): set while the game is held here on purpose, so the hang watchdog (ps2_runtime.cpp)
+// doesn't count it as a hang. PS2X_11021_OFF=1: counted as before
+std::atomic<int> g_ps2xBootHold11021{0};
 namespace
 {
     PS2Runtime::GameFunction g_saveCheckStart9318 = nullptr;
@@ -67,10 +74,12 @@ namespace
         {
             s_held = true;
             std::fprintf(stderr, "[saves] port 9318: the game waits on its loading screen, before the save check starts\n");
+            g_ps2xBootHold11021.store(1, std::memory_order_relaxed); // (port 11021)
             const char *e = std::getenv("PS2X_7606_WAIT_OFF");
             if (!(e && *e == '1'))
                 ps2xLibrwPreconvertWait7606();
             ps2xWarmWait7608();
+            g_ps2xBootHold11021.store(0, std::memory_order_relaxed);
         }
         g_saveCheckStart9318(rdram, ctx, rt);
     }
@@ -257,6 +266,41 @@ namespace
         return !ec;
     }
 
+    // port 12500 (12-24: "save backups"): SAVE BACKUPS. Before a save file is written over, the one there now
+    // is copied to <saves>\backups\<name>_1.sav, the older copies moved down one (_2 .. _<keep>), the oldest past
+    // <keep> dropped. A save writes its file several times in a row (the save, its icon.sys, its icon): only the
+    // first write in 60 s keeps a copy, so the copy is the save as it was before this save. root.sav, a new file and
+    // OFF keep nothing. Copies, never moves: the save itself is written as before.
+    void backupBefore12500(const fs::path &path)
+    {
+        const int keep = ps2xSaveBak12500Keep();
+        std::error_code ec;
+        if (keep <= 0 || path.filename() == "root.sav" || !fs::is_regular_file(path, ec))
+            return;
+        const fs::path dir = path.parent_path() / "backups";
+        const std::string stem = path.stem().string();
+        auto nth = [&](int i) { return dir / (stem + "_" + std::to_string(i) + ".sav"); };
+        const fs::path first = nth(1);
+        if (fs::exists(first, ec))
+        {
+            const auto age = fs::file_time_type::clock::now() - fs::last_write_time(first, ec);
+            if (!ec && age < std::chrono::seconds(60) && age > -std::chrono::seconds(60))
+                return; // the same save's next file: its backup is already kept
+        }
+        fs::create_directories(dir, ec);
+        fs::remove(nth(keep), ec); // the oldest kept one goes (only the count asked for is ever moved)
+        for (int i = keep - 1; i >= 1; --i)
+            if (fs::exists(nth(i), ec))
+                fs::rename(nth(i), nth(i + 1), ec);
+        ec.clear();
+        fs::copy_file(path, first, fs::copy_options::overwrite_existing, ec);
+        if (!ec)
+            fs::last_write_time(first, fs::file_time_type::clock::now(), ec); // (the copy's age = when it was kept)
+        log(std::string("port 12500: ") + (ec ? "could not keep a backup of " + path.filename().string() + " (" + ec.message() + ")"
+                                                : "kept " + path.filename().string() + " as backups\\" + first.filename().string() +
+                                                      " (" + std::to_string(keep) + " copies kept)"));
+    }
+
     void saveFolder(const Folder &f)
     {
         std::vector<uint8_t> out;
@@ -280,6 +324,7 @@ namespace
             out.insert(out.end(), file.data.begin(), file.data.end());
         }
         const fs::path path = state().dir / hostName(f.name);
+        backupBefore12500(path); // port 12500: the copy there now kept first (SAVE BACKUPS)
         if (writeFileAtomic(path, out))
             log("wrote " + path.filename().string() + " (" + (f.name.empty() ? "/" : f.name) + ", " +
                 std::to_string(f.files.size()) + " files, " + std::to_string(out.size()) + " bytes)");

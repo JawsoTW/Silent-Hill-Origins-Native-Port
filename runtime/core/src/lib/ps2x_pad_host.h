@@ -15,3 +15,6 @@ float ps2xPadAxis(int pad, int raylibAxis);
 // port 7910: what kind of controller is in this slot, for BUTTON ICONS = AUTO: 0 none, 1 PlayStation (SDL3's PS3 / PS4 /
 // PS5 types; through Steam Input too, which reports the real pad), 2 Xbox or anything else (generic pads, Switch, ...)
 int ps2xPadKind(int pad);
+// port 11200: vibrate a Steam Controller that SDL3 reads itself (no Steam): small / large motor 0-255 as the game's
+// DualShock 2 motors after VIBRATION STRENGTH. Called by PadRumble.cpp's worker; other controllers: nothing happens
+void ps2xPadRumbleSdl11200(unsigned small, unsigned large);

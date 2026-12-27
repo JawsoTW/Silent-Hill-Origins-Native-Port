@@ -1,6 +1,8 @@
 #include "Common.h"
 #include "System.h"
 #include "../../native/ps2x_mem_9700.h" // port 9713
+#include "../../native/ps2x_heaproom_11405.h" // port 11405
+#include "../../native/ps2x_limits_12100.h" // port 12100
 
 namespace
 {
@@ -26,6 +28,11 @@ namespace
         g_heapWindowEnd9713 = base + size;
         std::cerr << "[mem] port 9713: the game heap is guest 0x" << std::hex << base << "-0x" << (base + size)
                   << " in the window (was 0x" << lowBase << "-0x" << lowEnd << " in PS2 RAM)" << std::dec << std::endl;
+        // port 11405: no PS2 limit on the heap: it may grow through the rest of the window, opened as it grows
+        ps2xHeapSet11405(rdram, base, size, PS2X_WINDOW_SIZE_9711);
+        // port 12100: the old range in PS2 RAM is empty now: the runtime's own heap gets it
+        if (g_ps2xLimits12100)
+            runtime->addGuestHeapRange12100(lowBase, lowEnd);
         return base;
     }
 }
@@ -621,7 +628,8 @@ namespace ps2_syscalls
         uint32_t heapEnd9713 = 0u;
         if (g_heapWindowEnd9713 != 0u && rdram)
             std::memcpy(&heapEnd9713, rdram + 0x687544u, 4);
-        const uint32_t ret = heapEnd9713 >= PS2_RAM_SIZE ? g_heapWindowEnd9713
+        const uint32_t room11405 = ps2xHeapLimit11405(); // port 11405: the heap's end as the window is opened now
+        const uint32_t ret = heapEnd9713 >= PS2_RAM_SIZE ? (room11405 ? room11405 : g_heapWindowEnd9713)
                              : runtime                   ? runtime->guestOwnHeapLimit()
                                                          : kDefaultGuestHeapEnd;
 

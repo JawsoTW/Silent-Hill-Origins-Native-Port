@@ -21,6 +21,7 @@
 // and makes no OpenGL objects (PS2 rasters and plain geometry only).
 #include <cstdint>
 #include "ps2x_debug_tools.h" // port 6405: repeated diagnostic lines only with debug\sho_debug.dll
+#include "native/ps2x_rubble_14700.h" // port 14700
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -62,6 +63,7 @@ std::string ps2xUserDir(); // ps2_runtime.cpp (0112; port 7606: model_cache next
 #include "native/ps2x_jobs_9970.h" // port 9971: posing on the worker threads
 #include "sho_arena.hpp"            // port 9972: the posing scratch from the thread's own arena
 #include "native/ps2x_cpu_9980.h"   // port 9980: CPU time by part (draw list recording, taking the game frame)
+#include "native/ps2x_round_11780.h" // port 11780: MODEL ROUNDING (plain C)
 // port 5910 (ps2x_mem_count_5910.cpp): librw's memory functions, counted
 void *ps2xRwMalloc5910(size_t n, uint32_t hint);
 void *ps2xRwRealloc5910(void *p, size_t n, uint32_t hint);
@@ -275,6 +277,7 @@ bool threeFrames()
     return !kOld;
 }
 const DrawFrame &pickedFrame() { return g_pick == 2 ? g_drawPrev2 : g_pick == 1 ? g_drawPrev : g_drawLast; }
+void pin11500OnSwap(); // port 11500 (below): the picture being drawn keeps its game frame
 std::atomic<uint64_t> g_drawSwaps{0};
 bool framePairOn()
 {
@@ -871,6 +874,7 @@ void ps2xLibrwNoteCameraWorld(const uint8_t *rdram, uint32_t camera)
             g_tagCur = 0u;
             g_drawSwaps.fetch_add(1u, std::memory_order_relaxed);
             g_drawSwapNs = now;
+            pin11500OnSwap(); // port 11500
         }
     }
     {
@@ -2114,6 +2118,19 @@ std::string ps2xLibrwRasterName(uint32_t raster)
     auto it = g_rasterNames.find(raster);
     return it != g_rasterNames.end() ? it->second : std::string();
 }
+// port 12419: the same name copied into a string the caller keeps (no new string each time); false: not known ("")
+bool ps2xLibrwRasterNameInto(uint32_t raster, std::string &out)
+{
+    std::lock_guard<std::mutex> lock(g_rasterMutex);
+    auto it = g_rasterNames.find(raster);
+    if (it == g_rasterNames.end())
+    {
+        out.clear();
+        return false;
+    }
+    out.assign(it->second);
+    return true;
+}
 
 void ps2xLibrwPreviewLights(std::vector<Ps2xLibrwPreviewLight> &out) // sho patch 0143
 {
@@ -2426,13 +2443,42 @@ static Interp7662 interpState7662Now()
 // the picked frame (a copy) with the older one's places blended in
 void blendFrame7662(const DrawFrame &o, DrawFrame &f, float a)
 {
+    // port 12432: the frame before's records are found by key in a sorted list kept by the window thread (searched by
+    // halves; the first record of a key wins, as the map's emplace kept it), not a hash map made with one entry per
+    // record every in-between frame (Ally run 140 call chains #2). Same records found. PS2X_12432_OFF=1: the map.
+    static const bool s_on12432 = [] {
+        const char *e = std::getenv("PS2X_12432_OFF");
+        return !(e && e[0] == '1');
+    }();
     std::unordered_map<uint64_t, size_t> at;
-    at.reserve(o.recs.size() * 2u);
+    static thread_local std::vector<std::pair<uint64_t, size_t>> t_sorted12432;
     auto keyOf = [](const DrawRec &r) {
         return (static_cast<uint64_t>(r.atomic) << 32) ^ static_cast<uint64_t>(r.offscreen ? (r.camera | 1u) : 0u);
     };
-    for (size_t i = 0; i < o.recs.size(); ++i)
-        at.emplace(keyOf(o.recs[i]), i);
+    std::vector<std::pair<uint64_t, size_t>> &sorted12432 = t_sorted12432;
+    if (s_on12432)
+    {
+        sorted12432.clear();
+        sorted12432.reserve(o.recs.size());
+        for (size_t i = 0; i < o.recs.size(); ++i)
+            sorted12432.emplace_back(keyOf(o.recs[i]), i);
+        std::sort(sorted12432.begin(), sorted12432.end()); // (by key, then record: the first of a key comes first)
+    }
+    else
+    {
+        at.reserve(o.recs.size() * 2u);
+        for (size_t i = 0; i < o.recs.size(); ++i)
+            at.emplace(keyOf(o.recs[i]), i);
+    }
+    auto recordBefore = [&](uint64_t key) -> size_t { // the frame before's record with that key, or ~0
+        if (s_on12432)
+        {
+            auto lo = std::lower_bound(sorted12432.begin(), sorted12432.end(), std::make_pair(key, size_t(0)));
+            return lo != sorted12432.end() && lo->first == key ? lo->second : ~size_t(0);
+        }
+        auto it = at.find(key);
+        return it != at.end() ? it->second : ~size_t(0);
+    };
     // port 9973 (the job system): each model's in-between place, bones, face weights and shadow camera depend only
     // on its own record and its record in the frame before, so the records are shared over 9970's worker threads in
     // runs of 32 (the window thread works too); the counts are added up after. Same numbers as one after another.
@@ -2442,10 +2488,10 @@ void blendFrame7662(const DrawFrame &o, DrawFrame &f, float a)
         float tmp[16];
         do
         {
-            auto it = at.find(keyOf(r));
-            if (it == at.end())
+            const size_t before = recordBefore(keyOf(r)); // port 12432
+            if (before == ~size_t(0))
                 break;
-            const DrawRec &q = o.recs[it->second];
+            const DrawRec &q = o.recs[before];
             if (q.geo != r.geo || q.hasHier != r.hasHier || q.numBones != r.numBones)
                 break;
             if (!blendPlace7662(q.ltm, r.ltm, a, tmp))
@@ -2537,6 +2583,71 @@ void log7662()
     g_pictures7662 = g_blended7662 = g_snapped7662 = g_noOlder7662 = g_cut7662 = 0;
 }
 } // namespace
+// port 11500 (12-23, Linux Vulkan play-through: "blinking models during cutscenes", "blinking model during last
+// boss fight and during Travis' mother fight"). The 12-20 log: port 10223 "taken again mid-picture (new game frame)"
+// 100-240 times every 30 s in the theatre, motel, mother's room and the cult (frame-rate set rooms), with camera cuts
+// in the same 30 s. Each window picture picks one handed-over game frame (g_pick: 0 newest, 1 the one before, 2 the
+// one before that) and takes the camera from it at its start. When the game handed over a new frame while the picture
+// was still being drawn, the three kept frames moved down one place, but g_pick stayed the same number, so the models,
+// bones and torch read after that came from the NEWER frame while the camera was the older one: after a camera cut or
+// a jump (cutscenes, boss moves) the models stood where the next shot puts them, seen from the last shot's camera, for
+// one picture: the blink. Now a hand-over moves the picture's pick with its frame (0 -> 1, 1 -> 2) and keeps 10223's
+// in-between state for it, so a whole picture is one game frame. A frame that was already the oldest (2) can't be kept
+// (the next newer one is used, as before; counted). Plain C. PS2X_11500_OFF=1: as before
+namespace // (port 11500: with its declaration above)
+{
+static int on11500(void)
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *e = std::getenv("PS2X_11500_OFF");
+        on = (e && e[0] == '1') ? 0 : 1;
+        std::fprintf(stderr, "[librw] port 11500: a picture keeps its own game frame when a new one comes in while it is drawn%s\n",
+                     on ? " (PS2X_11500_OFF=1: off)" : " - OFF (PS2X_11500_OFF)");
+    }
+    return on;
+}
+static unsigned long long g_kept11500 = 0ull, g_lost11500 = 0ull, g_noBlend11500 = 0ull;
+static int64_t g_logNs11500 = 0;
+// under g_drawMutex, right after a hand-over (the kept frames have just moved down one place)
+void pin11500OnSwap()
+{
+    if (!on11500() || !framePairOn()) // (without frame pairs the picture always draws the newest)
+        return;
+    if (g_pick < 2)
+    {
+        ++g_pick;
+        g_pickPrev = true;
+        ++g_kept11500;
+    }
+    else
+        ++g_lost11500;
+    if (on10223() && g_pic10223.valid)
+    {
+        g_pic10223.swaps = g_drawSwaps.load(std::memory_order_relaxed);
+        g_pic10223.pick = g_pick;
+        if (g_pic10223.ip.older == &g_drawPrev)
+            g_pic10223.ip.older = &g_drawPrev2; // (the frame before it moved down with it)
+        else if (g_pic10223.ip.older != nullptr)
+        {
+            g_pic10223.ip.active = false; // (the frame before the oldest is gone: the models drawn as handed over)
+            g_pic10223.ip.older = nullptr;
+            ++g_noBlend11500;
+        }
+    }
+    const int64_t now = nowNs();
+    if (g_logNs11500 == 0)
+        g_logNs11500 = now;
+    if (now - g_logNs11500 > 30'000'000'000ll && (g_kept11500 | g_lost11500))
+    {
+        g_logNs11500 = now;
+        std::fprintf(stderr, "[librw] port 11500: last 30 s: %llu pictures kept their game frame through a hand-over, %llu could not (their frame was the oldest), %llu drawn without the in-between blend\n",
+                     g_kept11500, g_lost11500, g_noBlend11500);
+        g_kept11500 = g_lost11500 = g_noBlend11500 = 0ull;
+    }
+}
+} // namespace (port 11500)
 // port 10223: called once at the start of each window picture, before the camera, torch and models are read
 void ps2xLibrwPictureBegin10223()
 {
@@ -2563,6 +2674,111 @@ void ps2xLibrwPictureBegin10223()
         g_picTaken10223 = g_picUsed10223 = g_picRetaken10223 = 0;
     }
 }
+// port 10221 (12-18 after 10219/10220: "There is like a dot that is attached to the light itself as well"; the
+// flare's 2D hidden and the diamond off, that dot stays and still runs ahead). Im3D draws (the game's own 3D sprites
+// and quads) are handed out as the picked game frame made them, in the world, with no in-between blending, while the
+// torch, Travis and the camera are blended (7662): anything the game draws at the torch is a game frame ahead. Now an
+// Im3D draw whose middle is within 0.6 units of the picked frame's torch is moved by the torch's own in-between step
+// (the drawn torch minus the picked frame's torch). Log: the first 16 such draws (caller, texture, size) and a count
+// every 600 pictures. TEST PS2X_10221_HIDE=1 (glow_dot_hide.bat): those draws left out. PS2X_10221_OFF=1: as before
+namespace
+{
+int on10221()
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *e = std::getenv("PS2X_10221_OFF");
+        on = (e && e[0] == '1') ? 0 : 1;
+        const char *h = std::getenv("PS2X_10221_HIDE");
+        if (h && h[0] == '1')
+            on = 2;
+        std::fprintf(stderr, "[librw] port 10221: Im3D draws at the torch moved with the drawn torch%s\n",
+                     on == 2 ? " - TEST: left out (PS2X_10221_HIDE=1)" : on ? " (PS2X_10221_OFF=1: off)" : " - OFF (PS2X_10221_OFF)");
+    }
+    return on;
+}
+unsigned long long g_pics10221 = 0, g_near10221 = 0, g_moved10221 = 0, g_hidden10221 = 0;
+int g_lines10221 = 0;
+} // namespace
+
+bool ps2xLibrwPreviewIm3D(std::vector<Ps2xLibrwPreviewIm3D> &out)
+{
+    std::lock_guard<std::mutex> lock(g_drawMutex);
+    out = g_pick == 2 ? g_im3dPrev2 : g_pickPrev ? g_im3dPrev : g_im3dLast; // (sho patch 0295; port 2149)
+    const int m10221 = on10221();
+    const DrawFrame &f = pickedFrame();
+    if (m10221 && f.torchValid[0] && !out.empty())
+    {
+        const float *T = f.torchLtm[0] + 12;
+        float step[3] = {0.0f, 0.0f, 0.0f};
+        const Interp7662 ip = interpState7662();
+        if (ip.active && ip.older && ip.older->torchValid[0])
+        {
+            float t[16];
+            if (blendPlace7662(ip.older->torchLtm[0], f.torchLtm[0], ip.a, t))
+                step[0] = t[12] - T[0], step[1] = t[13] - T[1], step[2] = t[14] - T[2];
+        }
+        ++g_pics10221;
+        std::vector<Ps2xLibrwPreviewIm3D> kept;
+        if (m10221 == 2)
+            kept.reserve(out.size());
+        for (Ps2xLibrwPreviewIm3D &d : out)
+        {
+            const size_t nv = d.pos.size() / 3u;
+            bool near = false;
+            if (nv != 0u)
+            {
+                float c[3] = {0.0f, 0.0f, 0.0f}, r2 = 0.0f;
+                for (size_t i = 0; i < nv; ++i)
+                    for (int k = 0; k < 3; ++k)
+                        c[k] += d.pos[i * 3u + k];
+                for (int k = 0; k < 3; ++k)
+                    c[k] /= float(nv);
+                for (size_t i = 0; i < nv; ++i)
+                {
+                    const float dx = d.pos[i * 3u] - c[0], dy = d.pos[i * 3u + 1] - c[1], dz = d.pos[i * 3u + 2] - c[2];
+                    r2 = std::max(r2, dx * dx + dy * dy + dz * dz);
+                }
+                const float dx = c[0] - T[0], dy = c[1] - T[1], dz = c[2] - T[2];
+                near = dx * dx + dy * dy + dz * dz < 0.6f * 0.6f && r2 < 2.0f * 2.0f; // (not a whole-room sheet)
+                if (near)
+                {
+                    ++g_near10221;
+                    if (g_lines10221 < 16)
+                    {
+                        ++g_lines10221;
+                        std::fprintf(stderr, "[librw] port 10221: Im3D at the torch: caller 0x%x texture '%s' %zu corners, %.2f units from the torch, "
+                                             "size %.2f, blend %d/%d, z write %d test %d, in-between step %.3f %.3f %.3f\n",
+                                     d.caller, d.texture.c_str(), nv, std::sqrt(dx * dx + dy * dy + dz * dz), std::sqrt(r2), d.srcBlend,
+                                     d.dstBlend, d.zWrite ? 1 : 0, d.zTest ? 1 : 0, step[0], step[1], step[2]);
+                    }
+                }
+            }
+            if (near && m10221 == 2)
+            {
+                ++g_hidden10221;
+                continue;
+            }
+            if (near && (step[0] != 0.0f || step[1] != 0.0f || step[2] != 0.0f))
+            {
+                for (size_t i = 0; i < nv; ++i)
+                    for (int k = 0; k < 3; ++k)
+                        d.pos[i * 3u + k] += step[k];
+                ++g_moved10221;
+            }
+            if (m10221 == 2)
+                kept.push_back(std::move(d));
+        }
+        if (m10221 == 2)
+            out.swap(kept);
+        if (g_pics10221 % 600u == 0u)
+            std::fprintf(stderr, "[librw] port 10221: %llu pictures, Im3D draws at the torch %llu, moved %llu, left out %llu\n",
+                         g_pics10221, g_near10221, g_moved10221, g_hidden10221);
+    }
+    return true;
+}
+
 // port 8109: the game frame the window's in-between pictures are on (changes once per game frame), 0 without 7662
 uint64_t ps2xLibrwPictureTag8109()
 {
@@ -2743,111 +2959,6 @@ void ps2xLibrwPreviewDrawnWorlds(std::vector<uint32_t> &out, bool &everSeen)
     std::sort(out.begin(), out.end());
 }
 
-// port 10221 (12-18 after 10219/10220: "There is like a dot that is attached to the light itself as well"; the
-// flare's 2D hidden and the diamond off, that dot stays and still runs ahead). Im3D draws (the game's own 3D sprites
-// and quads) are handed out as the picked game frame made them, in the world, with no in-between blending, while the
-// torch, Travis and the camera are blended (7662): anything the game draws at the torch is a game frame ahead. Now an
-// Im3D draw whose middle is within 0.6 units of the picked frame's torch is moved by the torch's own in-between step
-// (the drawn torch minus the picked frame's torch). Log: the first 16 such draws (caller, texture, size) and a count
-// every 600 pictures. TEST PS2X_10221_HIDE=1 (glow_dot_hide.bat): those draws left out. PS2X_10221_OFF=1: as before
-namespace
-{
-int on10221()
-{
-    static int on = -1;
-    if (on < 0)
-    {
-        const char *e = std::getenv("PS2X_10221_OFF");
-        on = (e && e[0] == '1') ? 0 : 1;
-        const char *h = std::getenv("PS2X_10221_HIDE");
-        if (h && h[0] == '1')
-            on = 2;
-        std::fprintf(stderr, "[librw] port 10221: Im3D draws at the torch moved with the drawn torch%s\n",
-                     on == 2 ? " - TEST: left out (PS2X_10221_HIDE=1)" : on ? " (PS2X_10221_OFF=1: off)" : " - OFF (PS2X_10221_OFF)");
-    }
-    return on;
-}
-unsigned long long g_pics10221 = 0, g_near10221 = 0, g_moved10221 = 0, g_hidden10221 = 0;
-int g_lines10221 = 0;
-} // namespace
-
-bool ps2xLibrwPreviewIm3D(std::vector<Ps2xLibrwPreviewIm3D> &out)
-{
-    std::lock_guard<std::mutex> lock(g_drawMutex);
-    out = g_pick == 2 ? g_im3dPrev2 : g_pickPrev ? g_im3dPrev : g_im3dLast; // (sho patch 0295; port 2149)
-    const int m10221 = on10221();
-    const DrawFrame &f = pickedFrame();
-    if (m10221 && f.torchValid[0] && !out.empty())
-    {
-        const float *T = f.torchLtm[0] + 12;
-        float step[3] = {0.0f, 0.0f, 0.0f};
-        const Interp7662 ip = interpState7662();
-        if (ip.active && ip.older && ip.older->torchValid[0])
-        {
-            float t[16];
-            if (blendPlace7662(ip.older->torchLtm[0], f.torchLtm[0], ip.a, t))
-                step[0] = t[12] - T[0], step[1] = t[13] - T[1], step[2] = t[14] - T[2];
-        }
-        ++g_pics10221;
-        std::vector<Ps2xLibrwPreviewIm3D> kept;
-        if (m10221 == 2)
-            kept.reserve(out.size());
-        for (Ps2xLibrwPreviewIm3D &d : out)
-        {
-            const size_t nv = d.pos.size() / 3u;
-            bool near = false;
-            if (nv != 0u)
-            {
-                float c[3] = {0.0f, 0.0f, 0.0f}, r2 = 0.0f;
-                for (size_t i = 0; i < nv; ++i)
-                    for (int k = 0; k < 3; ++k)
-                        c[k] += d.pos[i * 3u + k];
-                for (int k = 0; k < 3; ++k)
-                    c[k] /= float(nv);
-                for (size_t i = 0; i < nv; ++i)
-                {
-                    const float dx = d.pos[i * 3u] - c[0], dy = d.pos[i * 3u + 1] - c[1], dz = d.pos[i * 3u + 2] - c[2];
-                    r2 = std::max(r2, dx * dx + dy * dy + dz * dz);
-                }
-                const float dx = c[0] - T[0], dy = c[1] - T[1], dz = c[2] - T[2];
-                near = dx * dx + dy * dy + dz * dz < 0.6f * 0.6f && r2 < 2.0f * 2.0f; // (not a whole-room sheet)
-                if (near)
-                {
-                    ++g_near10221;
-                    if (g_lines10221 < 16)
-                    {
-                        ++g_lines10221;
-                        std::fprintf(stderr, "[librw] port 10221: Im3D at the torch: caller 0x%x texture '%s' %zu corners, %.2f units from the torch, "
-                                             "size %.2f, blend %d/%d, z write %d test %d, in-between step %.3f %.3f %.3f\n",
-                                     d.caller, d.texture.c_str(), nv, std::sqrt(dx * dx + dy * dy + dz * dz), std::sqrt(r2), d.srcBlend,
-                                     d.dstBlend, d.zWrite ? 1 : 0, d.zTest ? 1 : 0, step[0], step[1], step[2]);
-                    }
-                }
-            }
-            if (near && m10221 == 2)
-            {
-                ++g_hidden10221;
-                continue;
-            }
-            if (near && (step[0] != 0.0f || step[1] != 0.0f || step[2] != 0.0f))
-            {
-                for (size_t i = 0; i < nv; ++i)
-                    for (int k = 0; k < 3; ++k)
-                        d.pos[i * 3u + k] += step[k];
-                ++g_moved10221;
-            }
-            if (m10221 == 2)
-                kept.push_back(std::move(d));
-        }
-        if (m10221 == 2)
-            out.swap(kept);
-        if (g_pics10221 % 600u == 0u)
-            std::fprintf(stderr, "[librw] port 10221: %llu pictures, Im3D draws at the torch %llu, moved %llu, left out %llu\n",
-                         g_pics10221, g_near10221, g_moved10221, g_hidden10221);
-    }
-    return true;
-}
-
 std::string ps2xLibrwPreviewDarkZone() // sho patch 0218
 {
     std::lock_guard<std::mutex> lock(g_seenMutex);
@@ -2878,6 +2989,57 @@ uint32_t ps2xLibrwPreviewDarkNormal9202() // port 9202: the normal level of the 
 // and the raylib preview alike: they share this converted world), never models. PS2 BUG FIXES off: the PS2's normals
 // as they are. PS2X_LIBRW_SMOOTH_WALLS=1 / 0: on / off whatever the setting. F9: smooth_walls
 bool ps2xPs2FixesOn(); // (ps2_runtime.cpp, sho patch 0156)
+// port 14700 (PS2 BUG FIXES; 12-26: the rubble yard dark spot is "just like a hole in the geometry"): the town
+// level (to_ca / to_ca_r) has a cliff panel and a road shard baked black and an L-shaped crack with no triangles at the
+// collapsed pavement corner (and its copy by RubbleCam05), the same on the PS2 and PSP discs. The black corners take
+// the lit level's colour next to them and the cracks get their missing triangles (native/ps2x_rubble_14700.c, plain C),
+// once per converted level world, so every renderer draws the fixed world. Worlds without these spots are untouched.
+// PS2X_14700_OFF=1, or PS2 BUG FIXES off: as the disc has it.
+void ps2xLibrwRubbleFix14700(Ps2xLibrwPreviewWorld &w)
+{
+    static const bool off = []
+    {
+        const char *e = std::getenv("PS2X_14700_OFF");
+        const bool o = e && e[0] == '1';
+        std::fprintf(stderr, "[fixes] port 14700: rubble yard holes and black spots filled%s\n", o ? " - OFF" : "");
+        return o;
+    }();
+    if (off || !ps2xPs2FixesOn() || w.meshes.empty())
+        return;
+    std::vector<Ps2xRubbleMesh14700> v(w.meshes.size());
+    for (size_t i = 0; i < w.meshes.size(); ++i)
+    {
+        Ps2xLibrwPreviewMesh &m = w.meshes[i];
+        const size_t n = m.pos.size() / 3u;
+        Ps2xRubbleMesh14700 &r = v[i];
+        r.texture = m.texture.c_str();
+        r.pos = m.pos.data();
+        r.uv = m.uv.size() >= n * 2u ? m.uv.data() : nullptr;
+        r.rgba = m.rgba.size() >= n * 4u ? m.rgba.data() : nullptr;
+        r.n = n;
+        r.usable = (!m.seeThrough && m.prelit && r.rgba && n >= 3u) ? 1 : 0;
+    }
+    const int recoloured = ps2xRubble14700Recolor(v.data(), v.size());
+    Ps2xRubbleTri14700 tris[16];
+    const int made = ps2xRubble14700Fill(v.data(), v.size(), tris, 16);
+    for (int t = 0; t < made; ++t) // (v's pointers aren't used past here: the vectors may grow)
+    {
+        Ps2xLibrwPreviewMesh &m = w.meshes[static_cast<size_t>(tris[t].mesh)];
+        const size_t n = m.pos.size() / 3u;
+        const bool hasUv = m.uv.size() >= n * 2u, hasNrm = m.nrm.size() == m.pos.size();
+        m.pos.insert(m.pos.end(), tris[t].pos, tris[t].pos + 9);
+        m.rgba.insert(m.rgba.end(), tris[t].rgba, tris[t].rgba + 12);
+        if (hasUv)
+            m.uv.insert(m.uv.end(), tris[t].uv, tris[t].uv + 6);
+        if (hasNrm)
+            for (int k = 0; k < 3; ++k)
+                m.nrm.insert(m.nrm.end(), tris[t].nrm, tris[t].nrm + 3);
+        ++w.triangles;
+    }
+    if (recoloured || made)
+        std::fprintf(stderr, "[fixes] port 14700: world 0x%x: %d black corners recoloured, %d crack triangles added\n",
+                     static_cast<unsigned>(w.guest), recoloured, made);
+}
 namespace
 {
 std::atomic<int> g_smoothWallsOn{-1};
@@ -2889,6 +3051,9 @@ void ps2xLibrwSmoothWallsStats(int &on, size_t &changed, size_t &total) // (F9)
     changed = g_smoothWallsChanged.load();
     total = g_smoothWallsTotal.load();
 }
+#include "native/ps2x_smooth_12406.h" // port 12406
+#include "native/ps2x_texnames_12416.h" // port 12416
+void ps2xLibrwFloating15020(Ps2xLibrwPreviewWorld &w); // port 15020 (ps2_runtime.cpp)
 void ps2xLibrwSmoothWalls(Ps2xLibrwPreviewWorld &w)
 {
     static const int kEnv = []
@@ -2908,6 +3073,26 @@ void ps2xLibrwSmoothWalls(Ps2xLibrwPreviewWorld &w)
         return std::cos(deg * 3.14159265f / 180.0f);
     }();
     const float kSameFace = 0.866f; // 30 degrees
+    if (ps2xSmooth12406On()) // port 12406: the same smoothing with a few big arrays (no small list per point)
+    {
+        std::vector<ShoSmoothMesh12406> ms(w.meshes.size());
+        for (size_t mi = 0; mi < w.meshes.size(); ++mi)
+        {
+            Ps2xLibrwPreviewMesh &m = w.meshes[mi];
+            ms[mi].pos = m.pos.data();
+            ms[mi].nrm = m.nrm.size() == m.pos.size() ? m.nrm.data() : nullptr;
+            ms[mi].floats = m.pos.size();
+        }
+        size_t changed = 0, total = 0;
+        if (ps2xSmooth12406(ms.data(), ms.size(), kKeepCos, kSameFace, &changed, &total))
+        {
+            g_smoothWallsChanged = changed;
+            g_smoothWallsTotal = total;
+            std::fprintf(stderr, "[librw] PS2 BUG FIXES: %zu of %zu normals of level 0x%x smoothed to the wall they sit on (port 2500, 12406)\n",
+                         changed, total, w.guest);
+            return;
+        }
+    }
     struct Tri { float n[3]; float area; };
     std::vector<std::vector<Tri>> tris(w.meshes.size());
     // the triangles' winding: levels are drawn with back faces culled (0174), so it's one way all over; which way round
@@ -3071,7 +3256,20 @@ struct Capture
     uint32_t caught = 0;                 // bytes of waited reads taken from inflate
     uint32_t readRet = 0, readSp = 0;    // sho patch 0124: where the read in progress returns to, and its sp
     int atReturn = 0;                    // sho patch 0124: waited reads taken when they got back to their caller
+    uint32_t head12422 = 0;              // port 12422: room kept at the front of bytes for the chunk header (0 or 12)
 };
+
+// port 12422: a stream load's read bytes are gathered behind 12 bytes kept for the chunk header, in a list that starts
+// at 64 KB, so the finished chunk is handed over as it is (no second copy, no list regrown from nothing for every
+// load). PS2X_12422_OFF=1: gathered from empty and copied behind a new header, as before.
+static bool ps2xOn12422()
+{
+    static const bool on = [] {
+        const char *e = std::getenv("PS2X_12422_OFF");
+        return !(e && e[0] == '1');
+    }();
+    return on;
+}
 
 // what step 2 draws from: the librw objects made for one guest object
 struct Converted
@@ -3461,6 +3659,8 @@ bool start(void *window = nullptr)
     else if (ps2x::gfxvk::on()) // port 8503: native VULKAN: librw's OpenGL answered by the shared renderer base on Vulkan
         gl3::ps2xGetProc = pxrGlProc;
 #endif
+    if (pxrGlBaseOn10510()) // port 10510: OPENGL through the shared base too: librw's OpenGL answered by its front end
+        gl3::ps2xGetProc = pxrGlProc;
     EngineOpenParams params{};
     params.window = &s_window;
     params.width = 0;
@@ -3868,6 +4068,29 @@ bool PS2FixPipelines(Atomic *a)
     return false;
 }
 
+// port 13500 (12-25 Ally runs 086-090, 9320 check "models were converted again every run"; puzzle_elevator:
+// "a clump of 120235 bytes not kept: it didn't read back the same: clump 0 atomic 3: pipeline 0 -> 1"): 7606's
+// read-back put each atomic's pipeline back from its geometry alone (fixAtomics7606: skin data -> skin pipeline,
+// else none). convertAtomic's early return below leaves an atomic whose geometry is no longer PS2 data (already
+// un-instanced through another atomic sharing it, or never PS2 data) with the pipeline it had (none), skin data or
+// not, so such a skinned atomic is drawn with no pipeline when converted, but got the skin pipeline when read back:
+// the check failed and the model was converted again at every start. Now each atomic's pipeline as converted
+// (none / skin) is saved after its clump and put back exactly (an atomic with any other pipeline isn't kept), so the
+// cached model is drawn as the converted one; the cache format is 3 -> 4 (one more full pre-convert, ~10 s, into a
+// new folder). PS2X_13500_OFF=1: as before (format 3, pipelines guessed from the geometry)
+bool on13500()
+{
+    static const bool v = []
+    {
+        const char *e = std::getenv("PS2X_13500_OFF");
+        const bool on = !(e && *e == '1');
+        std::fprintf(stderr, "[librw] port 13500: model_cache keeps each atomic's pipeline as converted %s\n",
+                     on ? "(on)" : "(off: PS2X_13500_OFF=1, pipelines guessed from the geometry)");
+        return on;
+    }();
+    return v;
+}
+thread_local std::vector<Geometry *> t_done13500; // (port 13500, log only) geometries un-instanced on this thread
 void convertAtomic(Atomic *a, Totals &t)
 {
     t.atomics++;
@@ -3878,7 +4101,17 @@ void convertAtomic(Atomic *a, Totals &t)
         return;
     }
     if (!g || !(g->flags & Geometry::NATIVE) || !g->instData || g->instData->platform != PLATFORM_PS2)
+    {
+        static std::atomic<int> s_seen13500{0}; // port 13500: which case it is (first 10)
+        if (g && !(g->flags & Geometry::NATIVE) && Skin::get(g) && a->pipeline != skinGlobals.pipelines[platform] &&
+            s_seen13500.fetch_add(1) < 10)
+            std::fprintf(stderr, "[librw] port 13500: a skinned atomic left with %s pipeline: its geometry %s\n",
+                         a->pipeline ? "another" : "no",
+                         std::find(t_done13500.begin(), t_done13500.end(), g) != t_done13500.end()
+                             ? "was un-instanced through another atomic sharing it"
+                             : "isn't PS2 data");
         return;
+    }
     t.ps2++;
     bool skinned = Skin::get(g) != nil;
     if (!a->pipeline || a->pipeline->platform != PLATFORM_PS2)
@@ -3891,6 +4124,9 @@ void convertAtomic(Atomic *a, Totals &t)
         return;
     }
     a->uninstance();
+    if (t_done13500.size() > 4096u) // (port 13500, log only)
+        t_done13500.clear();
+    t_done13500.push_back(g);
     for (auto &r : t_matRestore9614) // port 9614: the materials' own pipelines back after the un-instance
         r.first->pipeline = r.second;
     t_matRestore9614.clear();
@@ -4252,7 +4488,12 @@ bool on7615()
     return v;
 }
 // port 9616: 2 -> 3 (9616 changes how mixed level sectors convert: everything is converted once more)
-constexpr uint32_t kFormat7606 = 3u;            // bump when the saved form or the conversion changes
+// port 13500: 3 -> 4 (each atomic's pipeline saved after its clump); PS2X_13500_OFF=1 keeps 3. A function, not a
+// constant, so the switch is read (and its line printed) after start-up, not before the log is open
+uint32_t format7606() // bump when the saved form or the conversion changes
+{
+    return on13500() ? 4u : 3u;
+}
 // port 9615 (12-17 1:49 AM CT after 9614: "the psp geometry still has the black spots ... the butcher shop"): 1 -> 2.
 // 9614 changed convertAtomic, but the level was read back from model_cache as converted before it (the folder is named
 // by this number, 7617, not by the build), so 9614 never ran. A new number: everything is converted once more at the
@@ -4366,7 +4607,7 @@ Key7606 key7606(Kind kind, const std::vector<uint8_t> &bytes)
     std::vector<uint8_t> c(bytes.begin() + 12, bytes.end());
     canon7606(c.data(), c.data() + c.size(), false, 0);
     Hash7606 h;
-    h.word(kFormat7606);
+    h.word(format7606());
     h.word(k.kind);
     h.word(U32(bytes.data()) | (static_cast<uint64_t>(U32(bytes.data() + 8)) << 32)); // id, version
     h.word(c.size());
@@ -4385,14 +4626,14 @@ const std::string &dir7606()
         // port 7617 (12-09 streaming pipeline, step 2: no conversion while playing): the folder was named by this
         // file's build time, so every build that recompiled the bridge let the whole cache go and converted it all
         // again (and the runtime misses kept for next time were lost at the next build). Now it is named by the
-        // converter's version: kFormat7606 (BUMP IT when convertBody / convertAtomic / worldToClumps / the saved
+        // converter's version: format7606() (BUMP IT when convertBody / convertAtomic / worldToClumps / the saved
         // form change) and librw's own version. PS2X_7617_OFF=1: by build time, as before
         static const bool off7617 = [] { const char *e = std::getenv("PS2X_7617_OFF"); return e && *e == '1'; }();
         char stampBuf[64];
-        std::snprintf(stampBuf, sizeof stampBuf, "converter %u, librw %x", kFormat7606, static_cast<unsigned>(rw::version));
+        std::snprintf(stampBuf, sizeof stampBuf, "converter %u, librw %x", format7606(), static_cast<unsigned>(rw::version));
         const char *stamp = off7617 ? __DATE__ " " __TIME__ : stampBuf;
         h.bytes(reinterpret_cast<const uint8_t *>(stamp), std::strlen(stamp));
-        h.word(kFormat7606);
+        h.word(format7606());
         char sub[32];
         std::snprintf(sub, sizeof sub, "%016llx", static_cast<unsigned long long>(h.fin1()));
         const std::string root = ps2xUserDir7606() + "model_cache/";
@@ -4655,6 +4896,39 @@ void fixAtomics7606(Clump *cl)
             a->pipeline = Skin::get(g) ? skinGlobals.pipelines[platform] : nil;
     }
 }
+// port 9320 (12-20, Vulkan autotest run 008 on the Ally: motel_butcher stops ~1 s at every load, its 380 KB model
+// converted again each time; 16 clumps in every room log "didn't read back the same: clump 0: its frames"): librw
+// writes a clump's frames parent first with each frame's siblings in their order (makeFrameList), and reads them back
+// putting each one in FRONT of its parent's children (Frame::addChild, rw::streamAppendFrames = 0), so any frame with
+// two or more children comes back with them in reverse order; 7606's check compares the frame tree in order, so
+// every such model failed it and was never kept. The children read back are put back in their written order here
+// (the same as librw with streamAppendFrames = 1, without changing that global, which the game's own loads on other
+// threads read). PS2X_9320_OFF=1: as before (such models converted at every load)
+void childrenInOrder9320(Frame *f, int depth)
+{
+    for (; f && depth < 256; f = f->next)
+    {
+        Frame *rev = nullptr;
+        for (Frame *c = f->child; c;)
+        {
+            Frame *next = c->next;
+            c->next = rev;
+            rev = c;
+            c = next;
+        }
+        f->child = rev;
+        childrenInOrder9320(f->child, depth + 1);
+    }
+}
+bool off9320()
+{
+    static const bool v = []
+    {
+        const char *e = std::getenv("PS2X_9320_OFF");
+        return e && *e == '1';
+    }();
+    return v;
+}
 bool readClumps7606(const uint8_t *p, const uint8_t *end, uint32_t n, std::vector<Clump *> &out)
 {
     for (uint32_t i = 0; i < n; ++i)
@@ -4671,9 +4945,28 @@ bool readClumps7606(const uint8_t *p, const uint8_t *end, uint32_t n, std::vecto
         s.close();
         if (!c)
             return false;
+        if (!off9320())
+            childrenInOrder9320(c->getFrame(), 0); // (port 9320)
         fixAtomics7606(c);
         out.push_back(c);
         p += len;
+        if (on13500()) // port 13500: the atomics' pipelines as converted
+        {
+            if (end - p < 4)
+                return false;
+            const uint32_t na = U32(p);
+            p += 4;
+            if (na != static_cast<uint32_t>(c->countAtomics()) || static_cast<size_t>(end - p) < size_t(na) * 4u)
+                return false;
+            FORLIST(lnk, c->atomics)
+            {
+                const uint32_t code = U32(p);
+                p += 4;
+                if (code > 1u)
+                    return false;
+                Atomic::fromClump(lnk)->pipeline = code ? skinGlobals.pipelines[platform] : nil;
+            }
+        }
     }
     return true;
 }
@@ -4691,7 +4984,7 @@ void saveBody7606(void *arg)
     ConvertJob &j = *sj.job;
     Saved7606 sv;
     sv.put64(kMagic7606);
-    sv.put32(kFormat7606);
+    sv.put32(format7606());
     sv.put32(sj.key.kind);
     sv.put64(sj.key.a);
     sv.put64(sj.key.b);
@@ -4716,6 +5009,20 @@ void saveBody7606(void *arg)
         }
         sv.put32(static_cast<uint32_t>(b.size()));
         sv.data.insert(sv.data.end(), b.begin(), b.end());
+        if (on13500()) // port 13500: each atomic's pipeline as converted (none 0 / skin 1)
+        {
+            sv.put32(static_cast<uint32_t>(cl->countAtomics()));
+            FORLIST(lnk, cl->atomics)
+            {
+                const Atomic *a = Atomic::fromClump(lnk);
+                if (a->pipeline != nil && a->pipeline != skinGlobals.pipelines[platform])
+                {
+                    sj.why = "an atomic has a pipeline the cache can't keep (port 13500)";
+                    return;
+                }
+                sv.put32(a->pipeline ? 1u : 0u);
+            }
+        }
     }
     // read back and compared
     Converted back;
@@ -4793,7 +5100,7 @@ void loadBody7606(void *arg)
         return;
     std::memcpy(&tail, end - 8, 8);
     end -= 8;
-    if (tail != ~kMagic7606 || !g64(magic) || magic != kMagic7606 || !g32(fmt) || fmt != kFormat7606 || !g32(kind) ||
+    if (tail != ~kMagic7606 || !g64(magic) || magic != kMagic7606 || !g32(fmt) || fmt != format7606() || !g32(kind) ||
         kind != lj.key.kind || !g64(a) || !g64(b) || a != lj.key.a || b != lj.key.b || !g32(len) || len != lj.key.len ||
         !g32(flags) || !g32(skipped))
         return;
@@ -4858,7 +5165,119 @@ struct Stats7606
 } g_stats7606;
 // (under g_mutex, on the helper thread) the job converted: from model_cache when it's there, else converted and saved.
 // false: librw crashed (as runGuarded)
+// port 11780: MODEL ROUNDING (ps2x_round_11780.c): a character's geometry (skinned, one shape, normals, no faces'
+// mouth shapes) rounded once as it loads, after the model cache (which keeps the PS2's shapes, so the option can
+// change), before anything is drawn from it. librw's own arrays are made again at the new size: the old vertices stay
+// first, as they were; the triangles become lists (no strips) and the meshes are built again from them
+void round11780Geo(Geometry *g, int level)
+{
+    Skin *skin = g ? Skin::get(g) : nil;
+    if (!g || !skin || (g->flags & Geometry::NATIVE) || !(g->flags & Geometry::NORMALS) || g->numMorphTargets != 1 ||
+        !g->morphTargets || !g->morphTargets[0].vertices || !g->morphTargets[0].normals || !g->triangles ||
+        g->numTriangles < 1 || g->numVertices < 3 || g->numTexCoordSets > PS2X_ROUND11780_MAX_UV ||
+        !skin->indices || !skin->weights || skin->rleSize != 0 || skin->numMeshes != 0 || skin->platformData ||
+        (g_dmorphOffset >= 0 && dmorphOf(g) != nullptr))
+        return;
+    std::vector<uint16_t> tris(static_cast<size_t>(g->numTriangles) * 3u), mats(static_cast<size_t>(g->numTriangles));
+    for (int32 t = 0; t < g->numTriangles; ++t)
+    {
+        for (int k = 0; k < 3; ++k)
+            tris[3u * t + k] = g->triangles[t].v[k];
+        mats[t] = g->triangles[t].matId;
+    }
+    Ps2xRound11780In in{};
+    in.numVerts = g->numVertices;
+    in.numTris = g->numTriangles;
+    in.numUv = g->numTexCoordSets;
+    in.pos = &g->morphTargets[0].vertices[0].x;
+    in.nrm = &g->morphTargets[0].normals[0].x;
+    for (int s = 0; s < g->numTexCoordSets; ++s)
+        in.uv[s] = &g->texCoords[s][0].u;
+    in.rgba = (g->flags & Geometry::PRELIT) && g->colors ? &g->colors[0].red : nullptr;
+    in.bones = skin->indices;
+    in.weights = skin->weights;
+    in.tris = tris.data();
+    in.mat = mats.data();
+    Ps2xRound11780Out out{};
+    if (!ps2xRound11780Build(&in, level, &out))
+        return;
+    const int32 oldVerts = g->numVertices, oldTris = g->numTriangles;
+    // librw's geometry arrays (triangles, colours and uvs are one block; the morph target is resized) at the new size
+    rwFree(g->triangles);
+    g->triangles = nil;
+    g->colors = nil;
+    for (int s = 0; s < 8; ++s)
+        g->texCoords[s] = nil;
+    g->numVertices = out.numVerts;
+    g->numTriangles = out.numTris;
+    g->allocateData();
+    std::memcpy(&g->morphTargets[0].vertices[0].x, out.pos, sizeof(float) * 3u * size_t(out.numVerts));
+    std::memcpy(&g->morphTargets[0].normals[0].x, out.nrm, sizeof(float) * 3u * size_t(out.numVerts));
+    for (int s = 0; s < g->numTexCoordSets; ++s)
+        std::memcpy(&g->texCoords[s][0].u, out.uv[s], sizeof(float) * 2u * size_t(out.numVerts));
+    if (out.rgba && g->colors)
+        std::memcpy(&g->colors[0].red, out.rgba, 4u * size_t(out.numVerts));
+    for (int32 t = 0; t < out.numTris; ++t)
+    {
+        for (int k = 0; k < 3; ++k)
+            g->triangles[t].v[k] = out.tris[3u * t + k];
+        g->triangles[t].matId = out.mat[t];
+    }
+    // the skin's bones and weights at the new size (its bones' matrices and used list kept)
+    {
+        uint8 *oldData = skin->data;
+        std::vector<uint8> used(skin->usedBones ? skin->usedBones : nullptr, skin->usedBones ? skin->usedBones + skin->numUsedBones : nullptr);
+        std::vector<float> inv(skin->inverseMatrices ? skin->inverseMatrices : nullptr,
+                               skin->inverseMatrices ? skin->inverseMatrices + 16u * size_t(skin->numBones) : nullptr);
+        const int32 numWeights = skin->numWeights;
+        skin->init(skin->numBones, skin->numUsedBones, out.numVerts);
+        if (skin->usedBones && !used.empty())
+            std::memcpy(skin->usedBones, used.data(), used.size());
+        if (skin->inverseMatrices && !inv.empty())
+            std::memcpy(skin->inverseMatrices, inv.data(), inv.size() * sizeof(float));
+        std::memcpy(skin->indices, out.bones, 4u * size_t(out.numVerts));
+        std::memcpy(skin->weights, out.weights, sizeof(float) * 4u * size_t(out.numVerts));
+        skin->numWeights = numWeights;
+        skin->findNumWeights(out.numVerts);
+        rwFree(oldData);
+    }
+    ps2xRound11780Free(&out);
+    g->flags &= ~Geometry::TRISTRIP;
+    g->buildMeshes();
+    g->calculateBoundingSphere();
+    static std::atomic<unsigned> s_done{0};
+    const unsigned n = ++s_done;
+    if (n <= 10u || n % 200u == 0u)
+        std::fprintf(stderr, "[librw] port 11780: a model rounded (%s): %d vertices -> %d, %d triangles -> %d (%u so far)\n",
+                     ps2xRound11780MenuName(level), (int)oldVerts, (int)g->numVertices, (int)oldTris, (int)g->numTriangles, n);
+}
+void round11780(Converted &c)
+{
+    const int level = ps2xRound11780Wanted();
+    if (level <= 0 || c.kind != Kind::Clump)
+        return;
+    std::unordered_set<Geometry *> done;
+    for (Clump *cl : c.clumps)
+    {
+        if (!cl)
+            continue;
+        FORLIST(lnk, cl->atomics)
+        {
+            Atomic *a = Atomic::fromClump(lnk);
+            if (a && a->geometry && done.insert(a->geometry).second)
+                round11780Geo(a->geometry, level);
+        }
+    }
+}
+bool convertOrLoadInner11780(ConvertJob &job, bool live);
 bool convertOrLoad7606(ConvertJob &job, bool live)
+{
+    const bool r = convertOrLoadInner11780(job, live);
+    if (r && live && job.ok) // port 11780: the game's own loads (not the pre-convert's, which only fills the cache)
+        round11780(job.out);
+    return r;
+}
+bool convertOrLoadInner11780(ConvertJob &job, bool live)
 {
     const auto t0 = std::chrono::steady_clock::now();
     const bool cacheable = on7606() && job.kind != Kind::TexDict && job.bytes && job.bytes->size() >= 24u;
@@ -4992,6 +5411,9 @@ struct Prescan7606
     std::string stamp;
 } g_pre7606;
 std::atomic<bool> g_preDone7606{false};
+// port 12700: PSP settings switched while playing lay SH.ARC out again: the pre-convert goes through it once more (the
+// models it has done before are only checked), on the helper thread at its next quiet moment, as at the start
+std::atomic<bool> g_preAgain12700{false};
 std::atomic<int64_t> g_lastWorldMs7606{0};
 int64_t nowMs7606()
 {
@@ -5001,7 +5423,7 @@ void noteWorldShown7606() { g_lastWorldMs7606.store(nowMs7606(), std::memory_ord
 std::atomic<bool> g_hold7606{false}; // the boot waits for the pre-convert (it runs whatever is shown)
 bool prescanWanted7606()
 {
-    if (!on7606() || g_preDone7606.load(std::memory_order_acquire))
+    if (!on7606() || (g_preDone7606.load(std::memory_order_acquire) && !g_preAgain12700.load(std::memory_order_acquire)))
         return false;
     return g_hold7606.load(std::memory_order_acquire) || nowMs7606() - g_lastWorldMs7606.load(std::memory_order_relaxed) > 1500;
 }
@@ -5051,6 +5473,12 @@ std::string doneFile7606() { return dir7606() + "preconvert_7606.txt"; }
 bool prescanStep7606()
 {
     Prescan7606 &s = g_pre7606;
+    if (g_preAgain12700.exchange(false, std::memory_order_acq_rel)) // port 12700: from the top, with the new layout
+    {
+        s = Prescan7606{};
+        g_preDone7606.store(false, std::memory_order_release);
+        std::fprintf(stderr, "[librw] port 12700: PSP settings switched: the pre-convert goes through SH.ARC again\n");
+    }
     if (s.phase == Prescan7606::Phase::Done)
         return false;
     if (!on7606() || !g_started || g_failed)
@@ -5075,7 +5503,7 @@ bool prescanStep7606()
             if (!arcEntries7606([&](uint64_t o, void *d, size_t n) { return isoRead7606(base + o, d, n); }, e.size, ms))
                 continue;
             Hash7606 h;
-            h.word(kFormat7606);
+            h.word(format7606());
             h.word(e.size);
             for (const ArcMember7606 &m : ms)
             {
@@ -5256,10 +5684,21 @@ int g_bound = 0, g_unbound = 0; // materials given their texture so far / still 
 void bindTextures(const Converted *replaced = nullptr)
 {
     std::unordered_map<std::string, std::pair<uint64_t, Texture *>> byName;
+    // port 12416: one flat name list kept per thread between loads (plain C), instead of the map made anew each time
+    static thread_local TexNameTable12416 t_names12416{};
+    const bool flat12416 = ps2xTexNames12416On() != 0;
+    if (flat12416)
+        ps2xTexNamesClear12416(&t_names12416);
+    bool flatOk12416 = true;
     auto offer = [&](Texture *tx, uint64_t serial)
     {
         if (!tx || !tx->raster)
             return;
+        if (flat12416)
+        {
+            flatOk12416 = ps2xTexNamesOffer12416(&t_names12416, tx->name, serial, tx) != 0 && flatOk12416;
+            return;
+        }
         auto &e = byName[bindName(tx->name)];
         if (!e.second || e.first < serial)
             e = {serial, tx};
@@ -5297,6 +5736,12 @@ void bindTextures(const Converted *replaced = nullptr)
         offerHeld(kv.second);
     if (replaced)
         offerHeld(*replaced);
+    if (flat12416)
+    {
+        if (!flatOk12416) // port 12416: out of memory: nothing bound this time (the next load tries again)
+            return;
+        ps2xTexNamesFinish12416(&t_names12416);
+    }
     int unbound = 0;
     for (auto &kv : g_objects)
         for (Clump *cl : kv.second.clumps)
@@ -5314,15 +5759,19 @@ void bindTextures(const Converted *replaced = nullptr)
                     Material *m = g->matList.materials[i];
                     if (!m || !m->texture || m->texture->raster)
                         continue;
-                    auto f = byName.find(bindName(m->texture->name));
-                    if (f == byName.end())
+                    Texture *found = nullptr;
+                    if (flat12416) // port 12416
+                        found = static_cast<Texture *>(ps2xTexNamesFind12416(&t_names12416, m->texture->name));
+                    else if (auto f = byName.find(bindName(m->texture->name)); f != byName.end())
+                        found = f->second.second;
+                    if (!found)
                     {
                         ++unbound;
                         continue;
                     }
-                    f->second.second->addRef();
+                    found->addRef();
                     m->texture->destroy(); // the placeholder
-                    m->texture = f->second.second;
+                    m->texture = found;
                     ++g_bound;
                 }
             }
@@ -5542,11 +5991,23 @@ void finishLoad(const uint8_t *rdram, uint32_t guestObject)
     else
     {
         // what was read from the stream during the call is the chunk's body: put the header back on
-        const uint32_t stamp = cap.bytes.size() >= 12 ? U32(cap.bytes.data() + 8) : 0x1C020037u;
-        Put32(bytes, kindChunk(cap.kind));
-        Put32(bytes, (uint32_t)cap.bytes.size());
-        Put32(bytes, stamp);
-        bytes.insert(bytes.end(), cap.bytes.begin(), cap.bytes.end());
+        const uint32_t head = cap.head12422; // port 12422: 12 when the header's room is already at the front
+        const size_t body = cap.bytes.size() - head;
+        const uint32_t stamp = body >= 12 ? U32(cap.bytes.data() + head + 8) : 0x1C020037u;
+        if (head == 12u)
+        {
+            const uint32_t words[3] = {kindChunk(cap.kind), (uint32_t)body, stamp};
+            std::memcpy(cap.bytes.data(), words, 12u);
+            bytes.swap(cap.bytes);
+            cap.head12422 = 0u;
+        }
+        else
+        {
+            Put32(bytes, kindChunk(cap.kind));
+            Put32(bytes, (uint32_t)body);
+            Put32(bytes, stamp);
+            bytes.insert(bytes.end(), cap.bytes.begin() + head, cap.bytes.end());
+        }
         cap.bytes.clear();
     }
     // port 5607: the capture's buffers let go (clear() kept their memory: the biggest chunk and read the game ever
@@ -5640,7 +6101,8 @@ void flushRead(const uint8_t *rdram, uint32_t got, bool late, bool atReturn = fa
         late = false;
     }
     const uint32_t dst = ps2xRamOff9711(c.readDest);
-    if (got && got < 64u * 1024u * 1024u && dst + got <= g_ps2xRamBytes9711 && c.bytes.size() < 128u * 1024u * 1024u)
+    if (got && got < 64u * 1024u * 1024u && dst + got <= g_ps2xRamBytes9711 &&
+        c.bytes.size() - c.head12422 < 128u * 1024u * 1024u) // port 12422: the header's room isn't read bytes
     {
         const size_t at = c.bytes.size();
         c.bytes.insert(c.bytes.end(), rdram + dst, rdram + dst + got);
@@ -5783,7 +6245,7 @@ bool ps2xLibrwBeforeCall(uint8_t *rdram, uint32_t pc, uint32_t sourcePc, uint32_
             // skipped bytes (a chunk the game doesn't read): kept as zeros so the offsets stay right
             g_cap.skips++;
             g_cap.skipped += a1;
-            if (a1 < 64u * 1024u * 1024u && g_cap.bytes.size() < 128u * 1024u * 1024u)
+            if (a1 < 64u * 1024u * 1024u && g_cap.bytes.size() - g_cap.head12422 < 128u * 1024u * 1024u) // port 12422
                 g_cap.bytes.insert(g_cap.bytes.end(), a1, 0u);
             return false;
         }
@@ -5839,6 +6301,12 @@ bool ps2xLibrwBeforeCall(uint8_t *rdram, uint32_t pc, uint32_t sourcePc, uint32_
                 c.fromMemory = true;
             }
         }
+    }
+    if (!c.fromMemory && ps2xOn12422()) // port 12422: room for the header up front, and a list that starts big
+    {
+        c.bytes.reserve(64u * 1024u);
+        c.bytes.resize(12u);
+        c.head12422 = 12u;
     }
     return true;
 }
@@ -5957,6 +6425,16 @@ struct PvWorldJob
     const Converted *c;
     Ps2xLibrwPreviewWorld *w;
 };
+// port 12417: PS2X_12417_OFF=1 = appendAtomic makes each triangle's mesh key again (as before)
+static bool ps2xOn12417()
+{
+    static const bool on = []
+    {
+        const char *e = std::getenv("PS2X_12417_OFF");
+        return !(e && e[0] == '1');
+    }();
+    return on;
+}
 // one atomic's triangles into w, one mesh per texture; ltm: where to put them (null: the atomic's own space).
 // vidx (sho patch 0141): the geometry's vertex behind each vertex written, per mesh (to pose a character)
 void appendAtomic(Atomic *a, const Matrix *ltm, Ps2xLibrwPreviewWorld &w, std::unordered_map<std::string, size_t> &byTex,
@@ -5973,10 +6451,26 @@ void appendAtomic(Atomic *a, const Matrix *ltm, Ps2xLibrwPreviewWorld &w, std::u
     const RGBA *col = prelit ? g->colors : nil; // sho patch 0143: (colours without the PRELIT flag aren't a prelight)
     // sho patch 0214: RenderWare multiplies by the material colour only with this flag (the effects carry it)
     const bool modulate = (g->flags & Geometry::MODULATE) != 0;
+    // port 12417: a triangle's mesh depends only on its material (and this atomic's flags), so the mesh key -- a text
+    // built from several strings -- is made once per material, not once per triangle (each made and dropped a few
+    // strings: thousands of small memory requests per model and per level). Same meshes, same order.
+    const bool keyOnce12417 = ps2xOn12417();
+    static thread_local std::vector<int64_t> t_meshOfMat12417;
+    if (keyOnce12417)
+        t_meshOfMat12417.assign(static_cast<size_t>(g->matList.numMaterials > 0 ? g->matList.numMaterials : 0), -1);
     for (int32 t = 0; t < g->numTriangles; ++t)
     {
         const Triangle &tri = g->triangles[t];
         Material *m = tri.matId < g->matList.numMaterials ? g->matList.materials[tri.matId] : nil;
+        // port 12417: the mesh this material already has, or (first triangle of the material) its key made below; a
+        // material number past the list (no material: its key holds the number) is worked out every time, as before
+        const bool cached12417 = keyOnce12417 && tri.matId < g->matList.numMaterials;
+        const size_t slot12417 = cached12417 ? tri.matId : 0u;
+        size_t meshIndex12417 = 0;
+        if (cached12417 && t_meshOfMat12417[slot12417] >= 0)
+            meshIndex12417 = static_cast<size_t>(t_meshOfMat12417[slot12417]);
+        else
+        { // (port 12417: the block below is as before, not indented again)
         const std::string tex = (m && m->texture) ? lowerName(m->texture->name) : std::string();
         const int fx = m ? MatFX::getEffects(m) : 0;
         const bool envMask = fx == MatFX::ENVMAP || fx == MatFX::BUMPENVMAP;
@@ -6073,7 +6567,11 @@ void appendAtomic(Atomic *a, const Matrix *ltm, Ps2xLibrwPreviewWorld &w, std::u
                                   uint32_t(m->color.alpha) << 24;
             }
         }
-        Ps2xLibrwPreviewMesh &mesh = w.meshes[it->second];
+        meshIndex12417 = it->second;
+        if (cached12417)
+            t_meshOfMat12417[slot12417] = static_cast<int64_t>(meshIndex12417);
+        } // port 12417
+        Ps2xLibrwPreviewMesh &mesh = w.meshes[meshIndex12417];
         const RGBA mc = (m && !(vidx && modulate)) ? m->color : RGBA{255, 255, 255, 255}; // (sho patch 0214: a model's applied when drawn)
         if (tri.v[0] >= g->numVertices || tri.v[1] >= g->numVertices || tri.v[2] >= g->numVertices)
             continue; // sho patch 0124: a bad index skips the triangle (dropping one vertex shifted the rest)
@@ -6107,7 +6605,7 @@ void appendAtomic(Atomic *a, const Matrix *ltm, Ps2xLibrwPreviewWorld &w, std::u
             mesh.rgba.push_back(static_cast<uint8_t>(c.blue * mc.blue / 255));
             mesh.rgba.push_back(static_cast<uint8_t>(c.alpha * mc.alpha / 255));
             if (vidx)
-                (*vidx)[it->second].push_back(vi);
+                (*vidx)[meshIndex12417].push_back(vi); // (port 12417: was it->second, the same mesh)
         }
         w.triangles++;
     }
@@ -6690,6 +7188,7 @@ bool ps2xLibrwPreviewWorlds(std::vector<std::shared_ptr<const Ps2xLibrwPreviewWo
             else if (w->triangles)
                 dropWorldGeometry5607(kv.second); // port 5607: the triangle lists are the world's one copy now
             ps2xLibrwSmoothWalls(*w); // port 2500: PS2 BUG FIXES
+            ps2xLibrwFloating15020(*w); // port 15020: BUG FIXES: the level's floating loose pieces drawn onto what's under them (ps2_runtime.cpp)
             std::cerr << "[librw] preview: world 0x" << std::hex << kv.first << std::dec << ", " << w->triangles
                       << " triangles in " << w->meshes.size() << " texture groups" << std::endl;
             // sho patch 0138: PS2X_LIBRW_TRIS=1 lists them (texture: triangles), to see what a world has
@@ -6706,6 +7205,7 @@ bool ps2xLibrwPreviewWorlds(std::vector<std::shared_ptr<const Ps2xLibrwPreviewWo
                     o << ' ' << (m.texture.empty() ? std::string("(none)") : m.texture) << ' ' << m.pos.size() / 9u;
                 std::cerr << o.str() << std::endl;
             }
+            ps2xLibrwRubbleFix14700(*w); // port 14700: PS2 BUG FIXES (after the world is smoothed, 15020's pieces placed and listed)
         }
         if (w->triangles)
             out.push_back(w);
@@ -6742,6 +7242,128 @@ std::shared_ptr<const Ps2xLibrwPreviewTexture> ps2xLibrwPreviewTexture(const std
     return t;
 }
 
+// port 11602: TWO PICTURES OF ONE NAME, IN PSP MODE (12-23: "Do you test to see if the windows texture won over
+// the psp one when in PSP mode, when it shouldn't?"). Everything here finds a texture by its name, the dictionary
+// loaded last winning (above), so when PSP mode has the PSP's picture of a name in one dictionary and the PS2's in
+// another, the two take turns as dictionaries load. Each time the name list is made again (a load), with PSP data in
+// use, the loaded dictionaries' textures are compared by picture (size, depth and a sample of the PS2 raster's bytes),
+// and each name found with two different pictures is logged once:
+//   [tex] port 11602: PSP mode: two pictures named <name>: WxH in dictionary 0x.. (drawn), WxH in 0x.. (not drawn)
+// for the autotest's log scan (psp_tool --audit, port 11600, says which copy is the PSP's). Log only; the picture drawn is
+// as before. PS2X_11602_OFF=1: not checked.
+uint32_t ps2IsoPspContent();
+namespace
+{
+bool on11602()
+{
+    static const bool v = [] {
+        const char *e = std::getenv("PS2X_11602_OFF");
+        const bool off = e && *e == '1', psp = ps2IsoPspContent() != 0u;
+        std::fprintf(stderr, "[tex] port 11602: same-name picture check %s\n",
+                     off ? "off (PS2X_11602_OFF=1)" : psp ? "on (PSP data in use)" : "off (no PSP data in use)");
+        return !off && psp;
+    }();
+    return v;
+}
+// a picture's identity: its size and depth and up to 4096 bytes spread over the PS2 raster's data (0: not known); kept
+// per raster, so each picture is sampled once
+uint64_t picture11602(Raster *r)
+{
+    if (!r || r->platform != PLATFORM_PS2)
+        return 0u;
+    ps2::Ps2Raster *p = GETPS2RASTEREXT(r);
+    if (!p || !p->data || p->dataSize == 0u)
+        return 0u;
+    struct Key
+    {
+        const void *r, *d;
+        uint32_t n;
+        bool operator==(const Key &o) const { return r == o.r && d == o.d && n == o.n; }
+    };
+    struct KeyHash
+    {
+        size_t operator()(const Key &k) const { return std::hash<const void *>()(k.r) ^ (std::hash<const void *>()(k.d) << 1) ^ k.n; }
+    };
+    static std::unordered_map<Key, uint64_t, KeyHash> s_known;
+    if (s_known.size() > 50000u)
+        s_known.clear();
+    const Key key{r, p->data, p->dataSize};
+    auto it = s_known.find(key);
+    if (it != s_known.end())
+        return it->second;
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&h](uint64_t x) {
+        h ^= x;
+        h *= 1099511628211ull;
+    };
+    mix(static_cast<uint64_t>(r->width) << 32 | static_cast<uint32_t>(r->height));
+    mix(static_cast<uint64_t>(r->depth) << 32 | p->dataSize);
+    const uint32_t n = p->dataSize, step = n > 4096u ? n / 4096u : 1u;
+    for (uint32_t i = 0; i < n; i += step)
+        mix(p->data[i]);
+    h = h == 0u ? 1u : h;
+    s_known.emplace(key, h);
+    return h;
+}
+void check11602()
+{
+    if (!on11602())
+        return;
+    struct Seen
+    {
+        uint64_t pic, serial;
+        uint32_t guest;
+        int w, h;
+    };
+    static std::unordered_set<std::string> s_logged;
+    static int s_lines = 0;
+    std::unordered_map<std::string, std::vector<Seen>> by;
+    for (auto &kv : g_objects)
+        if (kv.second.txd)
+        {
+            FORLIST(lnk, kv.second.txd->textures)
+            {
+                Texture *t = Texture::fromDict(lnk);
+                if (!t || !t->raster)
+                    continue;
+                const uint64_t pic = picture11602(t->raster);
+                if (!pic)
+                    continue;
+                auto &v = by[lowerName(t->name)];
+                bool known = false;
+                for (Seen &x : v)
+                    if (x.pic == pic)
+                    {
+                        known = true;
+                        if (kv.second.serial > x.serial)
+                        {
+                            x.serial = kv.second.serial;
+                            x.guest = kv.first;
+                        }
+                    }
+                if (!known)
+                    v.push_back(Seen{pic, kv.second.serial, kv.first, t->raster->width, t->raster->height});
+            }
+        }
+    for (auto &kv : by)
+    {
+        if (kv.second.size() < 2 || s_lines >= 200 || !s_logged.insert(kv.first).second)
+            continue;
+        ++s_lines;
+        std::sort(kv.second.begin(), kv.second.end(), [](const Seen &a, const Seen &b) { return a.serial > b.serial; });
+        std::string line = "[tex] port 11602: PSP mode: two pictures named " + kv.first + ":";
+        char buf[96];
+        for (size_t i = 0; i < kv.second.size() && i < 4; ++i)
+        {
+            std::snprintf(buf, sizeof(buf), "%s %dx%d in dictionary 0x%x (%s)", i ? "," : "", kv.second[i].w, kv.second[i].h,
+                          kv.second[i].guest, i ? "not drawn" : "drawn");
+            line += buf;
+        }
+        std::fprintf(stderr, "%s\n", line.c_str());
+    }
+}
+} // namespace
+
 std::shared_ptr<const Ps2xLibrwPreviewTexture> ps2xLibrwPreviewTexture7602(const std::string &name) // (g_mutex held)
 {
     if (g_pvTexIndexSerial != g_serial)
@@ -6768,6 +7390,7 @@ std::shared_ptr<const Ps2xLibrwPreviewTexture> ps2xLibrwPreviewTexture7602(const
                     }
                 }
             }
+        check11602(); // port 11602
         // sho patch 0193: the dictionaries already gone (older than any loaded: taken only where nothing newer has
         // the name)
         for (auto &kv : g_keptTex)
@@ -7080,8 +7703,8 @@ void worker6906()
                     if (did)
                         continue;
                 }
-                if (g_preDone7606.load(std::memory_order_acquire) || !on7606())
-                    g_qCv6906.wait(lk, [] { return !g_q6906.empty(); });
+                if ((g_preDone7606.load(std::memory_order_acquire) && !g_preAgain12700.load(std::memory_order_acquire)) || !on7606())
+                    g_qCv6906.wait(lk, [] { return !g_q6906.empty() || g_preAgain12700.load(std::memory_order_acquire); }); // (port 12700)
                 else
                     g_qCv6906.wait_for(lk, std::chrono::milliseconds(100));
             }
@@ -7331,6 +7954,18 @@ void queueDestroy6906(Kind want, uint32_t object, bool shared)
     push6906(std::move(t));
 }
 } // namespace
+
+// port 12700: the pre-convert again (PSP settings switched while playing); the helper thread runs it when it's quiet
+void ps2xLibrwPrescanAgain12700()
+{
+    if (!on7606())
+        return;
+    g_preAgain12700.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(g_qMutex6906);
+    }
+    g_qCv6906.notify_one();
+}
 
 // port 7606 (called at the game's first memory card check, behind its first loading screen): the boot waits
 // here until the pre-convert has gone through the disc, so no model or level is converted while playing. The first

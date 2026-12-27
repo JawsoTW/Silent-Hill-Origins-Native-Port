@@ -1,4 +1,4 @@
-// 0x22FA28 OpenDirectPacket22FA28(restart, quadwords): starts a GIF-direct part of the DMA chain big enough for
+// 0x22FA28 OpenDirectPacket(restart, quadwords): starts a GIF-direct part of the DMA chain big enough for
 // quadwords + 3. After 0x22EF58(0, 2) (0 back: return 0) it continues the open part (gp - 0x6F10, the game's
 // 0x6B4160) when its room (gp - 0x719C minus it) still holds quadwords + 4, at that part + 0x10 (uncached bits
 // cleared); else it reserves new space (0x22F778((quadwords + 3) * 16, 0); 0 back: return 0) and marks it
@@ -12,9 +12,10 @@
 //     the scratchpad) and 0x703680 goes at 0x6B412C (the next write through gp - 0x6F44, the game's 0x6B412C);
 //     else 0x703690 goes at 0x6B412C. Last 0x7036A0 at 0x6B412C, which becomes the pending tag. Returns 1.
 #include "ps2x_decomp.h"
+#include "ps2x_pkt_12408.h" // port 12408
 #include <cstring>
 
-PS2X_DECOMP(0x22FA28, OpenDirectPacket22FA28, ps2x_decomp::Calls)
+PS2X_DECOMP(0x22FA28, OpenDirectPacket, ps2x_decomp::Calls)
 {
     using namespace ps2x_decomp;
     const Guest g{rdram, ctx, runtime};
@@ -72,7 +73,7 @@ PS2X_DECOMP(0x22FA28, OpenDirectPacket22FA28, ps2x_decomp::Calls)
     const uint32_t tag = g.ld32(pending);
     if (restart != 0 && tag != 0)
     {
-        if ((tag & 0xFFFFC000u) != 0x70000000u && (g.ld32(0x1000D000u) & 0x100u) != 0)
+        if (!ps2x_pkt_12408::insideHalves(tag) && (g.ld32(0x1000D000u) & 0x100u) != 0)
             g.st32(0x1000E020u, 0x100); // wait for the scratchpad DMA: CPCOND0 follows channel 8
         // PS2RECOMP-QUIRK: the recompiler takes bc0f as never branching (CPCOND0 always true): no wait
         copy(g.ld32(pending), 0x703670u);

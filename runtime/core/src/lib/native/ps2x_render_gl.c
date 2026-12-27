@@ -38,7 +38,6 @@ typedef ptrdiff_t GLsizeiptr;
     X(void, glTexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *))                \
     X(void, glTexImage3D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *))      \
     X(void, glTexSubImage2D, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void *))            \
-    X(void, glTexSubImage3D, (GLenum, GLint, GLint, GLint, GLint, GLsizei, GLsizei, GLsizei, GLenum, GLenum, const void *)) \
     X(void, glTexParameteri, (GLenum, GLenum, GLint)) X(void, glTexParameterf, (GLenum, GLenum, GLfloat))               \
     X(void, glTexParameteriv, (GLenum, GLenum, const GLint *)) X(void, glGenerateMipmap, (GLenum))                      \
     X(void, glGetTexImage, (GLenum, GLint, GLenum, GLenum, void *)) X(void, glPixelStorei, (GLenum, GLint))             \
@@ -82,12 +81,65 @@ typedef ptrdiff_t GLsizeiptr;
     X(void, glScissor, (GLint, GLint, GLsizei, GLsizei)) X(void, glPolygonOffset, (GLfloat, GLfloat))                   \
     X(void, glFinish, (void)) X(void, glGetIntegerv, (GLenum, GLint *)) X(void, glGetFloatv, (GLenum, GLfloat *))
 
+/* port 10510: used when the driver has them (queries: port 10500's; program binaries: port 4438's disk cache; the
+ * driver's own name strings) */
+#define GL10510_OPT(X)                                                                                                  \
+    X(void, glGenQueries, (GLsizei, GLuint *)) X(void, glDeleteQueries, (GLsizei, const GLuint *))                      \
+    X(void, glBeginQuery, (GLenum, GLuint)) X(void, glEndQuery, (GLenum)) X(void, glQueryCounter, (GLuint, GLenum))      \
+    X(void, glGetQueryObjectiv, (GLuint, GLenum, GLint *)) X(void, glGetQueryObjectui64v, (GLuint, GLenum, uint64_t *)) \
+    X(void, glProgramParameteri, (GLuint, GLenum, GLint))                                                               \
+    X(void, glGetProgramBinary, (GLuint, GLsizei, GLsizei *, GLenum *, void *))                                         \
+    X(void, glProgramBinary, (GLuint, GLenum, const void *, GLsizei)) X(const unsigned char *, glGetString, (GLenum))   \
+    X(void, glTexSubImage3D, (GLenum, GLint, GLint, GLint, GLint, GLsizei, GLsizei, GLsizei, GLenum, GLenum, const void *)) \
+    X(void, glGetUniformiv, (GLuint, GLint, GLint *)) X(void, glGetUniformuiv, (GLuint, GLint, GLuint *)) /* (port 10533) */ \
+    /* port 13902: OpenGL 4.5's direct calls (a texture / buffer changed by its name, nothing bound for it) */        \
+    X(void, glCreateBuffers, (GLsizei, GLuint *)) X(void, glNamedBufferData, (GLuint, GLsizeiptr, const void *, GLenum))  \
+    X(void, glNamedBufferSubData, (GLuint, GLintptr, GLsizeiptr, const void *))                                          \
+    X(void, glTextureSubImage2D, (GLuint, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void *))         \
+    X(void, glTextureSubImage3D, (GLuint, GLint, GLint, GLint, GLint, GLsizei, GLsizei, GLsizei, GLenum, GLenum, const void *)) \
+    X(void, glTextureParameteri, (GLuint, GLenum, GLint)) X(void, glTextureParameterf, (GLuint, GLenum, GLfloat))      \
+    X(void, glTextureParameteriv, (GLuint, GLenum, const GLint *)) X(void, glGenerateTextureMipmap, (GLuint))
+
 static struct
 {
 #define GL8502_DECL(r, n, a) r(GLE8502 *n) a;
     GL8502_FNS(GL8502_DECL)
+    GL10510_OPT(GL8502_DECL)
 #undef GL8502_DECL
 } gl8502;
+
+/* port 10510: what this backend last set in OpenGL, so a draw only changes what differs (when the game's OpenGL all
+ * goes through the base, nothing else changes OpenGL's state behind it; the F1 panel's ImGui says so with
+ * pxrGlBaseDirty10510). Off (g_keep10510 0): every draw sets everything, as 8502 did (tools / tests sharing the
+ * context). K10510_UNKNOWN: not known (set again on next use) */
+#define K10510_UNKNOWN 0xFFFFFFFFu
+typedef struct
+{
+    uint32_t buf, offset, stride, type, size, norm, on;
+    float value[4];
+} Attr10510;
+static struct
+{
+    int stValid;
+    PxrState st;
+    uint32_t fbo, prog, active, vao, arrayBuf;
+    uint32_t tex2d[PXR_UNITS], texArr[PXR_UNITS];
+    Attr10510 attr[PXR_ATTRIBS];
+    uint32_t elem;
+    PxrUbo ubo[PXR_UBOS];
+} K10510;
+static int g_keep10510;
+/* port 13902 (12-25: OpenGL to the newest version): on an OpenGL 4.5 or newer context (4.6 since port 13900),
+ * uploads, texture settings, mipmaps and buffer data go by the texture's / buffer's name (4.5's direct calls) instead
+ * of binding it to texture unit 0 / ARRAY_BUFFER first: fewer OpenGL calls, and the next draw no longer has to bind
+ * unit 0 / the vertex buffer again. Same pixels and bytes. Older contexts (or SDL_GPU's OpenGL layer): as before.
+ * PS2X_13902_OFF=1: as before everywhere */
+static int g_dsa13902;
+static void forget10510(void)
+{
+    memset(&K10510, 0xFF, sizeof K10510); /* (every number unknown) */
+    K10510.stValid = 0;
+}
 
 enum
 {
@@ -121,7 +173,14 @@ typedef struct
 } FboR8502;
 typedef struct
 {
+    int loc;
+    uint8_t kind; /* (port 10533: 1 int / bool / sampler, 2 unsigned) */
+} IntUni10533;
+typedef struct
+{
     char *log;
+    IntUni10533 *ints; /* (port 10533: the program's whole-number uniforms by location, made on the first ask) */
+    int nInts, intsMade;
 } ProgR8502;
 static TexR8502 *g_t8502;
 static size_t g_t8502N;
@@ -175,6 +234,51 @@ static ProgR8502 *progR(GLuint id)
 }
 static GLuint g_vao8502;
 
+/* port 10510: OpenGL's bindings through the kept copy */
+static void bindFbo10510(GLuint f)
+{
+    if (g_keep10510 && K10510.fbo == f)
+        return;
+    gl8502.glBindFramebuffer(E_FRAMEBUFFER, f);
+    K10510.fbo = f;
+}
+static void active10510(uint32_t u)
+{
+    if (g_keep10510 && K10510.active == u)
+        return;
+    gl8502.glActiveTexture(E_TEXTURE0 + (GLenum)u);
+    K10510.active = u;
+}
+static void bindTex10510(uint32_t u, GLenum target, GLuint id)
+{
+    uint32_t *k = target == E_TEXTURE_2D_ARRAY ? &K10510.texArr[u] : &K10510.tex2d[u];
+    if (g_keep10510 && *k == id)
+        return;
+    active10510(u);
+    gl8502.glBindTexture(target, id);
+    *k = id;
+}
+static void useProg10510(GLuint id)
+{
+    if (g_keep10510 && K10510.prog == id)
+        return;
+    gl8502.glUseProgram(id);
+    K10510.prog = id;
+}
+static void arrayBuf10510(GLuint b)
+{
+    if (g_keep10510 && K10510.arrayBuf == b)
+        return;
+    gl8502.glBindBuffer(E_ARRAY_BUFFER, b);
+    K10510.arrayBuf = b;
+}
+static void gone10510(uint32_t *list, int n, uint32_t id) /* (a deleted name: OpenGL unbinds it) */
+{
+    for (int i = 0; i < n; ++i)
+        if (list[i] == id)
+            list[i] = K10510_UNKNOWN;
+}
+
 static void glFormatOf(int f, GLint *internal, GLenum *format, GLenum *type)
 {
     switch (f)
@@ -200,8 +304,8 @@ static GLenum targetOfTex(GLuint id)
 static GLenum bindWork(GLuint id)
 {
     const GLenum target = targetOfTex(id);
-    gl8502.glActiveTexture(E_TEXTURE0);
-    gl8502.glBindTexture(target, id);
+    bindTex10510(0, target, id); /* (port 10510: through the kept copy) */
+    active10510(0);
     return target;
 }
 
@@ -209,27 +313,55 @@ static GLenum bindWork(GLuint id)
 static PxrBuf b_bufCreate(void)
 {
     GLuint id = 0;
-    gl8502.glGenBuffers(1, &id);
+    if (g_dsa13902) /* port 13902: made at once (a direct call needs a buffer that exists, not just a name) */
+        gl8502.glCreateBuffers(1, &id);
+    else
+        gl8502.glGenBuffers(1, &id);
     return id;
 }
 static void b_bufData(PxrBuf b, size_t bytes, const void *data)
 {
-    gl8502.glBindBuffer(E_COPY_WRITE_BUFFER, b);
+    if (g_dsa13902) /* port 13902 */
+    {
+        void *z = data ? NULL : calloc(bytes ? bytes : 1, 1);
+        gl8502.glNamedBufferData(b, (GLsizeiptr)bytes, data ? data : z, E_DYNAMIC_DRAW);
+        free(z);
+        return;
+    }
+    arrayBuf10510(b); /* (port 10511: through ARRAY_BUFFER: SDL_GPU's OpenGL layer has no COPY_WRITE_BUFFER) */
     if (data)
-        gl8502.glBufferData(E_COPY_WRITE_BUFFER, (GLsizeiptr)bytes, data, E_DYNAMIC_DRAW);
+        gl8502.glBufferData(E_ARRAY_BUFFER, (GLsizeiptr)bytes, data, E_DYNAMIC_DRAW);
     else
     {
         void *z = calloc(bytes ? bytes : 1, 1);
-        gl8502.glBufferData(E_COPY_WRITE_BUFFER, (GLsizeiptr)bytes, z, E_DYNAMIC_DRAW);
+        gl8502.glBufferData(E_ARRAY_BUFFER, (GLsizeiptr)bytes, z, E_DYNAMIC_DRAW);
         free(z);
     }
 }
 static void b_bufSubData(PxrBuf b, size_t offset, size_t bytes, const void *data)
 {
-    gl8502.glBindBuffer(E_COPY_WRITE_BUFFER, b);
-    gl8502.glBufferSubData(E_COPY_WRITE_BUFFER, (GLintptr)offset, (GLsizeiptr)bytes, data);
+    if (g_dsa13902) /* port 13902 */
+    {
+        gl8502.glNamedBufferSubData(b, (GLintptr)offset, (GLsizeiptr)bytes, data);
+        return;
+    }
+    arrayBuf10510(b); /* (port 10511) */
+    gl8502.glBufferSubData(E_ARRAY_BUFFER, (GLintptr)offset, (GLsizeiptr)bytes, data);
 }
-static void b_bufDelete(PxrBuf b) { gl8502.glDeleteBuffers(1, &b); }
+static void b_bufDelete(PxrBuf b)
+{
+    gl8502.glDeleteBuffers(1, &b);
+    for (int i = 0; i < PXR_ATTRIBS; ++i) /* (port 10510) */
+        if (K10510.attr[i].buf == b)
+            K10510.attr[i].buf = K10510_UNKNOWN;
+    for (int i = 0; i < PXR_UBOS; ++i)
+        if (K10510.ubo[i].buf == b)
+            K10510.ubo[i].buf = K10510_UNKNOWN;
+    if (K10510.arrayBuf == b)
+        K10510.arrayBuf = K10510_UNKNOWN;
+    if (K10510.elem == b)
+        K10510.elem = K10510_UNKNOWN;
+}
 
 /* ---------------------------------------------------------------- textures */
 static PxrTex b_texCreate(void)
@@ -276,34 +408,79 @@ static void b_texUpload(PxrTex id, int level, int layer, int x, int y, int w, in
     GLint internal;
     GLenum fmt, type;
     glFormatOf(t->format, &internal, &fmt, &type);
+    if (g_dsa13902 && t->levels > 0) /* port 13902: by its name (it exists: b_texImage bound it) */
+    {
+        gl8502.glPixelStorei(E_UNPACK_ALIGNMENT, 1);
+        gl8502.glPixelStorei(E_UNPACK_ROW_LENGTH, 0);
+        if (t->layers)
+            gl8502.glTextureSubImage3D(id, level, x, y, layer, w, h, 1, fmt, type, pixels);
+        else
+            gl8502.glTextureSubImage2D(id, level, x, y, w, h, fmt, type, pixels);
+        gl8502.glPixelStorei(E_UNPACK_ALIGNMENT, 4);
+        return;
+    }
     const GLenum target = bindWork(id);
     gl8502.glPixelStorei(E_UNPACK_ALIGNMENT, 1);
     gl8502.glPixelStorei(E_UNPACK_ROW_LENGTH, 0);
     if (t->layers)
-        gl8502.glTexSubImage3D(target, level, x, y, layer, w, h, 1, fmt, type, pixels);
+    {
+        if (gl8502.glTexSubImage3D) /* (port 10511: SDL_GPU's OpenGL layer has none: arrays stay empty there, as before) */
+            gl8502.glTexSubImage3D(target, level, x, y, layer, w, h, 1, fmt, type, pixels);
+    }
     else
         gl8502.glTexSubImage2D(target, level, x, y, w, h, fmt, type, pixels);
     gl8502.glPixelStorei(E_UNPACK_ALIGNMENT, 4);
 }
+static float s_maxAniso11740 = 1.0f; /* port 11740: the GPU's most (set at start) */
+/* port 13902: a texture that exists (b_texImage bound it once) can be changed by its name */
+static int dsaTex13902(PxrTex id)
+{
+    const TexR8502 *t = g_dsa13902 ? texR(id) : NULL;
+    return t && t->levels > 0;
+}
 static void b_texParams(PxrTex id, int minF, int magF, int wrapS, int wrapT, int maxLevel, float aniso, float lodBias)
 {
+    if (dsaTex13902(id)) /* port 13902: the same settings, by name */
+    {
+        gl8502.glTextureParameteri(id, E_TEXTURE_MIN_FILTER, minF);
+        gl8502.glTextureParameteri(id, E_TEXTURE_MAG_FILTER, magF);
+        gl8502.glTextureParameteri(id, E_TEXTURE_WRAP_S, wrapS);
+        gl8502.glTextureParameteri(id, E_TEXTURE_WRAP_T, wrapT);
+        gl8502.glTextureParameteri(id, E_TEXTURE_MAX_LEVEL, maxLevel);
+        if (aniso > 1.0f || s_maxAniso11740 > 1.0f)
+            gl8502.glTextureParameterf(id, E_TEXTURE_MAX_ANISOTROPY, aniso > 1.0f ? aniso : 1.0f);
+        if (lodBias != 0.0f)
+            gl8502.glTextureParameterf(id, E_TEXTURE_LOD_BIAS, lodBias);
+        return;
+    }
     const GLenum target = bindWork(id);
     gl8502.glTexParameteri(target, E_TEXTURE_MIN_FILTER, minF);
     gl8502.glTexParameteri(target, E_TEXTURE_MAG_FILTER, magF);
     gl8502.glTexParameteri(target, E_TEXTURE_WRAP_S, wrapS);
     gl8502.glTexParameteri(target, E_TEXTURE_WRAP_T, wrapT);
     gl8502.glTexParameteri(target, E_TEXTURE_MAX_LEVEL, maxLevel);
-    if (aniso > 1.0f)
-        gl8502.glTexParameterf(target, E_TEXTURE_MAX_ANISOTROPY, aniso);
+    if (aniso > 1.0f || s_maxAniso11740 > 1.0f) /* port 11740: back to 1 too (TEXTURE FILTERING OFF after 16X) */
+        gl8502.glTexParameterf(target, E_TEXTURE_MAX_ANISOTROPY, aniso > 1.0f ? aniso : 1.0f);
     if (lodBias != 0.0f)
         gl8502.glTexParameterf(target, E_TEXTURE_LOD_BIAS, lodBias);
 }
 static void b_texSwizzle(PxrTex id, const int rgba[4])
 {
+    if (dsaTex13902(id)) /* port 13902 */
+    {
+        gl8502.glTextureParameteriv(id, E_TEXTURE_SWIZZLE_RGBA, rgba);
+        return;
+    }
     const GLenum target = bindWork(id);
     gl8502.glTexParameteriv(target, E_TEXTURE_SWIZZLE_RGBA, rgba);
 }
-static void b_texMipmaps(PxrTex id) { gl8502.glGenerateMipmap(bindWork(id)); }
+static void b_texMipmaps(PxrTex id)
+{
+    if (dsaTex13902(id)) /* port 13902 */
+        gl8502.glGenerateTextureMipmap(id);
+    else
+        gl8502.glGenerateMipmap(bindWork(id));
+}
 static int b_texRead(PxrTex id, int level, int layer, int x, int y, int w, int h, void *out)
 {
     const TexR8502 *t = texR(id);
@@ -332,6 +509,7 @@ static void b_texCopyFromTarget(PxrTex id, int level, int layer, int dx, int dy,
     if (layer != 0)
         return;
     gl8502.glBindFramebuffer(E_READ_FRAMEBUFFER, src);
+    K10510.fbo = K10510_UNKNOWN; /* (port 10510: read and draw differ now) */
     gl8502.glCopyTexSubImage2D(bindWork(id), level, dx, dy, sx, sy, w, h);
 }
 static void b_texCopy(PxrTex src, int srcLevel, int sx, int sy, int sLayer, PxrTex dst, int dstLevel, int dx, int dy, int dLayer, int w, int h,
@@ -347,6 +525,8 @@ static void b_texDelete(PxrTex id)
     if (t)
         memset(t, 0, sizeof *t);
     gl8502.glDeleteTextures(1, &id);
+    gone10510(K10510.tex2d, PXR_UNITS, id); /* (port 10510) */
+    gone10510(K10510.texArr, PXR_UNITS, id);
 }
 static void b_texInfo(PxrTex id, int *format, int *w, int *h, int *layers, int *levels)
 {
@@ -382,7 +562,7 @@ static void b_targetAttach(PxrTarget id, PxrTex color, PxrTex depth)
     FboR8502 *f = fboR(id);
     if (!f)
         return;
-    gl8502.glBindFramebuffer(E_FRAMEBUFFER, id);
+    bindFbo10510(id); /* (port 10510) */
     if (color != PXR_KEEP)
     {
         f->color = color;
@@ -402,6 +582,8 @@ static void b_targetDelete(PxrTarget id)
     if (f)
         f->color = f->depth = 0;
     gl8502.glDeleteFramebuffers(1, &id);
+    if (K10510.fbo == id) /* (port 10510) */
+        K10510.fbo = K10510_UNKNOWN;
 }
 static void b_targetInfo(PxrTarget id, int *w, int *h, int *colorFormat, int *hasDepth)
 {
@@ -429,28 +611,51 @@ static void b_targetInfo(PxrTarget id, int *w, int *h, int *colorFormat, int *ha
 }
 static void applyState(const PxrState *s)
 {
+    /* port 10510: only what differs from what this backend set last (everything while not kept / not known) */
+    const int all = !g_keep10510 || !K10510.stValid;
+    const PxrState *k = &K10510.st;
+#define CH(f) (all || k->f != s->f)
 #define ONOFF(cap, on) ((on) ? gl8502.glEnable(cap) : gl8502.glDisable(cap))
-    ONOFF(E_BLEND, s->blend);
-    ONOFF(E_DEPTH_TEST, s->depthTest);
-    ONOFF(E_CULL_FACE, s->cull);
-    ONOFF(E_SCISSOR_TEST, s->scissorTest);
-    ONOFF(E_POLYGON_OFFSET_FILL, s->polyOffset);
-    gl8502.glDisable(E_STENCIL_TEST);
+    if (CH(blend))
+        ONOFF(E_BLEND, s->blend);
+    if (CH(depthTest))
+        ONOFF(E_DEPTH_TEST, s->depthTest);
+    if (CH(cull))
+        ONOFF(E_CULL_FACE, s->cull);
+    if (CH(scissorTest))
+        ONOFF(E_SCISSOR_TEST, s->scissorTest);
+    if (CH(polyOffset))
+        ONOFF(E_POLYGON_OFFSET_FILL, s->polyOffset);
+    if (all)
+        gl8502.glDisable(E_STENCIL_TEST);
 #undef ONOFF
-    gl8502.glBlendFuncSeparate((GLenum)s->src, (GLenum)s->dst, (GLenum)s->srcA, (GLenum)s->dstA);
-    gl8502.glBlendEquationSeparate((GLenum)s->eq, (GLenum)s->eqA);
-    gl8502.glDepthFunc((GLenum)s->depthFunc);
-    gl8502.glDepthMask(s->depthWrite ? 1 : 0);
-    gl8502.glCullFace((GLenum)s->cullFace);
-    gl8502.glFrontFace(s->frontCW ? E_CW : E_CCW);
-    gl8502.glColorMask(s->colorMask & 1, (s->colorMask >> 1) & 1, (s->colorMask >> 2) & 1, (s->colorMask >> 3) & 1);
-    gl8502.glViewport(s->viewport[0], s->viewport[1], s->viewport[2], s->viewport[3]);
-    gl8502.glScissor(s->scissor[0], s->scissor[1], s->scissor[2], s->scissor[3]);
-    gl8502.glPolygonOffset(s->polyFactor, s->polyUnits);
+    if (CH(src) || CH(dst) || CH(srcA) || CH(dstA))
+        gl8502.glBlendFuncSeparate((GLenum)s->src, (GLenum)s->dst, (GLenum)s->srcA, (GLenum)s->dstA);
+    if (CH(eq) || CH(eqA))
+        gl8502.glBlendEquationSeparate((GLenum)s->eq, (GLenum)s->eqA);
+    if (CH(depthFunc))
+        gl8502.glDepthFunc((GLenum)s->depthFunc);
+    if (CH(depthWrite))
+        gl8502.glDepthMask(s->depthWrite ? 1 : 0);
+    if (CH(cullFace))
+        gl8502.glCullFace((GLenum)s->cullFace);
+    if (CH(frontCW))
+        gl8502.glFrontFace(s->frontCW ? E_CW : E_CCW);
+    if (CH(colorMask))
+        gl8502.glColorMask(s->colorMask & 1, (s->colorMask >> 1) & 1, (s->colorMask >> 2) & 1, (s->colorMask >> 3) & 1);
+    if (all || memcmp(k->viewport, s->viewport, sizeof s->viewport) != 0)
+        gl8502.glViewport(s->viewport[0], s->viewport[1], s->viewport[2], s->viewport[3]);
+    if (all || memcmp(k->scissor, s->scissor, sizeof s->scissor) != 0)
+        gl8502.glScissor(s->scissor[0], s->scissor[1], s->scissor[2], s->scissor[3]);
+    if (CH(polyFactor) || CH(polyUnits))
+        gl8502.glPolygonOffset(s->polyFactor, s->polyUnits);
+#undef CH
+    K10510.st = *s;
+    K10510.stValid = 1;
 }
 static void b_clear(PxrTarget f, const PxrState *s, int color, const float rgba[4], int depth, float z)
 {
-    gl8502.glBindFramebuffer(E_FRAMEBUFFER, f);
+    bindFbo10510(f);
     applyState(s);
     gl8502.glClearColor(rgba[0], rgba[1], rgba[2], rgba[3]);
     gl8502.glClearDepth(z);
@@ -463,6 +668,7 @@ static void b_blit(PxrTarget src, PxrTarget dst, const int s[4], const int d[4],
     gl8502.glDisable(E_SCISSOR_TEST);
     gl8502.glColorMask(1, 1, 1, 1);
     gl8502.glDepthMask(1);
+    K10510.fbo = K10510_UNKNOWN, K10510.stValid = 0; /* (port 10510: set again at the next draw) */
     gl8502.glBlitFramebuffer(s[0], s[1], s[2], s[3], d[0], d[1], d[2], d[3], (color ? E_COLOR_BUFFER_BIT : 0) | (depth ? E_DEPTH_BUFFER_BIT : 0),
                              linear && !depth ? E_LINEAR : E_NEAREST);
 }
@@ -476,6 +682,7 @@ static int b_readPixels(PxrTarget f, int x, int y, int w, int h, void *out)
     GLenum gf, type;
     glFormatOf(fmt, &internal, &gf, &type);
     gl8502.glBindFramebuffer(E_READ_FRAMEBUFFER, f);
+    K10510.fbo = K10510_UNKNOWN; /* (port 10510) */
     gl8502.glPixelStorei(E_PACK_ALIGNMENT, 1);
     gl8502.glPixelStorei(E_PACK_ROW_LENGTH, 0);
     gl8502.glReadPixels(x, y, w, h, gf, type, out);
@@ -483,6 +690,88 @@ static int b_readPixels(PxrTarget f, int x, int y, int w, int h, void *out)
     return 1;
 }
 
+/* port 10533 (12-19, OPENGL through the shared base: the GPU hangs (nvlddmkm 153) when the 3D comes up; 10531's
+ * driver messages: "GL_INVALID_VALUE ... exceeds maximum supported number of combined texture image units" from that
+ * moment): the base asks a uniform's value as its 4 raw bytes (Vulkan and DIRECTX 9 keep them so), but this backend read
+ * every uniform with glGetUniformfv, which turns a whole number into a float: an int 1 came back as 1.0f, i.e.
+ * 0x3F800000. librw_draw's copies between programs (8151's early program, the preview's program on librw: glGetUniformiv
+ * then glUniform1iv for int / bool / sampler values) then set 1065353216 into samplers (the driver's error) and into int
+ * uniforms such as light counts and switches (a shader loop that never ends: the GPU reset). Now whole-number uniforms
+ * are read with glGetUniformiv / glGetUniformuiv, as OpenGL gave them before the base. OpenGL backend only. Log
+ * "[gfx] port 10533" once. PS2X_10533_OFF=1: every value read as float, as before */
+static int floatType10533(GLenum t)
+{
+    return t == 0x1406 /* FLOAT */ || (t >= 0x8B50 && t <= 0x8B52) /* FLOAT_VEC2-4 */ || (t >= 0x8B5A && t <= 0x8B5C) /* MAT2-4 */ ||
+           (t >= 0x8B65 && t <= 0x8B6A) /* MAT2x3 .. MAT4x3 */ || t == 0x140A /* DOUBLE */;
+}
+static int on10533(void)
+{
+    static int v = -1;
+    if (v < 0)
+    {
+        const char *e = getenv("PS2X_10533_OFF");
+        v = !(e && e[0] == '1') && gl8502.glGetUniformiv && gl8502.glGetUniformuiv;
+        fprintf(stderr, "[gfx] port 10533: OpenGL: whole-number uniforms read back as whole numbers%s\n",
+                v ? "" : " OFF (PS2X_10533_OFF=1 or no glGetUniformiv): read as float, as before");
+    }
+    return v;
+}
+static void forgetInts10533(ProgR8502 *p)
+{
+    if (!p)
+        return;
+    free(p->ints);
+    p->ints = NULL;
+    p->nInts = 0;
+    p->intsMade = 0;
+}
+static void addInt10533(ProgR8502 *p, int loc, uint8_t kind, int *cap)
+{
+    if (loc < 0)
+        return;
+    if (p->nInts == *cap)
+    {
+        const int m = *cap ? *cap * 2 : 16;
+        IntUni10533 *q = (IntUni10533 *)realloc(p->ints, (size_t)m * sizeof *q);
+        if (!q)
+            return;
+        p->ints = q;
+        *cap = m;
+    }
+    p->ints[p->nInts].loc = loc;
+    p->ints[p->nInts].kind = kind;
+    ++p->nInts;
+}
+static void makeInts10533(PxrProg id, ProgR8502 *p)
+{
+    GLint n = 0, cap = 0;
+    p->intsMade = 1;
+    gl8502.glGetProgramiv(id, 0x8B86 /* ACTIVE_UNIFORMS */, &n);
+    for (GLint i = 0; i < n; ++i)
+    {
+        char name[256];
+        GLint size = 0;
+        GLenum t = 0;
+        name[0] = 0;
+        gl8502.glGetActiveUniform(id, (GLuint)i, (GLsizei)sizeof name, NULL, &size, &t, name);
+        if (floatType10533(t) || !name[0])
+            continue;
+        const uint8_t kind = (t == 0x1405 /* UNSIGNED_INT */ || (t >= 0x8DC6 && t <= 0x8DC8) /* UINT_VEC2-4 */) ? 2 : 1;
+        char *br = strchr(name, '[');
+        if (size <= 1 || !br)
+        {
+            addInt10533(p, gl8502.glGetUniformLocation(id, name), kind, &cap);
+            continue;
+        }
+        *br = 0;
+        for (GLint k = 0; k < size && k < 256; ++k)
+        {
+            char el[300];
+            snprintf(el, sizeof el, "%s[%d]", name, (int)k);
+            addInt10533(p, gl8502.glGetUniformLocation(id, el), kind, &cap);
+        }
+    }
+}
 /* ---------------------------------------------------------------- programs */
 static PxrProg b_progCreate(void)
 {
@@ -522,11 +811,14 @@ static int b_progLink(PxrProg id, const char *vs, const char *fs, const char *co
     gl8502.glAttachShader(id, fr);
     for (int i = 0; i < n; ++i)
         gl8502.glBindAttribLocation(id, (GLuint)locs[i], names[i]);
+    if (gl8502.glProgramParameteri && gl8502.glGetProgramBinary) /* (port 10510: its binary can be kept, 4438's disk cache) */
+        gl8502.glProgramParameteri(id, 0x8257 /* PROGRAM_BINARY_RETRIEVABLE_HINT */, 1);
     gl8502.glLinkProgram(id);
     GLint ok = 0;
     gl8502.glGetProgramiv(id, E_LINK_STATUS, &ok);
     free(p->log);
     p->log = NULL;
+    forgetInts10533(p); /* (port 10533) */
     if (!ok)
     {
         char *a = logOf(v, 0), *b = logOf(fr, 0), *c = logOf(id, 1);
@@ -576,14 +868,17 @@ static void b_progDelete(PxrProg id)
     {
         free(p->log);
         p->log = NULL;
+        forgetInts10533(p); /* (port 10533) */
     }
     gl8502.glDeleteProgram(id);
+    if (K10510.prog == id) /* (port 10510) */
+        K10510.prog = K10510_UNKNOWN;
 }
 static int b_uniformLocation(PxrProg id, const char *name) { return gl8502.glGetUniformLocation(id, name); }
 static int b_attribLocation(PxrProg id, const char *name) { return gl8502.glGetAttribLocation(id, name); }
 static void b_uniform(PxrProg id, int loc, int kind, int comps, int cols, int count, const void *v)
 {
-    gl8502.glUseProgram(id);
+    useProg10510(id); /* (port 10510) */
     if (cols == 4 && comps == 4)
         gl8502.glUniformMatrix4fv(loc, count, 0, (const GLfloat *)v);
     else if (cols == 3 && comps == 3)
@@ -604,7 +899,25 @@ static void b_uniform(PxrProg id, int loc, int kind, int comps, int cols, int co
         fn[(comps - 1) & 3](loc, count, (const GLfloat *)v);
     }
 }
-static void b_getUniform(PxrProg id, int loc, void *out) { gl8502.glGetUniformfv(id, loc, (GLfloat *)out); }
+static void b_getUniform(PxrProg id, int loc, void *out)
+{
+    ProgR8502 *p = on10533() ? progR(id) : NULL;
+    if (p)
+    {
+        if (!p->intsMade)
+            makeInts10533(id, p);
+        for (int i = 0; i < p->nInts; ++i)
+            if (p->ints[i].loc == loc)
+            {
+                if (p->ints[i].kind == 2)
+                    gl8502.glGetUniformuiv(id, loc, (GLuint *)out);
+                else
+                    gl8502.glGetUniformiv(id, loc, (GLint *)out);
+                return;
+            }
+    }
+    gl8502.glGetUniformfv(id, loc, (GLfloat *)out);
+}
 static int b_blockIndex(PxrProg id, const char *name)
 {
     const GLuint i = gl8502.glGetUniformBlockIndex(id, name);
@@ -617,57 +930,138 @@ static void b_draw(PxrTarget f, const PxrState *s, const PxrDraw *d)
 {
     if (!g_vao8502)
         gl8502.glGenVertexArrays(1, &g_vao8502);
-    gl8502.glBindFramebuffer(E_FRAMEBUFFER, f);
+    bindFbo10510(f);
     applyState(s);
-    gl8502.glUseProgram(d->prog);
-    gl8502.glBindVertexArray(g_vao8502);
+    useProg10510(d->prog);
+    if (!g_keep10510 || K10510.vao != g_vao8502)
+    {
+        gl8502.glBindVertexArray(g_vao8502);
+        K10510.vao = g_vao8502;
+    }
     for (int i = 0; i < PXR_ATTRIBS; ++i)
     {
         const PxrAttrib *a = &d->attribs[i];
+        Attr10510 *k = &K10510.attr[i];
         if (a->buf)
         {
-            gl8502.glBindBuffer(E_ARRAY_BUFFER, a->buf);
+            if (g_keep10510 && k->on == 1 && k->buf == a->buf && k->offset == a->offset && k->stride == a->stride && k->type == a->type &&
+                k->size == a->size && k->norm == a->norm)
+                continue;
+            arrayBuf10510(a->buf);
             gl8502.glVertexAttribPointer((GLuint)i, a->size, a->type, a->norm, (GLsizei)a->stride, (const void *)(uintptr_t)a->offset);
-            gl8502.glEnableVertexAttribArray((GLuint)i);
+            if (!g_keep10510 || k->on != 1)
+                gl8502.glEnableVertexAttribArray((GLuint)i);
+            k->on = 1, k->buf = a->buf, k->offset = a->offset, k->stride = a->stride, k->type = a->type, k->size = a->size, k->norm = a->norm;
         }
         else
         {
-            gl8502.glDisableVertexAttribArray((GLuint)i);
+            if (g_keep10510 && k->on == 0 && memcmp(k->value, a->value, sizeof a->value) == 0)
+                continue;
+            if (!g_keep10510 || k->on != 0)
+                gl8502.glDisableVertexAttribArray((GLuint)i);
             gl8502.glVertexAttrib4fv((GLuint)i, a->value);
+            k->on = 0, k->buf = 0;
+            memcpy(k->value, a->value, sizeof a->value);
         }
     }
     for (int u = PXR_UNITS - 1; u >= 0; --u) /* (ends on unit 0, as OpenGL code expects to find it) */
     {
-        gl8502.glActiveTexture(E_TEXTURE0 + (GLenum)u);
-        gl8502.glBindTexture(E_TEXTURE_2D, d->units ? d->units[u] : 0);
-        gl8502.glBindTexture(E_TEXTURE_2D_ARRAY, d->arrays ? d->arrays[u] : 0);
+        bindTex10510((uint32_t)u, E_TEXTURE_2D, d->units ? d->units[u] : 0);
+        bindTex10510((uint32_t)u, E_TEXTURE_2D_ARRAY, d->arrays ? d->arrays[u] : 0);
     }
+    active10510(0);
     if (d->ubos)
         for (int k = 0; k < PXR_UBOS; ++k)
             if (d->ubos[k].buf)
             {
+                PxrUbo *c = &K10510.ubo[k];
+                if (g_keep10510 && c->buf == d->ubos[k].buf && c->offset == d->ubos[k].offset && c->size == d->ubos[k].size)
+                    continue;
                 if (d->ubos[k].size)
                     gl8502.glBindBufferRange(E_UNIFORM_BUFFER, (GLuint)k, d->ubos[k].buf, (GLintptr)d->ubos[k].offset, (GLsizeiptr)d->ubos[k].size);
                 else
                     gl8502.glBindBufferBase(E_UNIFORM_BUFFER, (GLuint)k, d->ubos[k].buf);
+                *c = d->ubos[k];
             }
     if (d->index)
     {
-        gl8502.glBindBuffer(E_ELEMENT_ARRAY_BUFFER, d->index);
+        if (!g_keep10510 || K10510.elem != d->index)
+        {
+            gl8502.glBindBuffer(E_ELEMENT_ARRAY_BUFFER, d->index);
+            K10510.elem = d->index;
+        }
         gl8502.glDrawElements(d->mode, (GLsizei)d->count, d->indexType, (const void *)(uintptr_t)d->indexOffset);
     }
     else
         gl8502.glDrawArrays(d->mode, (GLint)d->first, (GLsizei)d->count);
-    gl8502.glBindVertexArray(0);
+    if (!g_keep10510)
+        gl8502.glBindVertexArray(0);
 }
 static void b_finish(void) { gl8502.glFinish(); }
+
+/* ---------------------------------------------------------------- port 10510: queries, program binaries, names */
+static uint32_t b_queryCreate(void)
+{
+    GLuint q = 0;
+    gl8502.glGenQueries(1, &q);
+    return q;
+}
+static void b_queryDelete(uint32_t q) { gl8502.glDeleteQueries(1, &q); }
+static void b_queryBegin(uint32_t q) { gl8502.glBeginQuery(0x8914 /* SAMPLES_PASSED */, q); }
+static void b_queryEnd(uint32_t q)
+{
+    (void)q;
+    gl8502.glEndQuery(0x8914);
+}
+static void b_queryTimestamp(uint32_t q) { gl8502.glQueryCounter(q, 0x8E28 /* TIMESTAMP */); }
+static int b_queryResult(uint32_t q, uint64_t *value)
+{
+    GLint ready = 0;
+    if (!q)
+        return -1;
+    gl8502.glGetQueryObjectiv(q, 0x8867 /* QUERY_RESULT_AVAILABLE */, &ready);
+    if (!ready)
+        return 0;
+    gl8502.glGetQueryObjectui64v(q, 0x8866 /* QUERY_RESULT */, value);
+    return 1;
+}
+static int b_progBinary(PxrProg id, void *out, int max, uint32_t *format)
+{
+    GLint n = 0;
+    gl8502.glGetProgramiv(id, 0x8741 /* PROGRAM_BINARY_LENGTH */, &n);
+    if (!out || n <= 0)
+        return n > 0 ? n : 0;
+    GLsizei got = 0;
+    GLenum f = 0;
+    gl8502.glGetProgramBinary(id, max, &got, &f, out);
+    if (format)
+        *format = f;
+    return got;
+}
+static int b_progLoadBinary(PxrProg id, uint32_t format, const void *data, int bytes)
+{
+    ProgR8502 *p = progR(id);
+    if (p)
+    {
+        free(p->log);
+        p->log = NULL;
+        forgetInts10533(p); /* (port 10533) */
+    }
+    gl8502.glProgramBinary(id, format, data, bytes);
+    GLint ok = 0;
+    gl8502.glGetProgramiv(id, E_LINK_STATUS, &ok);
+    return ok != 0;
+}
+static const char *b_driverString(uint32_t name) { return (const char *)gl8502.glGetString(name); }
 
 static PxrBackend g_gl8502 = {
     "OpenGL", b_bufCreate, b_bufData, b_bufSubData, b_bufDelete, b_texCreate, b_texImage, b_texUpload, b_texParams,
     b_texSwizzle, b_texMipmaps, b_texRead, b_texCopyFromTarget, b_texCopy, b_texDelete, b_texInfo, b_targetCreate,
     b_targetAttach, b_targetDelete, b_targetInfo, b_clear, b_blit, b_readPixels, b_progCreate, b_progLink, b_progLog,
     b_progUniformInfo, b_progAttribInfo, b_progDelete, b_uniformLocation, b_attribLocation, b_uniform, b_getUniform,
-    b_blockIndex, b_blockBinding, b_draw, b_finish, 0, 0.0f};
+    b_blockIndex, b_blockBinding, b_draw, b_finish, 0, 0.0f,
+    /* (port 10510: filled in below when the driver has them) */
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
 
 const PxrBackend *pxrOpenGL(void *(*getProc)(const char *name))
 {
@@ -688,12 +1082,147 @@ const PxrBackend *pxrOpenGL(void *(*getProc)(const char *name))
 #undef GL8502_LOAD
     if (missing)
         return NULL;
+#define GL10510_LOAD(r, n, a)                                                                                           \
+    {                                                                                                                   \
+        void *p = getProc(#n);                                                                                          \
+        memcpy(&gl8502.n, &p, sizeof p);                                                                                \
+    }
+    GL10510_OPT(GL10510_LOAD)
+#undef GL10510_LOAD
+    const int q = gl8502.glGenQueries && gl8502.glDeleteQueries && gl8502.glBeginQuery && gl8502.glEndQuery && gl8502.glQueryCounter &&
+                  gl8502.glGetQueryObjectiv && gl8502.glGetQueryObjectui64v;
+    g_gl8502.queryCreate = q ? b_queryCreate : NULL;
+    g_gl8502.queryDelete = q ? b_queryDelete : NULL;
+    g_gl8502.queryBegin = q ? b_queryBegin : NULL;
+    g_gl8502.queryEnd = q ? b_queryEnd : NULL;
+    g_gl8502.queryTimestamp = q ? b_queryTimestamp : NULL;
+    g_gl8502.queryResult = q ? b_queryResult : NULL;
+    const int bin = gl8502.glProgramParameteri && gl8502.glGetProgramBinary && gl8502.glProgramBinary;
+    g_gl8502.progBinary = bin ? b_progBinary : NULL;
+    g_gl8502.progLoadBinary = bin ? b_progLoadBinary : NULL;
+    g_gl8502.driverString = gl8502.glGetString ? b_driverString : NULL;
+    { /* port 13902: OpenGL 4.5's direct calls, when the context really is 4.5 or newer and has them all */
+        GLint major = 0, minor = 0;
+        gl8502.glGetIntegerv(0x821B /* MAJOR_VERSION */, &major);
+        gl8502.glGetIntegerv(0x821C /* MINOR_VERSION */, &minor);
+        const int all = gl8502.glCreateBuffers && gl8502.glNamedBufferData && gl8502.glNamedBufferSubData && gl8502.glTextureSubImage2D &&
+                        gl8502.glTextureSubImage3D && gl8502.glTextureParameteri && gl8502.glTextureParameterf && gl8502.glTextureParameteriv &&
+                        gl8502.glGenerateTextureMipmap;
+        const char *off = getenv("PS2X_13902_OFF");
+        const int isOff = off && off[0] && off[0] != '0';
+        g_dsa13902 = !isOff && all && (major > 4 || (major == 4 && minor >= 5));
+        fprintf(stderr, "[gfx] port 13902: shared base on OpenGL %d.%d: OpenGL 4.5 direct calls %s\n", major, minor,
+                g_dsa13902 ? "on (uploads and texture settings by name)"
+                : isOff    ? "off (PS2X_13902_OFF=1)"
+                           : "off (this context is older than 4.5 or lacks them): as before");
+    }
+    forget10510();
     GLint maxTex = 0;
     GLfloat aniso = 1.0f;
     gl8502.glGetIntegerv(E_MAX_TEXTURE_SIZE, &maxTex);
     gl8502.glGetFloatv(E_MAX_TEXTURE_MAX_ANISOTROPY, &aniso);
     g_gl8502.maxTextureSize = maxTex;
     g_gl8502.maxAnisotropy = aniso;
+    s_maxAniso11740 = aniso; /* port 11740 */
     g_vao8502 = 0;
     return &g_gl8502;
+}
+
+/* port 10510: RENDERER OPENGL through the shared base (ps2x_render.h) */
+static int g_on10510;
+/* port 10531 (12-19, OPENGL through the shared base: the GPU hangs ~1 s after the 3D starts (Windows: nvlddmkm
+ * 153, a GPU reset); Vulkan, on the same front end and game code, is fine, so it is in this OpenGL side). Two
+ * measuring switches, both off unless asked:
+ *   PS2X_10531_NOKEEP=1: every draw sets all of OpenGL's state again (10510's kept-state skipping off);
+ *   PS2X_10531_GLDEBUG=1: the driver's own error / warning messages written to the log (synchronous, first 200) */
+static int g_dbgN10531;
+static void GLE8502 dbg10531(GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei length, const char *msg, const void *user)
+{
+    (void)source, (void)length, (void)user;
+    if (severity == 0x826B /* NOTIFICATION */ || g_dbgN10531 >= 200)
+        return;
+    ++g_dbgN10531;
+    fprintf(stderr, "[gfx] port 10531: OpenGL says (type 0x%x, id %u, severity 0x%x): %s\n", type, id, severity, msg ? msg : "");
+    fflush(stderr);
+}
+static void debug10531(void *(*realProc)(const char *name))
+{
+    const char *e = getenv("PS2X_10531_GLDEBUG");
+    if (!(e && e[0] == '1'))
+        return;
+    typedef void(GLE8502 * Cb)(GLenum, GLenum, GLuint, GLenum, GLsizei, const char *, const void *);
+    typedef void(GLE8502 * SetCb)(Cb, const void *);
+    typedef void(GLE8502 * En)(GLenum);
+    SetCb set = (SetCb)realProc("glDebugMessageCallback");
+    En en = (En)realProc("glEnable");
+    if (!set || !en)
+    {
+        fprintf(stderr, "[gfx] port 10531: no glDebugMessageCallback on this driver: no OpenGL messages\n");
+        return;
+    }
+    en(0x92E0 /* DEBUG_OUTPUT */);
+    en(0x8242 /* DEBUG_OUTPUT_SYNCHRONOUS */);
+    set(dbg10531, NULL);
+    fprintf(stderr, "[gfx] port 10531: the driver's OpenGL messages go to the log (PS2X_10531_GLDEBUG=1)\n");
+}
+static int start10510(void *(*realProc)(const char *name), int port)
+{
+    const PxrBackend *b = pxrOpenGL(realProc);
+    if (!b)
+    {
+        fprintf(stderr, "[gfx] port %d: the shared base's OpenGL side couldn't start: as before\n", port);
+        return 0;
+    }
+    pxrUse(b);
+    g_keep10510 = 1;
+    {
+        const char *nk = getenv("PS2X_10531_NOKEEP");
+        if (nk && nk[0] == '1')
+        {
+            g_keep10510 = 0;
+            fprintf(stderr, "[gfx] port 10531: every draw sets all of OpenGL's state again (PS2X_10531_NOKEEP=1)\n");
+        }
+    }
+    debug10531(realProc);
+    forget10510();
+    g_on10510 = 1;
+    fprintf(stderr, "[gfx] port %d: the game's drawing through the shared renderer base (universal calls; queries %s, program binaries %s)\n",
+            port, b->queryCreate ? "yes" : "no", b->progBinary ? "yes" : "no");
+    return 1;
+}
+int pxrGlBase10510(void *(*realProc)(const char *name))
+{
+    static int tried;
+    if (tried)
+        return g_on10510;
+    tried = 1;
+    const char *e = getenv("PS2X_10510_OFF");
+    if (e && e[0] && e[0] != '0')
+    {
+        fprintf(stderr, "[gfx] port 10510: OpenGL straight to the driver (PS2X_10510_OFF=1)\n");
+        return 0;
+    }
+    return start10510(realProc, 10510);
+}
+/* port 10511: RENDERER DIRECTX 9 (and VULKAN / DIRECTX 12 through SDL_GPU): the same, onto SDL_GPU's OpenGL layer
+ * (ps2x_glgpu.cpp, DirectX 9 under it through ps2x_gpu9.cpp). A test switch for now (PS2X_10511_ON=1): it can't be run
+ * in the cloud on DirectX 9 */
+int pxrGpuBase10511(void *(*gpuProc)(const char *name))
+{
+    static int tried;
+    if (tried)
+        return g_on10510;
+    tried = 1;
+    const char *e = getenv("PS2X_10511_ON");
+    if (!(e && e[0] && e[0] != '0'))
+        return 0;
+    return start10510(gpuProc, 10511);
+}
+int pxrGlBaseOn10510(void) { return g_on10510; }
+/* port 10513: DIRECTX 9's own backend (ps2x_render_d3d9.cpp) started / stopped under the same front end */
+void pxrGlBaseMark10513(int on) { g_on10510 = on; }
+void pxrGlBaseDirty10510(void)
+{
+    if (g_on10510)
+        forget10510();
 }

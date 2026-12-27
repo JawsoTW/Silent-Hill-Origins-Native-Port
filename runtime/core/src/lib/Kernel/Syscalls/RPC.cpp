@@ -480,7 +480,7 @@ namespace ps2_syscalls
         };
         const auto looksLikeSize = [](uint32_t value)
         {
-            return value <= 0x02000000u;
+            return value <= (g_ps2xLimits12100 ? g_ps2xRamBytes9711 : 0x02000000u); // port 12100 (was 32 MB); PS2-LIMIT-KEPT: the old size only with PS2X_12100_OFF=1
         };
         const auto plausiblePack = [&](uint32_t sendSize,
                                        uint32_t receiveBuffer,

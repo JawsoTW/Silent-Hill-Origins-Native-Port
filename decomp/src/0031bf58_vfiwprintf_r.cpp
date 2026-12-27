@@ -2,6 +2,7 @@
 // without floats, the L flag and its first call (e E f g G L are printed as themselves). Tables at 0x6B1FF0 (blanks, zeroes
 // 0x6B2010, digits 0x6B2030 / 0x6B2068, L"(null)" 0x6B2058). Returns the count
 #include "decomp_d.h"
+#include "ps2x_br64_10804.h" // port 10804
 
 PS2X_DECOMP(0x31BF58, vfiwprintf_r, ps2x_decomp::Calls)
 {
@@ -190,8 +191,8 @@ PS2X_DECOMP(0x31BF58, vfiwprintf_r, ps2x_decomp::Calls)
             else
                 v = sext(g.ld32(ap - 8));
             base = 1;
-            // PS2RECOMP-QUIRK: bgez on v (64-bit) tests only its low 32 bits here; the real EE tests all 64 (%lld)
-            if (static_cast<int32_t>(v) < 0)
+            // (was PS2RECOMP-QUIRK, now port 10804: br64 tests all 64 bits as the EE does) bgez on v (64-bit) tests only its low 32 bits here; the real EE tests all 64 (%lld)
+            if (br64(v) < 0)
             {
                 v = 0 - v;
                 g.st16(signP, '-');

@@ -1,0 +1,13 @@
+# port 12605: checks run by autotest_split.bat / .sh on the second renderer's folder after the draw lists are lined up
+# (same lines as fix_checks.txt; "in:_drawdiff.txt" looks in <id>_drawdiff.txt instead of the log). Report: split_fixcheck.txt.
+# B = the second renderer (DirectX 9 by default), A = OpenGL.
+
+# --- DirectX 9 missing / see-through models (bug list; the renderer thread writes the fix). Before it, runs 050/051:
+# after the PSP bloom's shrink chain (640x360, 320x180, 160x90) every single (not joined) solid draw on DX9 left 0 px:
+# 14 in hospital_boss, 16 in puzzle_prop, 23 in theater_boss; the 4 other spots had 0. ---
+bug-dx9-models * NONE in:_drawdiff.txt b left less | DX9 models missing or see-through (the mother boss): a draw left (almost) nothing on DX9 that OpenGL drew
+bug-dx9-models * MAX 0 in:_drawdiff.txt a left less | a draw left far fewer pixels on OpenGL than on the other renderer
+
+# Also in normal runs with PS2X_10540_ON=1 (renderer log): a picked character draw (Travis) sent with an all-zero world
+# matrix = drawn to one point = invisible (DX9 run 058, hospital_boss, 12-24). Same line in fix_checks.txt.
+bug-dx9-models * NONE u_world = 0 0 0 0 | a character drawn with an all-zero world matrix (invisible Travis on DX9)

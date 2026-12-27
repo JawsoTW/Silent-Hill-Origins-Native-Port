@@ -7,6 +7,7 @@
    with bit 0 = "the previous chunk is in use", then the user's bytes (a free chunk keeps fd at +8 and bk at +0xC, and
    its size again in the next chunk's +0). */
 #include "ps2x_malloc_9715.h"
+#include "ps2x_allocs_12401.h" /* port 12401 */
 #include "ps2x_mem_9700.h" /* ps2xRamOffC9713 (the window), ps2xMemHeapFreed9708 */
 
 #include <stdio.h>
@@ -200,6 +201,7 @@ uint32_t ps2xMalloc9715(Heap9715 *h, uint32_t bytes)
     uint64_t blocks, block;
     int64_t rem;
     int useTop;
+    ps2xAlloc12401GameMalloc(bytes); /* port 12401 (log) */
     if (nb < 0x1F8u)
     {
         /* a small bin of exactly this size (only this one is looked at) */

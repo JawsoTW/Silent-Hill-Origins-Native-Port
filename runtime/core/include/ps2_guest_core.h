@@ -264,13 +264,13 @@ inline void ps2TraceGuestWrite(uint8_t *rdram,
     (void)rdram;
     if (g_ps2MainStackGuard.foreign) [[unlikely]]
     {
-        const uint32_t a = guestAddr & PS2_RAM_MASK;
+        const uint32_t a = ps2xGuestOff12100(guestAddr); // port 12100 (was & PS2_RAM_MASK)
         if (a < g_ps2MainStackGuard.hi && a + size > g_ps2MainStackGuard.lo)
             ps2ReportForeignStackWrite(guestAddr, size, valueLo, op, ctx);
     }
     if (g_ps2StoreWatch.on)
     {
-        const uint32_t a0 = guestAddr & PS2_RAM_MASK;
+        const uint32_t a0 = ps2xGuestOff12100(guestAddr); // port 12100 (was & PS2_RAM_MASK)
         if (a0 < g_ps2StoreWatch.hi && a0 + size > g_ps2StoreWatch.lo)
             ps2RecordStoreWatchHit(guestAddr, size, valueLo, valueHi, op, ctx);
     }
@@ -299,7 +299,9 @@ inline void ps2TraceGuestRangeWrite(uint8_t *rdram,
         if (e && *e)
         {
             char *end = nullptr;
-            const uint32_t base = static_cast<uint32_t>(std::strtoul(e, &end, 16)) & PS2_RAM_MASK;
+            // port 12100: a game heap address (0x02000000 up) stays itself (only the mirror bits go); off: the 32 MB wrap
+            const uint32_t raw = static_cast<uint32_t>(std::strtoul(e, &end, 16));
+            const uint32_t base = g_ps2xLimits12100 ? (raw & 0x0FFFFFFFu) : (raw & PS2_RAM_MASK); // PS2-LIMIT-KEPT: the old size only with PS2X_12100_OFF=1
             uint32_t len = 16u;
             if (end && *end == ':')
                 len = static_cast<uint32_t>(std::strtoul(end + 1, nullptr, 0));
@@ -313,7 +315,7 @@ inline void ps2TraceGuestRangeWrite(uint8_t *rdram,
     }();
     if (!w.on || !rdram || size == 0u)
         return;
-    const uint32_t a0 = guestAddr & PS2_RAM_MASK;
+    const uint32_t a0 = ps2xGuestOff12100(guestAddr); // port 12100 (was & PS2_RAM_MASK)
     const uint32_t a1 = a0 + size;
     if (a1 <= w.lo || a0 >= w.hi) // no overlap
         return;
@@ -325,8 +327,8 @@ inline void ps2TraceGuestRangeWrite(uint8_t *rdram,
     const uint32_t show = size < 24u ? size : 24u;
     for (uint32_t i = 0; i < show; ++i)
     {
-        const uint32_t p = (a0 + i) & PS2_RAM_MASK;
-        const uint8_t b = p < PS2_RAM_SIZE ? rdram[p] : 0u;
+        const uint32_t p = ps2xGuestOff12100(a0 + i); // port 12100 (was & PS2_RAM_MASK, < PS2_RAM_SIZE)
+        const uint8_t b = p < g_ps2xRamBytes9711 ? rdram[p] : 0u;
         text[i] = (b >= 0x20u && b < 0x7Fu) ? static_cast<char>(b) : '.';
         std::snprintf(hex + i * 2u, 3u, "%02x", b);
     }

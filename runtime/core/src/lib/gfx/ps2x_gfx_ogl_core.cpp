@@ -12,6 +12,7 @@
 #include "src/gl/glad/glad.h"
 #include "ps2x_gfx_vk_gl.h" // port 8501
 #include "../native/ps2x_glstate_9602.h" // port 9602
+#include "../native/ps2x_render.h" // port 10510
 #if defined(PS2X_GLGPU)
 namespace ps2x::glgpu { bool running(); } // port 9602: (ps2x_glgpu.h's: the OpenGL calls answered on SDL_GPU)
 #endif
@@ -181,7 +182,7 @@ void setAlignment(DrawCall &d)
 
 unsigned int compileShader(const char *code, unsigned int type)
 {
-    if (ps2x::gfxvk::on()) // port 8501
+    if (ps2x::gfxvk::layer()) // port 8501
         return ps2x::gfxvk::compile(code, type == GL_VERTEX_SHADER);
     unsigned int id = glCreateShader(type);
     glShaderSource(id, 1, &code, nullptr);
@@ -207,7 +208,7 @@ unsigned int compileShader(const char *code, unsigned int type)
 
 unsigned int linkProgram(unsigned int vs, unsigned int fs) // (rlLoadShaderProgram: the attribute slots by name)
 {
-    if (ps2x::gfxvk::on()) // port 8501
+    if (ps2x::gfxvk::layer()) // port 8501
         return ps2x::gfxvk::link(vs, fs);
     unsigned int program = glCreateProgram();
     glAttachShader(program, vs);
@@ -303,7 +304,7 @@ void loadBatch()
         b.indices[j + 5] = 4 * k + 3;
     }
     S.vertexCounter = 0;
-    if (!ps2x::gfxvk::on()) // port 8501: Vulkan streams the batch's arrays each time it is drawn
+    if (!ps2x::gfxvk::layer()) // port 8501: Vulkan streams the batch's arrays each time it is drawn
     {
     glGenVertexArrays(1, &b.vao);
     glBindVertexArray(b.vao);
@@ -342,7 +343,7 @@ void loadBatch()
 void drawBatch() // (rlDrawRenderBatch)
 {
     Batch &b = *S.batch;
-    if (ps2x::gfxvk::on() && S.vertexCounter > 0) // port 8501: the same batch drawn with Vulkan
+    if (ps2x::gfxvk::layer() && S.vertexCounter > 0) // port 8501: the same batch drawn with Vulkan
     {
         float mvp[16], proj[16], view[16], model[16], normal[16];
         toFloat(multiply(S.modelview, S.projection), mvp);
@@ -356,7 +357,7 @@ void drawBatch() // (rlDrawRenderBatch)
                                  S.currentShaderLocs, mvp, proj, view, model, normal, S.activeTextureId};
         ps2x::gfxvk::drawBatch(v);
     }
-    if (!ps2x::gfxvk::on() && S.vertexCounter > 0)
+    if (!ps2x::gfxvk::layer() && S.vertexCounter > 0)
     {
         glBindVertexArray(b.vao);
         glBindBuffer(GL_ARRAY_BUFFER, b.vbo[0]);
@@ -370,7 +371,7 @@ void drawBatch() // (rlDrawRenderBatch)
         glBindVertexArray(0);
     }
     const Matrix matProjection = S.projection, matModelView = S.modelview;
-    if (!ps2x::gfxvk::on() && S.vertexCounter > 0)
+    if (!ps2x::gfxvk::layer() && S.vertexCounter > 0)
     {
         vgl8501::UseProgram(S.currentShaderId);
         const int *l = S.currentShaderLocs;
@@ -419,7 +420,7 @@ void drawBatch() // (rlDrawRenderBatch)
         }
         glBindTexture(GL_TEXTURE_2D, 0);
     }
-    if (!ps2x::gfxvk::on())
+    if (!ps2x::gfxvk::layer())
         glBindVertexArray(0);
     vgl8501::UseProgram(0);
     S.vertexCounter = 0;
@@ -478,14 +479,18 @@ void getGlFormats(int format, unsigned int *internalFormat, unsigned int *glForm
 
 bool ps2x::gfxogl::initCore(void *(*getProc)(const char *), int width, int height)
 {
-    // port 13901: up to OpenGL 4.6 loaded (the loader stops at what the context really is)
-    if (!ps2x::gfxvk::on() && !rwgladLoadGLLoader(reinterpret_cast<GLADloadproc>(getProc), 46)) // (port 8501: Vulkan has none)
+    // port 13901: up to OpenGL 4.6 loaded (the loader stops at what the context really is: 3.3 on the shared base's own
+    // OpenGL answers, the driver's version straight on the driver)
+    if (!ps2x::gfxvk::layer() && !rwgladLoadGLLoader(reinterpret_cast<GLADloadproc>(getProc), 46)) // (port 8501: Vulkan has none)
     {
         std::fprintf(stderr, "[gfx] port 6611: OpenGL functions could not be loaded\n");
         return false;
     }
     { // port 9602: on a real OpenGL context, the state functions wrapped so their values are kept (not asked)
-        bool realGl = !ps2x::gfxvk::on();
+        bool realGl = !ps2x::gfxvk::on(); // (port 10514: no OpenGL on native VULKAN either way)
+#if !defined(PS2X_LAUNCHER_9624)
+        realGl = realGl && !pxrGlBaseOn10510(); // port 10510: OpenGL through the base: it keeps OpenGL's state itself
+#endif
 #if defined(PS2X_GLGPU)
         realGl = realGl && !ps2x::glgpu::running();
 #endif
@@ -521,11 +526,11 @@ bool ps2x::gfxogl::initCore(void *(*getProc)(const char *), int width, int heigh
     S.framebufferWidth = width;
     S.framebufferHeight = height;
     vgl8501::ClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-    if (!ps2x::gfxvk::on())
+    if (!ps2x::gfxvk::layer())
         glClearDepth(1.0f);
     vgl8501::Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     S.ready = true;
-    if (ps2x::gfxvk::on()) // port 8501
+    if (ps2x::gfxvk::layer()) // port 8501
     {
         std::fprintf(stderr, "[gfx] port 8501: the drawing layer is on Vulkan\n");
         return true;
@@ -545,7 +550,7 @@ void ps2x::gfxogl::unloadCore() // (rlglClose)
         return;
     drawBatch();
     Batch &b = *S.batch;
-    if (ps2x::gfxvk::on()) // port 8501
+    if (ps2x::gfxvk::layer()) // port 8501
     {
         delete S.batch;
         S.batch = nullptr;
@@ -610,7 +615,7 @@ void ps2x::gfxogl::frustum(double left, double right, double bottom, double top,
 }
 unsigned int ps2x::gfxogl::activeFramebuffer()
 {
-    if (ps2x::gfxvk::on()) // port 8501
+    if (ps2x::gfxvk::layer()) // port 8501
         return ps2x::gfxvk::boundFramebuffer();
     GLint fbo = 0;
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fbo);
@@ -934,7 +939,7 @@ unsigned int gfx::rlGetTextureIdDefault() { return S.defaultTextureId; }
 int gfx::rlGetLocationUniform(unsigned int shaderId, const char *uniformName) { return vgl8501::GetUniformLocation(shaderId, uniformName); }
 void gfx::rlSetUniform(int locIndex, const void *value, int uniformType, int count)
 {
-    if (ps2x::gfxvk::on()) // port 8501
+    if (ps2x::gfxvk::layer()) // port 8501
         return ps2x::gfxvk::uniform(locIndex, uniformType, count, value);
     switch (uniformType)
     {
@@ -957,7 +962,7 @@ void gfx::rlSetUniform(int locIndex, const void *value, int uniformType, int cou
 
 unsigned int gfx::rlLoadTexture(const void *data, int width, int height, int format, int mipmapCount)
 {
-    if (ps2x::gfxvk::on()) // port 8501
+    if (ps2x::gfxvk::layer()) // port 8501
         return ps2x::gfxvk::loadTexture(data, width, height, format, mipmapCount);
     unsigned int id = 0;
     glBindTexture(GL_TEXTURE_2D, 0);
@@ -1010,7 +1015,7 @@ unsigned int gfx::rlLoadTexture(const void *data, int width, int height, int for
 }
 unsigned int gfx::rlLoadTextureDepth(int width, int height, bool useRenderBuffer)
 {
-    if (ps2x::gfxvk::on()) // port 8501
+    if (ps2x::gfxvk::layer()) // port 8501
         return ps2x::gfxvk::loadDepth(width, height, useRenderBuffer);
     unsigned int id = 0;
     const unsigned int internalFormat = GL_DEPTH_COMPONENT32;
@@ -1037,7 +1042,7 @@ unsigned int gfx::rlLoadTextureDepth(int width, int height, bool useRenderBuffer
 void gfx::rlUnloadTexture(unsigned int id) { vgl8501::DeleteTextures(1, &id); }
 void gfx::rlTextureParameters(unsigned int id, int param, int value)
 {
-    if (ps2x::gfxvk::on()) // port 8501
+    if (ps2x::gfxvk::layer()) // port 8501
         return ps2x::gfxvk::textureParameter(id, param, value);
     glBindTexture(GL_TEXTURE_2D, id);
     glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, 1.0f);
@@ -1055,7 +1060,7 @@ void gfx::rlTextureParameters(unsigned int id, int param, int value)
 }
 unsigned int gfx::rlLoadFramebuffer()
 {
-    if (ps2x::gfxvk::on()) // port 8501
+    if (ps2x::gfxvk::layer()) // port 8501
         return ps2x::gfxvk::loadFramebuffer();
     unsigned int fbo = 0;
     glGenFramebuffers(1, &fbo);
@@ -1064,7 +1069,7 @@ unsigned int gfx::rlLoadFramebuffer()
 }
 void gfx::rlFramebufferAttach(unsigned int fboId, unsigned int texId, int attachType, int texType, int mipLevel)
 {
-    if (ps2x::gfxvk::on()) // port 8501
+    if (ps2x::gfxvk::layer()) // port 8501
         return ps2x::gfxvk::attach(fboId, texId, attachType, texType);
     vgl8501::BindFramebuffer(GL_FRAMEBUFFER, fboId);
     if (attachType >= RL_ATTACHMENT_COLOR_CHANNEL0 && attachType <= RL_ATTACHMENT_COLOR_CHANNEL7)
@@ -1094,7 +1099,7 @@ void gfx::rlFramebufferAttach(unsigned int fboId, unsigned int texId, int attach
 }
 bool gfx::rlFramebufferComplete(unsigned int id)
 {
-    if (ps2x::gfxvk::on()) // port 8501
+    if (ps2x::gfxvk::layer()) // port 8501
         return ps2x::gfxvk::framebufferComplete(id);
     vgl8501::BindFramebuffer(GL_FRAMEBUFFER, id);
     const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
@@ -1105,7 +1110,7 @@ bool gfx::rlFramebufferComplete(unsigned int id)
 }
 void gfx::rlUnloadFramebuffer(unsigned int id)
 {
-    if (ps2x::gfxvk::on()) // port 8501
+    if (ps2x::gfxvk::layer()) // port 8501
         return ps2x::gfxvk::unloadFramebuffer(id);
     GLint depthType = 0, depthId = 0;
     vgl8501::BindFramebuffer(GL_FRAMEBUFFER, id);

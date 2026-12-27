@@ -79,12 +79,19 @@ rm -rf "$APPDIR"
 PAY="$APPDIR/usr/share/silent-hill-origins"
 mkdir -p "$PAY" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
 # build/pc as it is, without what belongs to the player who built it (settings, saves, logs, discs) or to Windows
+# (port 11101: nor a libsho_debug.so left beside sho by builds before 6507; the game loads debug/libsho_debug.so)
+# (port 6510, 12-27: nor what the game made on the builder's own machine and makes again by itself on the player's:
+# model_cache/ (models converted from the builder's disc, ~400 MB), shadow_cache/, vk_pipelines*.bin (Vulkan pipelines
+# for the builder's GPU and driver), screenshots, crash dumps (*.dmp), and an old data/hd_fonts from before port 2806)
 tar -C build/pc \
   --exclude='./sho_pc.ini' --exclude='./sho_pc.ini.*' --exclude='./start_choice.txt' --exclude='./imgui.ini' \
   --exclude='./logs' --exclude='./gamedata' --exclude='./mc0' --exclude='./mc1' --exclude='./saves' --exclude='*.sav' \
   --exclude='*.iso' --exclude='*.ISO' --exclude='*.exe' --exclude='*.dll' --exclude='*.bat' --exclude='*.pdb' \
-  --exclude='./appimage_build*.txt' -cf - . | tar -C "$PAY" -xf - || fail "could not copy build/pc into $PAY"
-# port 6508 (12-20, on the 0.901 AppImage: "it is using the old button icons"): gamedata/ is left out above (the player's disc, saves
+  --exclude='./appimage_build*.txt' --exclude='./libsho_debug.so' \
+  --exclude='./model_cache' --exclude='./shadow_cache' --exclude='./vk_pipelines*.bin' --exclude='./screenshots' \
+  --exclude='./screenshot*' --exclude='*.dmp' --exclude='./data/hd_fonts' --exclude='./autotest' --exclude='./debug' -cf - . | tar -C "$PAY" -xf - || fail "could not copy build/pc into $PAY"
+[ -x "$PAY/launcher" ] || cp -f "$LAUNCHER" "$PAY/launcher" || fail "could not copy the launcher"
+# port 6508 (12-20, requested: "it is using the old button icons"): gamedata/ is left out above (the player's disc, saves
 # and imported PSP files), but since port 2806 the game's own HD pictures live in gamedata/hd_fonts (button icons,
 # new letters, controls pictures, main menu words), which the build puts there. They go in; without them the game
 # drew its original buttons and letters
@@ -93,7 +100,6 @@ if [ -d build/pc/gamedata/hd_fonts ]; then
 else
   echo "  warning: build/pc/gamedata/hd_fonts is missing: the AppImage gets the game's original buttons and letters"
 fi
-[ -x "$PAY/launcher" ] || cp -f "$LAUNCHER" "$PAY/launcher" || fail "could not copy the launcher"
 # what this AppImage holds: a new one is copied into the player's folder once (AppRun compares this file)
 { echo "made $(date -u '+%Y-%m-%d %H:%M:%S UTC')"; (cd "$PAY" && sha256sum sho launcher 2>/dev/null); } > "$PAY/appimage_build.txt"
 echo "  $(find "$PAY" -type f | wc -l) files, $(du -sh "$PAY" | cut -f1)"
@@ -116,6 +122,25 @@ mkdir -p "$DATA/gamedata" "$DATA/logs" || { say "can't make the folder $DATA"; e
 if ! cmp -s "$PAY/appimage_build.txt" "$DATA/appimage_build_copied.txt"; then
   say "copying the game into $DATA ..."
   rm -f "$DATA/appimage_build_copied.txt"
+  # port 11101 (12-20, requested: the AppImage "is using old things and also has bugs that aren't present in the normal
+  # linux build"): the copy only ever added and overwrote, so files from every older AppImage stayed in this folder
+  # (an old data/hd_fonts the game still read, old tools, caches made by older code). Now everything that isn't the
+  # player's own is first MOVED (nothing deleted) to old_program/<time>/, so the folder holds exactly this AppImage's
+  # game plus the player's settings, saves, logs, PSP files and discs. old_program/ can be deleted by hand.
+  OLD="$DATA/old_program/$(date +%Y%m%d_%H%M%S)"
+  for f in "$DATA"/* "$DATA"/.[!.]*; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    case "$(basename "$f")" in
+      sho_pc.ini|sho_pc.ini.*|controls.ini|decomp.ini|start_choice.txt|imgui.ini|test_7618.txt|icons) continue ;;
+      logs|saves|mc0|mc1|replays|old_program|gamedata|*.sav|*.iso|*.ISO) continue ;;
+    esac
+    mkdir -p "$OLD" && mv -f "$f" "$OLD/" || { say "couldn't move the old $(basename "$f") aside"; exit 1; }
+  done
+  # in gamedata/ only the game's own pictures are program files; discs, saves and PSP files stay
+  if [ -e "$DATA/gamedata/hd_fonts" ]; then
+    mkdir -p "$OLD/gamedata" && mv -f "$DATA/gamedata/hd_fonts" "$OLD/gamedata/" || { say "couldn't move the old gamedata/hd_fonts aside"; exit 1; }
+  fi
+  [ -d "$OLD" ] && say "the older game files were moved to $OLD (safe to delete)"
   cp -Rf "$PAY/." "$DATA/" || { say "couldn't copy the game into $DATA (disk full?)"; exit 1; }
   cp -f "$PAY/appimage_build.txt" "$DATA/appimage_build_copied.txt"
 fi

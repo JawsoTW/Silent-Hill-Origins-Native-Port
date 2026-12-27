@@ -1,0 +1,36 @@
+# port 12601 (12-24: "the status screen still disappears"): THE STATUS BOX IN ONE ROOM. The inventory
+# (SELECT, the STATUS box) at the room's start, after the pause menu (START) and after walking a little, each time
+# with a picture and the frame recorder's file (record). The pictures should all show the STATUS box the same way:
+# fix_checks.txt compares them.
+include spot_newgame.txt
+waitroom 300s
+# port 11011: wait out the room's cutscenes and movies (until none has played for 2 s)
+waitplay 240s
+wait 5s
+shot
+press SELECT
+wait 3s
+shot status_start
+record status_start
+press SELECT
+wait 2s
+press START
+wait 2s
+shot pause
+press START
+wait 2s
+press SELECT
+wait 3s
+shot status_pause
+record status_pause
+press SELECT
+wait 2s
+stick 0 -1 2s
+wait 2s
+press SELECT
+wait 3s
+shot status_walk
+record status_walk
+press SELECT
+wait 2s
+exit

@@ -505,6 +505,7 @@ add_library(ps2_runtime STATIC
     src/lib/ps2x_pc_paper.cpp
     src/lib/ps2x_save_list.cpp
     src/lib/ps2x_save_manage_9000.c # sho port 9000: name / copy / delete saves in the save list (plain C)
+    src/lib/ps2x_save_hint_13000.c # sho port 13000: the save list's button sets at exact places (plain C)
     src/lib/ps2x_vram.cpp # sho port 5302: video memory for the FPS counter
     src/lib/ps2x_mem_5900.cpp # sho port 5900: RAM by kind for the FPS counter and the log
     src/lib/ps2x_mem_count_5910.cpp # sho port 5910: the program's own C++ and librw memory counted
@@ -533,34 +534,91 @@ add_library(ps2_runtime STATIC
     src/lib/native/ps2x_split_8900.c # sho patch 8900: window frame split (log only)
     src/lib/native/ps2x_snd_9500.c src/lib/ps2x_snd_glue_9500.cpp # port 9500: native sound (RWA / LIBSD / SDRDRV)
     src/lib/native/ps2x_disc_9850.c # port 9850: disc reading fully native (RTFSSIOP / CDVDSTM not on the IOP)
+    src/lib/native/ps2x_drive_13200.c # port 13200: a PS2 disc in the PC's DVD drive (+ 13201 the disc read test)
     src/lib/native/ps2x_draw_9600.c # port 9600: the game's 3D to the PC renderer only (PS2 pipe not run)
     src/lib/native/ps2x_glstate_9602.c # port 9602: OpenGL state kept as it is set (not asked of the driver)
     src/lib/native/ps2x_malloc_9715.c # port 9715: the game's malloc in plain C
     src/lib/native/ps2x_calls_9900.c # port 9900: the game functions the PC watches (9901's fast lane)
+    src/lib/native/ps2x_introfog_10300.c # port 10300: the intro road's fog sheets as the town's (plain C)
+    src/lib/native/ps2x_fogamount_12309.c # port 12309: FOG AMOUNT (plain C)
+    src/lib/native/ps2x_ao_11700.c # port 11700: AMBIENT OCCLUSION (plain C)
+    src/lib/native/ps2x_scenefx_11710.c # port 11710: the scene effects base (plain C)
+    src/lib/native/ps2x_ssr_11720.c # port 11720: REFLECTIONS (plain C)
+    src/lib/native/ps2x_grade_11730.c # port 11730: COLOR GRADING (plain C)
+    src/lib/native/ps2x_aniso_11740.c # port 11740: TEXTURE FILTERING (plain C)
+    src/lib/native/ps2x_sharpen_11750.c # port 11750: SHARPENING (plain C)
+    src/lib/native/ps2x_texq_11760.c # port 11760: TEXTURE QUALITY (plain C)
+    src/lib/native/ps2x_detail_11770.c # port 11770: SURFACE DETAIL (plain C)
+    src/lib/native/ps2x_round_11780.c # port 11780: MODEL ROUNDING (plain C)
     src/lib/native/ps2x_volfog_11790.c # port 11790: the fog volume: VOLUMETRIC FOG, FOG STYLE, DISTANCE FOG QUALITY (plain C)
     src/lib/native/ps2x_weather_11791.c # port 11791: FALLING ASH, BLOOD RAIN (plain C)
     src/lib/native/ps2x_hdr_11792.c # port 11792: HDR OUTPUT (plain C; the window plumbing in gfx/ps2x_vk.cpp)
-    src/lib/native/ps2x_grade_11730.c # port 11730: COLOR GRADING (plain C)
+    src/lib/native/ps2x_dof_11793.c # port 11793: CUTSCENE DEPTH OF FIELD (plain C)
+    src/lib/native/ps2x_fov_11794.c # port 11794: FIELD OF VIEW (plain C)
+    src/lib/native/ps2x_fog_12304.c # ports 12304 / 12305: GROUND FOG, LIGHTS IN FOG (plain C)
+    src/lib/native/ps2x_savebak_12500.c # port 12500: SAVE BACKUPS (plain C setting)
+    src/lib/native/ps2x_volume_12501.c # port 12501: MUSIC / EFFECTS / CUTSCENE VOLUME, MUTE IN BACKGROUND (plain C)
+    src/lib/native/ps2x_options_14502.c # port 14502: the game's OPTIONS screen rearranged (plain C)
+    src/lib/native/ps2x_options_14506.c # port 14506: the game's own volume sliders on OPTIONS (plain C)
+    src/lib/native/ps2x_text_12502.c src/lib/ps2x_text_glue_12502.cpp # port 12502: SUBTITLE SIZE / BACKGROUND, COLOUR HELP
+    src/lib/native/ps2x_preset_12503.c # port 12503: PRESET, PERFORMANCE OVERLAY (plain C)
+    src/lib/native/ps2x_live_12700.c # port 12700: PSP settings switched while playing (plain C)
+    src/lib/native/ps2x_nightmare_13101.c # port 13101: DIFFICULTY NORMAL / NIGHTMARE (plain C)
+    src/lib/native/ps2x_music_13104.c # port 13104: MUSIC PLAYER (plain C)
+    src/lib/native/ps2x_survival_13103.c # port 13103: GAME MODE SURVIVAL (plain C)
+    src/lib/native/ps2x_modes_13102.c # port 13102: GAME MODE / BOSS RUSH (plain C)
+    src/lib/native/ps2x_sysunlock_13105.c # port 13105: UNLOCKABLES system save (plain C)
+    src/lib/native/ps2x_model_13116.c # port 13116: MODEL VIEWER's item list (plain C)
+    src/lib/native/ps2x_ngplus_13100.c src/lib/ps2x_extras_glue_13100.cpp # port 13100: NEW GAME PLUS (plain C) + the Extras page's game hooks
+    src/lib/native/ps2x_rando_13700.c src/lib/ps2x_rando_glue_13700.cpp # port 13700: RANDOMIZER (plain C) + its game hooks
     src/lib/native/sho_libc_9903.c # port 9903: the game's C library and string helpers in plain C
     src/lib/native/ps2x_jobs_9970.c # port 9970: worker threads with their own arenas (the job system)
     src/lib/native/ps2x_cpu_9980.c # port 9980: CPU time by thread and by part (log + Tracy)
+    src/lib/native/ps2x_prof_12900.c # port 12900: sampling profiler, top functions per thread in the log
+    src/lib/native/ps2x_memmap_12903.c # port 12903: RAM by owner on Linux (/proc/self/smaps) in the log
+    src/lib/native/ps2x_drawsplit_12905.c # port 12905: per-draw CPU split, values left the same, instancing candidates (log only)
     src/lib/native/ps2x_lang_10000.c # port 10000: LANGUAGE to and from Japanese while the game runs (plain C)
     src/lib/native/ps2x_readback_10100.c # port 10100: pixel checks read back from the GPU without waiting (plain C)
     src/lib/native/ps2x_rcalls_10500.c # port 10500: the universal drawing calls (no renderer's own functions above the renderers)
-    src/lib/native/ps2x_introfog_10300.c # port 10300: the intro road's fog sheets as the town's (plain C)
-    src/lib/native/ps2x_ao_11700.c # port 11700: AMBIENT OCCLUSION (plain C)
-    src/lib/native/ps2x_scenefx_11710.c # port 11710: the scene effects base (plain C)
+    src/lib/native/ps2x_alphasplit_10102.c # port 10102: the alpha pass's CPU time in parts (log only, plain C)
+    src/lib/native/ps2x_stream_10105.c # port 10105: unkept vertices into a ring of small GPU buffers (plain C)
+    src/lib/native/ps2x_heaproom_11405.c # port 11405: the game heap has no PS2 limit (plain C)
+    src/lib/native/ps2x_limits_12100.c # port 12100: no PS2 size limits left in the native pieces (plain C)
+    src/lib/native/ps2x_rooms_11000.c # port 11000: every room in LEVEL SELECT (plain C)
+    src/lib/native/ps2x_nullclump_11402.c # port 11402: items with no part model logged (plain C)
+    src/lib/native/ps2x_hwuse_12400.c # port 12400: who still uses the scratchpad, VU0, VU1, sound voices (plain C, log only)
+    src/lib/native/ps2x_allocs_12401.c # port 12401: what is asked for per frame, PC and game (plain C, log only)
+    src/lib/native/ps2x_smooth_12406.c # port 12406: wall normals smoothed with big arrays (plain C)
+    src/lib/native/ps2x_texnames_12416.c # port 12416: the model loader's texture name list (plain C)
+    src/lib/native/ps2x_vu0rec_12421.c # port 12421: VU0 program run recorder (test tool, plain C)
+    src/lib/native/ps2x_vu0_12423.c # port 12423: the VU0 programs the game runs, in plain C
+    src/lib/native/ps2x_clonefail_11403.c # port 11403: an RpClumpClone that gives NULL logged (plain C)
+    src/lib/native/ps2x_mapjoin_11900.c # port 11900: the map screen's tiles joined into whole map pictures (plain C)
+    src/lib/native/ps2x_maplabels_11901.c # port 11901: the map screen's words drawn sharp (plain C)
+    src/lib/native/ps2x_texcheck_11004.c # port 11004: the stale texture check (plain C, log only)
+    src/lib/native/ps2x_rec_12600.c # port 12600: the frame recorder (a debug tool, off unless asked; plain C)
+    src/lib/native/ps2x_spot_12603.c # port 12603: bug spots (a debug tool; plain C)
+    src/lib/native/ps2x_dbg_12800.c # port 12800: the in-game debugger's switches (all off unless the debug tools ask; plain C)
     src/lib/vu0native/vu0_native.cpp # sho patch 4839: the game's VU0 programs as C++
     src/lib/vu0native/vu0_programs_A.cpp
     src/lib/vu0native/vu0_programs_AR.cpp
     src/lib/vu0native/vu0_programs_B.cpp
+    src/lib/native/ps2x_joinkeep_10106.c # port 10106: joined see-through draws kept between pictures (plain C)
+    src/lib/native/ps2x_mirror_10108.c # port 10108: a mirror's reflected half only where it shows through the glass (plain C)
     src/lib/native/ps2x_seam_10801.c # port 10801: breakable pieces fitted into the level's hole (plain C)
     src/lib/native/ps2x_weld_10808.c # port 10808: breakable floor welded as one piece (plain C)
+    src/lib/native/ps2x_spawnreach_12000.c # port 12000: enemy spawn ring follows RENDER DISTANCE (plain C)
     src/lib/games_database.cpp
+    src/lib/native/ps2x_rubble_14700.c # port 14700: rubble yard holes and black spots in the level data (plain C)
 )
+target_sources(ps2_runtime PRIVATE src/lib/native/ps2x_seam_12310.c) # port 12310: the gates' seams and the sign's texture measured (log only, plain C)
 if(PS2X_FFMPEG_VPX_STUBS) # sho patch 0113
     target_sources(ps2_runtime PRIVATE src/lib/ps2x_vpx_stubs.c)
 endif()
+target_sources(ps2_runtime PRIVATE src/lib/native/ps2x_shader_bake_10111.c) # port 10111: start-up switches written into the lit shader as constants (plain C)
+target_sources(ps2_runtime PRIVATE src/lib/native/ps2x_iopwait_10112.c) # port 10112: the IOP's thread sleeps between steps instead of spinning (plain C)
+target_sources(ps2_runtime PRIVATE src/lib/native/ps2x_mods_13300.c) # port 13300: the mod loader (mods\<mod>\mod.ini, mods\mod_order.txt; plain C)
+target_sources(ps2_runtime PRIVATE src/lib/native/ps2x_modarc_13302.c) # port 13302: single files inside SH.ARC from mods (plain C)
 
 if(PS2X_ENABLE_RUNTIME_LOGS)
     target_compile_definitions(ps2_runtime PUBLIC
@@ -896,10 +954,12 @@ if(PS2X_WINDOW_SDL3_ON) # port 6601: ps2x_gl_window.cpp on SDL3 (port 6613: the 
             src/lib/gfx/ps2x_vk.cpp       # port 8501: the Vulkan device, window, frames, memory, pipeline cache
             src/lib/gfx/ps2x_gfx_vk.cpp   # port 8501: the drawing layer (ps2x_gfx.h) on Vulkan
             src/lib/native/ps2x_render.c src/lib/native/ps2x_render_gl.c # port 8502: the shared renderer base (plain C)
-            src/lib/native/ps2x_render_glapi.c) # port 8503: librw's OpenGL answered on the base
+            src/lib/native/ps2x_render_glapi.c # port 8503: librw's OpenGL answered on the base
+            src/lib/gfx/ps2x_render_d3d9.cpp) # port 10513: DIRECTX 9 as the shared base's own backend
     else()
         target_sources(ps2_runtime PRIVATE src/lib/gfx/ps2x_gfx_vk_off.cpp # port 8501: no Vulkan backend (never on)
-            src/lib/native/ps2x_render.c src/lib/native/ps2x_render_gl.c src/lib/native/ps2x_render_glapi.c) # port 8502/8503
+            src/lib/native/ps2x_render.c src/lib/native/ps2x_render_gl.c src/lib/native/ps2x_render_glapi.c # port 8502/8503
+            src/lib/gfx/ps2x_render_d3d9.cpp) # port 10513 (no DIRECTX 9 in this build: stubs only)
     endif()
     # port 6629: the Tracy profiler (a debug tool): PS2X_TRACY=ON (build_log.bat: set TRACY=1) builds its client into
     # the game, fetched once at a pinned release tag; it sends nothing until the Tracy viewer of the same version (0.13.1)
@@ -1233,6 +1293,26 @@ if(EXISTS "${PS2X_HD_FONTS_DIR_ABS}/font_eur_hd.png" AND EXISTS "${PS2X_HD_FONTS
 else()
     message(STATUS "port 2800: no HD FONTS atlas at ${PS2X_HD_FONTS_DIR_ABS} (font_eur_hd.png / .txt): HD FONTS draws the original letters")
 endif()
+# port 11901: the map screen's words (map_labels\<key>.png + .txt, made by tools\build_map_labels.py, and the two
+# SIL Open Font License texts of the fonts they're drawn with) copied to gamedata/map_labels, next to the exe and next
+# to the game's build\pc\sho.exe, as 2800's hd_fonts. No folder: the maps keep their own words
+set(PS2X_MAP_LABELS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../map_labels" CACHE PATH "the map screen's words (port 11901)")
+get_filename_component(PS2X_MAP_LABELS_DIR_ABS "${PS2X_MAP_LABELS_DIR}" ABSOLUTE)
+if(IS_DIRECTORY "${PS2X_MAP_LABELS_DIR_ABS}")
+    set(_ps2x_ml_copy
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:sho_game>/gamedata/map_labels"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${PS2X_MAP_LABELS_DIR_ABS}" "$<TARGET_FILE_DIR:sho_game>/gamedata/map_labels")
+    if(IS_DIRECTORY "${PS2X_GAME_DIR_ABS}/..")
+        list(APPEND _ps2x_ml_copy
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${PS2X_GAME_DIR_ABS}/gamedata/map_labels"
+            COMMAND ${CMAKE_COMMAND} -E copy_directory "${PS2X_MAP_LABELS_DIR_ABS}" "${PS2X_GAME_DIR_ABS}/gamedata/map_labels")
+    endif()
+    add_custom_target(ps2x_map_labels_11901 ${_ps2x_ml_copy} COMMENT "port 11901: map words -> gamedata/map_labels" VERBATIM)
+    add_dependencies(sho_game ps2x_map_labels_11901)
+    message(STATUS "port 11901: map words from ${PS2X_MAP_LABELS_DIR_ABS} -> gamedata/map_labels")
+else()
+    message(STATUS "port 11901: no map_labels folder at ${PS2X_MAP_LABELS_DIR_ABS}: the maps keep their own words")
+endif()
 # port 2801: the Japanese letters' atlas (font_jap_hd.png + .txt) the same way, a target of its own
 if(EXISTS "${PS2X_HD_FONTS_DIR_ABS}/font_jap_hd.png" AND EXISTS "${PS2X_HD_FONTS_DIR_ABS}/font_jap_hd.txt")
     set(_ps2x_hd_jap_copy
@@ -1536,16 +1616,19 @@ if(PS2X_BUILD_LAUNCHER AND TARGET ps2x_imgui AND TARGET ps2x_librw AND PS2X_LIBR
         src/launcher/sho_launcher.cpp
         src/launcher/sho_launcher_os.cpp
         src/lib/ps2x_isopick.cpp
+        src/lib/native/ps2x_drive_13200.c # port 13200: ps2x_isopick.cpp checks a disc in the DVD drive too
         src/lib/gfx/ps2x_gfx_ogl_core.cpp # port 6613: ps2x_isopick.cpp draws and reads keys through the two layers
         src/lib/gfx/ps2x_gfx_ogl.cpp
         src/lib/platform/ps2x_app_sdl3.cpp
         src/lib/native/ps2x_split_8900.c # port 8900: ps2x_app_sdl3.cpp's frame split (log only)
         src/lib/native/ps2x_glstate_9602.c # port 9602: ps2x_gfx_ogl_core.cpp wraps the state functions
+        src/lib/native/ps2x_preset_12503.c # port 12503: PRESET's table (the same as the game's)
         "${PS2X_LIBRW_GL3_DIR}/src/gl/glad/glad.c" # (librw's renamed OpenGL loader, alone)
         src/lib/platform/ps2x_gpu_list.cpp # port 6600: RENDERER and GPU lines
         src/lib/gfx/ps2x_gfx_vk_off.cpp # port 8501: the drawing layer's files ask gfxvk::on(); never on in the launcher
         src/launcher/sho_launcher_update.cpp # port 8801: the updater (GitHub's newest release, download, unzip, swap)
         src/launcher/sho_update_check_10400.c # port 10400: the update check in a windowless copy of launcher.exe (plain C)
+        src/lib/native/ps2x_mods_13300.c # port 13304: the Mods tab uses the game's own mod reader (plain C)
     )
     set_target_properties(sho_launcher PROPERTIES OUTPUT_NAME launcher)
     target_compile_definitions(sho_launcher PRIVATE PS2X_LAUNCHER_9624=1) # port 9624: 9602's OpenGL wrappers stay off in the launcher
@@ -1612,8 +1695,39 @@ if(PS2X_DEBUG_TOOLS AND NOT PS2X_IS_VITA AND NOT PS2X_IS_ANDROID)
         src/debug_dll/sho_debug_capture.cpp # port 6401
         src/debug_dll/sho_debug_replay.cpp # port 6402 (was src/lib/ps2x_replay.cpp in sho.exe)
         src/debug_dll/sho_debug_god.cpp # port 6403 (was port 5542 in ps2_runtime.cpp)
+        # port 12800: the in-game debugger (F1), plain C, drawn with Nuklear
+        src/debug_dll/sho_dbg_nk_12800.c
+        src/debug_dll/sho_dbg_12800.c
+        src/debug_dll/sho_dbg_panels_12800.c
+        src/debug_dll/sho_dbg_objects_12801.c # port 12801: the debugger's Objects and Travis tabs
+        src/debug_dll/sho_dbg_world_12802.c # port 12802: the debugger's World tab and markers
+        src/debug_dll/sho_dbg_watch_12803.c # port 12803: the debugger's Watch and Story switches tabs
+        src/debug_dll/sho_dbg_anim_12804.c # port 12804: the debugger's Animations tab
+        src/debug_dll/sho_dbg_sound_12805.c # port 12805: the debugger's Sound tab
+        src/debug_dll/sho_dbg_render_12806.c # port 12806: the debugger's Renderer tab
+        src/debug_dll/sho_dbg_bug_12807.c # port 12807: the debugger's Bug tab (bug reports)
+        src/debug_dll/sho_dbg_break_12808.c # port 12808: the debugger's Breakpoints tab
     )
     target_include_directories(sho_debug PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/src/debug_dll")
+    # port 12800: Nuklear v4.13.4 (one header, public domain / MIT) fetched once into the build folder, hash-checked;
+    # only the debug tools DLL uses it
+    set(PS2X_NUKLEAR_DIR_12800 "${CMAKE_CURRENT_BINARY_DIR}/nuklear_12800")
+    if(NOT EXISTS "${PS2X_NUKLEAR_DIR_12800}/nuklear.h")
+        file(DOWNLOAD "https://raw.githubusercontent.com/Immediate-Mode-UI/Nuklear/v4.13.4/nuklear.h"
+             "${PS2X_NUKLEAR_DIR_12800}/nuklear.h"
+             EXPECTED_HASH SHA256=96f1383bebb3c0a7eb167a79d3b614c1550dc280f6ba810d3a99f6f9f87409c1
+             STATUS PS2X_NUKLEAR_STATUS_12800 TLS_VERIFY ON)
+        list(GET PS2X_NUKLEAR_STATUS_12800 0 PS2X_NUKLEAR_CODE_12800)
+        if(NOT PS2X_NUKLEAR_CODE_12800 EQUAL 0)
+            file(REMOVE "${PS2X_NUKLEAR_DIR_12800}/nuklear.h")
+            message(FATAL_ERROR "port 12800: Nuklear could not be fetched: ${PS2X_NUKLEAR_STATUS_12800}")
+        endif()
+    endif()
+    target_include_directories(sho_debug PRIVATE "${PS2X_NUKLEAR_DIR_12800}")
+    set_source_files_properties(src/debug_dll/sho_dbg_nk_12800.c PROPERTIES COMPILE_OPTIONS "-w")
+    if(UNIX)
+        target_link_libraries(sho_debug PRIVATE m)
+    endif()
     target_compile_features(sho_debug PRIVATE cxx_std_20)
     if(WIN32)
         set_target_properties(sho_debug PROPERTIES PREFIX "" OUTPUT_NAME sho_debug) # sho_debug.dll
@@ -1630,9 +1744,56 @@ if(PS2X_DEBUG_TOOLS AND NOT PS2X_IS_VITA AND NOT PS2X_IS_ANDROID)
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:sho_debug>" "${PS2X_GAME_DIR_ABS}/debug/"
             COMMENT "port 6400: debug tools (sho_debug) -> ${PS2X_GAME_DIR_ABS}/debug" VERBATIM)
     endif()
+    # port 11002 (automatic test runs, 12-19): debug\sho_autotest.exe (picture compare + log scan, plain C) and
+    # the run's bat, spot lists and pad scripts into build\pc\autotest (src/tools/autotest/files). Debug builds only.
+    add_executable(sho_autotest src/tools/autotest/sho_autotest.c)
+    target_include_directories(sho_autotest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/lib/gfx/third_party")
+    if(UNIX)
+        target_link_libraries(sho_autotest PRIVATE m)
+    endif()
+    if(MINGW)
+        target_link_options(sho_autotest PRIVATE -s)
+    endif()
+    add_dependencies(sho_game sho_autotest)
+    if(IS_DIRECTORY "${PS2X_GAME_DIR_ABS}/..")
+        add_custom_command(TARGET sho_autotest POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${PS2X_GAME_DIR_ABS}/debug" "${PS2X_GAME_DIR_ABS}/autotest"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:sho_autotest>" "${PS2X_GAME_DIR_ABS}/debug/"
+            COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/src/tools/autotest/files" "${PS2X_GAME_DIR_ABS}/autotest"
+            COMMENT "port 11002: automatic test runs -> ${PS2X_GAME_DIR_ABS}/autotest" VERBATIM)
+        # port 11008: the bat, spot lists and pad scripts copied again whenever one of them changes (11002's copy ran only
+        # when sho_autotest.exe was linked again, so 11006's autotest.bat never reached build\pc\autotest)
+        file(GLOB PS2X_AUTOTEST_FILES_11008 CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/tools/autotest/files/*")
+        set(PS2X_AUTOTEST_STAMP_11008 "${CMAKE_CURRENT_BINARY_DIR}/autotest_files_11008.stamp")
+        add_custom_command(OUTPUT "${PS2X_AUTOTEST_STAMP_11008}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${PS2X_GAME_DIR_ABS}/autotest"
+            COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/src/tools/autotest/files" "${PS2X_GAME_DIR_ABS}/autotest"
+            COMMAND ${CMAKE_COMMAND} -E touch "${PS2X_AUTOTEST_STAMP_11008}"
+            DEPENDS ${PS2X_AUTOTEST_FILES_11008}
+            COMMENT "port 11008: automatic test run files -> ${PS2X_GAME_DIR_ABS}/autotest" VERBATIM)
+        add_custom_target(sho_autotest_files_11008 ALL DEPENDS "${PS2X_AUTOTEST_STAMP_11008}")
+        add_dependencies(sho_game sho_autotest_files_11008)
+    endif()
     message(STATUS "port 6400: debug tools on: sho_debug built and copied to ${PS2X_GAME_DIR_ABS}/debug")
 else()
     message(STATUS "port 6400: debug tools off (PS2X_DEBUG_TOOLS=OFF): compiled out of the game, no DLL")
+endif()
+
+# port 13200 / 13201: disc\use_disc_drive.bat / .sh (play from the PS2 disc in the DVD drive) and disc\disc_read_test.bat
+# / .sh (sho --disc-read-test) copied next to the game (build\pc\disc), again whenever one of them changes
+if(IS_DIRECTORY "${PS2X_GAME_DIR_ABS}/.." AND NOT PS2X_IS_VITA AND NOT PS2X_IS_ANDROID)
+    file(GLOB PS2X_DISC_FILES_13200 CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/tools/disc_13200/files/*")
+    set(PS2X_DISC_STAMP_13200 "${CMAKE_CURRENT_BINARY_DIR}/disc_files_13200.stamp")
+    add_custom_command(OUTPUT "${PS2X_DISC_STAMP_13200}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${PS2X_GAME_DIR_ABS}/disc"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/src/tools/disc_13200/files" "${PS2X_GAME_DIR_ABS}/disc"
+        COMMAND ${CMAKE_COMMAND} -E touch "${PS2X_DISC_STAMP_13200}"
+        DEPENDS ${PS2X_DISC_FILES_13200}
+        COMMENT "port 13200: disc drive bats -> ${PS2X_GAME_DIR_ABS}/disc" VERBATIM)
+    add_custom_target(sho_disc_files_13200 ALL DEPENDS "${PS2X_DISC_STAMP_13200}")
+    if(TARGET sho_game)
+        add_dependencies(sho_game sho_disc_files_13200)
+    endif()
 endif()
 
 # sho patch 4841: SDL3 (window, input, rumble, sound) behind the small platform layer (src/lib/platform/
@@ -1649,9 +1810,36 @@ if(PS2X_SDL3 AND NOT PS2X_IS_VITA AND NOT PS2X_IS_ANDROID)
     set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
     set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
     set(SDL_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
+    # port 11200 (12-20: "support for the newest steam controller without using steam"): SDL3 3.4.22 (was
+    # 3.2.26). SDL 3.4 reads the new Steam Controller itself (its HIDAPI "Steam Triton" driver: USB cable, Valve's
+    # wireless dongle, Bluetooth), so it works with Steam closed or not installed; 3.2.26 only saw it through Steam
+    # Input. -DPS2X_SDL3_OLD=ON: the old 3.2.26 again (the build-time off switch; PS2X_11200_OFF=1 is the run-time one).
+    option(PS2X_SDL3_OLD "port 11200 off: build with SDL3 3.2.26 instead of 3.4.22" OFF)
+    if(PS2X_SDL3_OLD)
+        set(PS2X_SDL3_VER 3.2.26)
+        set(PS2X_SDL3_SHA256 dad488474a51a0b01d547cd2834893d6299328d2e30f479a3564088b5476bae2)
+    else()
+        set(PS2X_SDL3_VER 3.4.22)
+        set(PS2X_SDL3_SHA256 60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427)
+    endif()
+    # port 11200: on Linux SDL 3.4 stops ("Couldn't find dependency package for XSCRNSAVER / XTEST") where 3.2 left a
+    # missing optional X11 extension out quietly; build.sh's Zig build has neither header (both were off with
+    # 3.2.26 too). Off only when its header or library isn't there, so a system build that has them keeps them
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PS2X_SDL3_OLD)
+        find_file(PS2X_11200_XSS_H NAMES "X11/extensions/scrnsaver.h")
+        find_library(PS2X_11200_XSS_LIB NAMES Xss)
+        if(NOT PS2X_11200_XSS_H OR NOT PS2X_11200_XSS_LIB)
+            set(SDL_X11_XSCRNSAVER OFF CACHE BOOL "" FORCE)
+        endif()
+        find_file(PS2X_11200_XTEST_H NAMES "X11/extensions/XTest.h")
+        find_library(PS2X_11200_XTST_LIB NAMES Xtst)
+        if(NOT PS2X_11200_XTEST_H OR NOT PS2X_11200_XTST_LIB)
+            set(SDL_X11_XTEST OFF CACHE BOOL "" FORCE)
+        endif()
+    endif()
     FetchContent_Declare(ps2x_sdl3
-        URL "https://github.com/libsdl-org/SDL/releases/download/release-3.2.26/SDL3-3.2.26.tar.gz"
-        URL_HASH SHA256=dad488474a51a0b01d547cd2834893d6299328d2e30f479a3564088b5476bae2
+        URL "https://github.com/libsdl-org/SDL/releases/download/release-${PS2X_SDL3_VER}/SDL3-${PS2X_SDL3_VER}.tar.gz"
+        URL_HASH SHA256=${PS2X_SDL3_SHA256}
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
     FetchContent_MakeAvailable(ps2x_sdl3)
     add_library(ps2x_platform STATIC
@@ -1675,7 +1863,7 @@ if(PS2X_SDL3 AND NOT PS2X_IS_VITA AND NOT PS2X_IS_ANDROID)
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:sdl3_check>" "${PS2X_GAME_DIR_ABS}/"
             COMMENT "patch 4841: sdl3_check -> ${PS2X_GAME_DIR_ABS}" VERBATIM)
     endif()
-    message(STATUS "patch 4841: SDL3 3.2.26 platform layer + sdl3_check built")
+    message(STATUS "patch 4841: SDL3 ${PS2X_SDL3_VER} platform layer + sdl3_check built (port 11200)")
     # sho patch 5200: the game's sound goes out through SDL3's audio (port 6613: the window, keys and mouse are our own
     # SDL3 code too). PS2X_5200_OFF=1 at run time: the window layer's audio stream (SDL3 too since 6613).
     add_library(ps2x_audio_out STATIC src/lib/platform/ps2x_audio_out_sdl3.cpp)

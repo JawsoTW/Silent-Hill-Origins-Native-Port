@@ -1,10 +1,13 @@
-// 0x2448A0 CallDrawHandler5C1150(kind, x): for kind 1..5, calls the handler in the table at 0x5C1150 (by kind) with
+// 0x2448A0 DrawIm2DIndexedPrimitive(kind, x): for kind 1..5, calls the handler in the table at 0x5C1150 (by kind) with
 // (0x6AB5A0 when bit 0 of the byte at gp - 0x7B20 is set, else 0x6AB590, 0, x); returns 1.
 #include "ps2x_decomp.h"
+#include "ps2x_im2d_12411.h" // port 12411
 
-PS2X_DECOMP(0x2448A0, CallDrawHandler5C1150, ps2x_decomp::Calls)
+PS2X_DECOMP(0x2448A0, DrawIm2DIndexedPrimitive, ps2x_decomp::Calls)
 {
     using namespace ps2x_decomp;
+    if (ps2x_im2d_12411::skipGsPackets()) // port 12411: drawn on the PC from the call already; no GS packet
+        return ret(ctx, 1);
     const Guest g{rdram, ctx, runtime};
     Frame stackFrame(ctx, 0x10); // the game's stack frame: callees see the same stack addresses
     const uint32_t kind = arg(ctx, 0);

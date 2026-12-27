@@ -92,6 +92,21 @@ std::optional<Bytes> rws_pieces8307(const Bytes &zone, const Bytes &ps2_data, co
                                     const std::set<Bytes> &room_tex, const std::map<Bytes, Bytes> &renamed, const Log &log);
 } // namespace gm
 
+// port 11600: PSP AUDIT (psp_tool --audit): swap_textures' tests on one PS2 / PSP texture pair, and its helpers
+struct TexCompare11600
+{
+    bool ps2_read = false, psp_read = false, same_size = false;
+    int64_t w = 0, h = 0, pw = 0, ph = 0;
+    double diff = 99.0, layout = 0.0; // picture_diff (99: sizes differ), layout_match
+};
+TexCompare11600 tex_compare11600(const Bytes &ps2_txd, int64_t s, int64_t e, const Bytes &psp_txd, int64_t ps, int64_t pe);
+std::vector<std::pair<std::optional<Bytes>, Bytes>> tex_dicts11600(const Bytes &member, const Bytes &data); // [(asset guid or none, txd)]
+bool keep_ps2_texture11600(const Bytes &member, const Bytes &lower_name);
+bool is_2d_picture11600(const Bytes &member, const Bytes &name);
+double layout_min11600(bool picture2d);
+int audit11600(const std::string &ps2, const std::string &psp, const std::string &pak, const std::string &ini,
+              const std::string &out, const Log &log);
+
 // geo_port.port_game: {member: new bytes}
 std::map<Bytes, Bytes> port_game(const Members &ps2, const Members &psp, const Log &log, uint32_t content);
 } // namespace pt

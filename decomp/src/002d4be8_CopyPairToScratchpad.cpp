@@ -1,4 +1,4 @@
-// 0x2D4BE8 CopyPairToScratchpad(pair): when both objects of the pair (+0, +4) have geometry (+8) whose type (+0x5C)
+// 0x2D4BE8 CopyPairToWorkBlock(pair): when both objects of the pair (+0, +4) have geometry (+8) whose type (+0x5C)
 // is 7, copies them into the scratchpad (0x70000000) for the collision code: the two object pointers at +0, then
 // for each object its 0x60-byte geometry (the object's +8 now points at the copy), the block the copy's +0x40
 // points at (size in its first word; copied by 0x1D7F70(to, block, size), then its six pointers +4..+0x18 moved by
@@ -10,8 +10,9 @@
 // geometry quadword (+0x50) at the copy calls, as in the game.
 // 0x70-byte frame: ra +0, s5..s0 +0x10..+0x60.
 #include "ps2x_decomp.h"
+#include "ps2x_work_12409.h" // port 12409
 
-PS2X_DECOMP(0x2D4BE8, CopyPairToScratchpad, ps2x_decomp::Calls)
+PS2X_DECOMP(0x2D4BE8, CopyPairToWorkBlock, ps2x_decomp::Calls)
 {
     using namespace ps2x_decomp;
     const Guest g{rdram, ctx, runtime};
@@ -34,7 +35,8 @@ PS2X_DECOMP(0x2D4BE8, CopyPairToScratchpad, ps2x_decomp::Calls)
         setReg(ctx, 2, result);
         retVoid(ctx);
     };
-    constexpr uint32_t kSpr = 0x70000000u, kSprEnd = 0x70003FFFu;
+    // port 12409: the collision work block in game memory (was the scratchpad 0x70000000 .. 0x70003FFF)
+    const uint32_t kSpr = ps2x_work_12409::setUpCollisionWorkBlock(rdram, ctx, runtime), kSprEnd = kSpr + 0x3FFFu; // PS2-LIMIT-KEPT: same 16 KB, so the same pairs fit as before
     // lq / sq of whole quadwords; the last one read is kept for a3
     uint32_t lastQ[4] = {};
     const auto copyQ = [&](uint32_t to, uint32_t from, uint32_t bytes) {

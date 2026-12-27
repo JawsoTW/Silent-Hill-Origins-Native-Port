@@ -3072,19 +3072,32 @@ static std::vector<Key> span(std::vector<Key> tr, double dur)
     return tr;
 }
 
-static std::optional<Bytes> retarget_anim(const Bytes &p2, const Bytes &p1, const std::vector<uint32_t> &ids2, const std::vector<uint32_t> &ids1)
+// port 11606: why11606 = which test turned it down (1 PS2 animation unreadable, 2 its bone count isn't the PS2
+// skeleton's, 3 PSP animation unreadable, 4 its channel count isn't the PSP skeleton's)
+static std::optional<Bytes> retarget_anim(const Bytes &p2, const Bytes &p1, const std::vector<uint32_t> &ids2, const std::vector<uint32_t> &ids1,
+                                          int *why11606 = nullptr)
 {
+    int dummy11606 = 0;
+    int &why = why11606 ? *why11606 : dummy11606;
+    why = 1;
     auto a = decode_anim_1103(p2);
     if (!a)
         return std::nullopt;
+    why = 2;
     if (a->n != (int64_t)ids2.size())
         return std::nullopt;
     auto tr2 = anim_tracks_1103(a->keys, a->n);
-    auto b = decode_anim_1101(p1);
-    if (!b || !tr2)
+    why = 1;
+    if (!tr2)
         return std::nullopt;
+    why = 3;
+    auto b = decode_anim_1101(p1);
+    if (!b)
+        return std::nullopt;
+    why = 4;
     if (b->nch != (int64_t)ids1.size() || (int64_t)b->tr.size() != b->nch)
         return std::nullopt;
+    why = 0;
     std::map<uint32_t, int64_t> k1;
     for (size_t i = 0; i < ids1.size(); i++)
         k1[ids1[i]] = (int64_t)i;
@@ -3143,12 +3156,30 @@ static std::optional<std::vector<uint32_t>> skeleton_ids(const Bytes &data)
 
 std::optional<Bytes> convert_anims(const Bytes &name, const Bytes &ps2_data, const Bytes &psp_data, const Log &log)
 {
+    // port 11606 (12-24: turn PSP animations on; the audit showed the option made nothing at all): each
+    // member's reason is logged (PSP_TOOL_GEO_LOG, and psp_tool --audit's dry run)
     auto ids2 = skeleton_ids(ps2_data), ids1 = skeleton_ids(psp_data);
     if (!ids2 || ids2->empty() || !ids1 || ids1->empty())
+    {
+        log(fmt("  %s: animations: no %s skeleton found (port 11606)", name.c_str(),
+                (!ids2 || ids2->empty()) ? ((!ids1 || ids1->empty()) ? "PS2 or PSP" : "PS2") : "PSP"));
         return std::nullopt;
-    for (uint32_t nid : *ids1)
-        if (std::find(ids2->begin(), ids2->end(), nid) == ids2->end())
+    }
+    {
+        int missing = 0;
+        uint32_t first = 0;
+        for (uint32_t nid : *ids1)
+            if (std::find(ids2->begin(), ids2->end(), nid) == ids2->end())
+                if (missing++ == 0)
+                    first = nid;
+        if (missing)
+        {
+            log(fmt("  %s: animations: %d of the PSP skeleton's %d bone ids aren't in the PS2's %d (first 0x%X): kept PS2 "
+                    "(port 11606)", name.c_str(), missing, (int)ids1->size(), (int)ids2->size(), first));
             return std::nullopt;
+        }
+    }
+    int tried11606 = 0, noTwin11606 = 0, why11606[6] = {};
     Member a(name, ps2_data, false), b(name, psp_data, false);
     std::unordered_map<Bytes, Bytes> by_guid;
     for (auto &g : b.order)
@@ -3159,28 +3190,39 @@ std::optional<Bytes> convert_anims(const Bytes &name, const Bytes &ps2_data, con
     {
         if (a.asset(g).type != "rwID_HANIMANIMATION")
             continue;
+        ++tried11606;
         auto it = by_guid.find(a.asset(g).guid);
         if (it == by_guid.end())
+        {
+            ++noTwin11606;
             continue;
+        }
         auto hr = psp_payload(ps2_data, g);
         Bytes p1 = psp_payload(psp_data, it->second).second;
         std::optional<Bytes> nb;
         try
         {
-            nb = retarget_anim(hr.second, p1, *ids2, *ids1);
+            int w = 0;
+            nb = retarget_anim(hr.second, p1, *ids2, *ids1, &w);
+            if (!nb)
+                why11606[std::min(std::max(w, 1), 4)]++;
         }
         catch (PyError &e)
         {
             if (!is(e, {Exc::Struct, Exc::Index, Exc::Key, Exc::Value, Exc::ZeroDiv}))
                 throw;
+            why11606[5]++;
         }
         if (!nb)
             continue;
         nw[g] = hr.first + *nb;
     }
+    log(fmt("  %s: animations: %d of %d the PSP's (left PS2: %d no PSP twin, %d PS2 unreadable, %d PS2 bone count, %d PSP "
+            "unreadable, %d PSP channel count, %d failed) (port 11606)",
+            name.c_str(), (int)nw.size(), tried11606, noTwin11606, why11606[1], why11606[2], why11606[3], why11606[4],
+            why11606[5]));
     if (nw.empty())
         return std::nullopt;
-    (void)log;
     return rebuild_stream(ps2_data, nw);
 }
 

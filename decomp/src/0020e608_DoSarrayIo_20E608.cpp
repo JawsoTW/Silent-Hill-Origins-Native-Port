@@ -4,6 +4,7 @@
 // the rows defined and in the array, stopping at the first empty one. Byte counts and offsets are 64-bit (longs,
 // muldi3_1F9390), the row size is samplesperrow. Returns what the game leaves in v0.
 #include "ps2x_decomp.h"
+#include "ps2x_br64_10804.h" // port 10804
 
 PS2X_DECOMP(0x20E608, DoSarrayIo, ps2x_decomp::Calls)
 {
@@ -43,8 +44,8 @@ PS2X_DECOMP(0x20E608, DoSarrayIo, ps2x_decomp::Calls)
             result = left < rows ? 1u : 0u;
             if (left < rows)
                 rows = left;
-            // PS2RECOMP-QUIRK: blez tests the low 32 bits of the 64-bit row count.
-            if (static_cast<int32_t>(rows) <= 0)
+            // (was PS2RECOMP-QUIRK, now port 10804: br64 tests all 64 bits as the EE does) blez tests the low 32 bits of the 64-bit row count.
+            if (br64(rows) <= 0)
                 break;
             setReg64(ctx, 6, static_cast<uint64_t>(rows));
             const int64_t bytes = muldi3(rows, bytesPerRow);

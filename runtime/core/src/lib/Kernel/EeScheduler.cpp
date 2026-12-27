@@ -6,9 +6,13 @@
 #include <sstream>
 #include <iostream>
 #include <atomic>
+#include "../native/ps2x_dbg_12800.h" // port 12800: the in-game debugger holds, steps and slows the vsyncs
+#include <thread>
 #include "runtime/ee_scheduler.h"
 #include "../native/ps2x_clock.h" // sho patch 4840
 #include "../native/ps2x_cpu_9980.h" // port 9980: CPU time by part (pacing waits, game frames)
+#include "../native/ps2x_prof_12900.h" // port 12900: sampling profiler (top functions in the log)
+#include "../native/ps2x_memmap_12903.h" // port 12903: RAM by owner on Linux (log)
 
 #include "ps2_log.h"
 #include "ps2_runtime_macros.h"
@@ -485,12 +489,34 @@ namespace
         return r;
     }
     // registers that legitimately change while a thread is switched out: v0/v1 (results), k0/k1
-    bool compareRegs(const char *what, int id, const SavedRegs &before, const R5900Context &now, const std::string &trace)
+    // port 12410: the dispatch trace is only made when a change is reported (it was made as a string on every thread
+    // switch, one of the steadiest memory askers in 12405's count)
+    static bool on12414()
     {
+        // port 12414: PS2X_12410_OFF=1 puts back what port 12410 changed (for checking)
+        static const bool on = []
+        {
+            const char *e = std::getenv("PS2X_12410_OFF");
+            return !(e && e[0] == '1');
+        }();
+        return on;
+    }
+    bool compareRegs(const char *what, int id, const SavedRegs &before, const R5900Context &now, const PS2Runtime &traceFrom)
+    {
+        const bool on12410 = on12414();
+        const std::string oldTrace = on12410 ? std::string() : traceFrom.recentDispatchTrace(); // port 12414: 12410 off = made every time
         static const char *const kNames[] = {"zero", "at", "v0", "v1", "a0", "a1", "a2", "a3", "t0", "t1", "t2",
                                              "t3", "t4", "t5", "t6", "t7", "s0", "s1", "s2", "s3", "s4", "s5",
                                              "s6", "s7", "t8", "t9", "k0", "k1", "gp", "sp", "fp", "ra"};
         bool bad = false;
+        if (on12410) // port 12410: a quick look first; the text below only when something changed (port 12414: switch)
+        {
+            bool changed = now.pc != before.pc;
+            for (int i = 1; i < 32 && !changed; ++i)
+                changed = i != 2 && i != 3 && i != 26 && i != 27 && getRegU32(&now, i) != before.r[i];
+            if (!changed)
+                return false;
+        }
         std::ostringstream o;
         for (int i = 1; i < 32; ++i)
         {
@@ -512,7 +538,7 @@ namespace
         {
             ++s_checkReports;
             std::cerr << "[EE check] thread " << id << ": registers changed " << what << ":" << o.str()
-                      << "\n[EE check]   trace=" << trace << std::endl;
+                      << "\n[EE check]   trace=" << (on12410 ? traceFrom.recentDispatchTrace() : oldTrace) << std::endl;
         }
         return bad;
     }
@@ -707,7 +733,7 @@ void EeScheduler::runLoop(const ParkedWait *park)
         {
             const auto it = s_savedAtSwitch.find(running->id);
             if (it != s_savedAtSwitch.end() && it->second.depth == running->invocations.size())
-                compareRegs("while switched out", running->id, it->second, context, m_runtime.recentDispatchTrace());
+                compareRegs("while switched out", running->id, it->second, context, m_runtime); // port 12410
             s_savedAtSwitch.erase(running->id);
             s_lastRunId = running->id;
         }
@@ -737,7 +763,7 @@ void EeScheduler::runLoop(const ParkedWait *park)
                     if (it != s_savedAtInvoke.end() && completed.kind != GuestInvocationKind::HleCall &&
                         completed.kind != GuestInvocationKind::SyscallOverride)
                         compareRegs("under an invocation", running->id, it->second, running->context,
-                                    m_runtime.recentDispatchTrace());
+                                    m_runtime); // port 12410
                     s_savedAtInvoke.erase(running->id);
                 }
                 if (completed.onComplete)
@@ -2193,6 +2219,15 @@ void EeScheduler::dispatchIrq(bool dmac, uint32_t cause)
         return;
     }
     const auto &handlers = dmac ? m_dmacHandlers : m_intcHandlers;
+    // port 12426: the handlers for this interrupt are gathered in a small array on the stack (a list on the PC heap
+    // only past 8 of them), not a new list for every interrupt (run 124 call chains: dispatchIrq among the top PC
+    // memory askers). Same handlers, same sort, same order. PS2X_12426_OFF=1: a new list each time, as before.
+    static const bool s_on12426 = [] {
+        const char *e = std::getenv("PS2X_12426_OFF");
+        return !(e && e[0] == '1');
+    }();
+    EeIrqHandler few12426[8];
+    size_t count12426 = 0;
     std::vector<EeIrqHandler> matching;
     for (const auto &[id, handler] : handlers)
     {
@@ -2200,13 +2235,23 @@ void EeScheduler::dispatchIrq(bool dmac, uint32_t cause)
         if (handler.enabled && handler.cause == cause && handler.handler != 0u &&
             m_runtime.hasFunction(handler.handler))
         {
-            matching.push_back(handler);
+            if (s_on12426 && matching.empty() && count12426 < 8u)
+                few12426[count12426++] = handler;
+            else
+            {
+                if (matching.empty() && count12426 != 0u) // a 9th: all of them go to the list, in the same order
+                    matching.assign(few12426, few12426 + count12426);
+                matching.push_back(handler);
+            }
         }
     }
-    std::sort(matching.begin(), matching.end(), [](const EeIrqHandler &left, const EeIrqHandler &right)
+    EeIrqHandler *first12426 = matching.empty() ? few12426 : matching.data();
+    EeIrqHandler *last12426 = matching.empty() ? few12426 + count12426 : matching.data() + matching.size();
+    std::sort(first12426, last12426, [](const EeIrqHandler &left, const EeIrqHandler &right)
               { return left.order < right.order; });
-    for (const EeIrqHandler &handler : matching)
+    for (const EeIrqHandler *it12426 = first12426; it12426 != last12426; ++it12426)
     {
+        const EeIrqHandler &handler = *it12426;
         if (dmac && t_ps2xSkipGsRunner9610 && handler.handler == 0x22D460u) // port 9610: ended in the runner's own turn
             continue;
         GuestInvocation invocation{};
@@ -2437,9 +2482,31 @@ EeKernelSnapshot EeScheduler::snapshot() const
     return m_snapshot;
 }
 
+// port 12403 (arenas, from 12400's count: this function was among the steady per-frame callers of new): the lists of
+// the snapshot it replaces are kept and filled again next time (clear() keeps their room), so a snapshot costs no new
+// once the lists are big enough. The same values as before end up in m_snapshot. PS2X_12403_OFF=1: fresh lists each time
+static bool on12403()
+{
+    static const bool on = []
+    {
+        const char *e = std::getenv("PS2X_12403_OFF");
+        return !(e && e[0] == '1');
+    }();
+    return on;
+}
+
 void EeScheduler::publishSnapshot()
 {
     EeKernelSnapshot next{};
+    if (on12403())
+    {
+        next.threads.swap(m_snapshotSpare12403.threads);
+        next.semaphores.swap(m_snapshotSpare12403.semaphores);
+        next.eventFlags.swap(m_snapshotSpare12403.eventFlags);
+        next.threads.clear();
+        next.semaphores.clear();
+        next.eventFlags.clear();
+    }
     next.sequence = ++m_snapshotSequence;
     next.eeCycle = m_eeCycle;
     next.sliceEndCycle = m_sliceEndCycle;
@@ -2498,7 +2565,16 @@ void EeScheduler::publishSnapshot()
               { return left.id < right.id; });
     {
         std::lock_guard lock(m_snapshotMutex);
-        m_snapshot = std::move(next);
+        if (on12403())
+            std::swap(m_snapshot, next); // (port 12403: next now holds the old lists)
+        else
+            m_snapshot = std::move(next);
+    }
+    if (on12403())
+    {
+        m_snapshotSpare12403.threads.swap(next.threads);
+        m_snapshotSpare12403.semaphores.swap(next.semaphores);
+        m_snapshotSpare12403.eventFlags.swap(next.eventFlags);
     }
 }
 
@@ -2866,6 +2942,17 @@ void EeScheduler::processDueDeadlines()
         {
             if (scheduled.event.type == EeEventType::VBlankStart)
             {
+                // port 12800: THE IN-GAME DEBUGGER's pause (debug\sho_debug.dll, F1): while it holds the game, this vsync
+                // waits here (the game thread, between two of its frames: every game thread stops, the window goes
+                // on showing the last picture); a step lets one vsync through. The hang watchdog sees the game as
+                // idle meanwhile; after the wait the next vsync is timed from now (0107 below), so nothing races
+                if (ps2xDebugTools() && ps2xDbgVblankWait12800())
+                {
+                    const int idle12800 = g_ps2xActivity.exchange(6, std::memory_order_relaxed);
+                    while (ps2xDbgVblankWait12800() && !m_stopRequested.load(std::memory_order_acquire))
+                        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                    g_ps2xActivity.store(idle12800, std::memory_order_relaxed);
+                }
                 // fast-forwarding: the next vsync is a period from now, not from the last one's (real-time)
                 // deadline, so letting go doesn't stall until the host clock catches up
                 auto hostBase = g_ps2xFastForward.load(std::memory_order_relaxed)
@@ -2881,11 +2968,17 @@ void EeScheduler::processDueDeadlines()
                     if (nowPaced - hostBase > kVBlankPeriod * 3)
                         hostBase = nowPaced;
                 }
+                // port 12800: the debugger's game speed (1 = as always): the next vsyncs' real-time deadlines a period
+                // x (1 / speed) apart
+                const double scale12800 = ps2xDebugTools() ? ps2xDbgPeriodScale12800() : 1.0;
+                using HostDur12800 = std::chrono::steady_clock::duration;
+                const HostDur12800 period12800 = std::chrono::duration_cast<HostDur12800>(kVBlankPeriod * scale12800);
+                const HostDur12800 vbDur12800 = std::chrono::duration_cast<HostDur12800>(kVBlankDuration * scale12800);
                 scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,
-                              hostBase + kVBlankDuration,
+                              hostBase + vbDur12800,
                               EeEvent{EeEventType::VBlankEnd, 0, m_vsyncTick + 1u});
                 scheduleEvent(scheduled.deadlineCycle + kVBlankPeriodCycles,
-                              hostBase + kVBlankPeriod,
+                              hostBase + period12800,
                               EeEvent{EeEventType::VBlankStart, 0, 0});
             }
             processEvent(scheduled.event);
@@ -2959,6 +3052,8 @@ void EeScheduler::processEvent(const EeEvent &event)
         ++m_vsyncTick;
         PS2X_FRAME_NAMED("PS2 vsync"); // port 6629: the game's own frames, beside the window's (Tracy)
         ps2xCpu9980GameFrame();          // port 9980: game frames counted, Tracy plots, the [cpu] line
+        ps2xProf12900GameFrame();        // port 12900: starts the sampling profiler; marks frames for hitches
+        ps2xMemMap12903GameFrame();      // port 12903: starts the RAM-by-owner line (Linux)
         // port 4888: one frame of game time as the real PS2 measured it (SH0TEST 11-27: 2,460,054 BUSCLK at 147.456 MHz
         // = 16,683,474 ns, 262/263 lines), not the PC's 16,667 us pacing; PS2X_4888_OFF=1: the pacing as before
         static const bool s_ps2Frame4888 = []

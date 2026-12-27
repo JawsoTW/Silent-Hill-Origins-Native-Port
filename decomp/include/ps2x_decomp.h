@@ -161,7 +161,7 @@ namespace ps2x_decomp
     {
         if ((addr & 0x7FFFC000u) == 0x70000000u)
             if (uint8_t *s = scratch5541())
-                return s + (addr & 0x3FFFu);
+                return ps2xSprCount12400(0, addr & 0x3FFFu), s + (addr & 0x3FFFu); // port 12400 (log; runtime/ps2_memory.h)
         return rdram + ps2xRamOff9711(addr); // port 9711: the window
     }
     template <typename T>

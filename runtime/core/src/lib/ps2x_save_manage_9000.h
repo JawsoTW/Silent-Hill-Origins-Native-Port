@@ -66,6 +66,8 @@ void sm9000Tick(const Sm9000In *in, Sm9000Out *out);
 void sm9000Lines(const Sm9000Names *names, char lines[SM9000_LINES][SM9000_LINE_MAX + 1], int *cursor);
 /* the hint under the list ("Square: Name, Copy, Delete"); "" when none */
 void sm9000Hint(const Sm9000Names *names, char *out, int size);
+/* port 13000: the hint's Confirm and Edit sets apart; 0 = none */
+int sm9000HintParts(const Sm9000Names *names, char *confirm, char *edit, int size);
 
 /* keys: main thread pushes, game thread takes them in sm9000Tick. sm9000Typing: a name is being typed */
 void sm9000PushKey(int key);

@@ -1348,8 +1348,12 @@ namespace ps2_stubs
         uint64_t gparam_val = 0;
         if (runtime)
         {
-            uint8_t *scratch = runtime->memory().getScratchpad();
-            if (scratch)
+            uint8_t *scratch = gsGParamInGameMemory12430() // port 12430: the parameters as written (no scratchpad)
+                                   ? nullptr
+                                   : runtime->memory().getScratchpad("GS stub reading GParam (sceGszbufaddr)"); // port 12428: named
+            if (gsGParamInGameMemory12430())
+                std::memcpy(&gparam_val, &g_gparam, sizeof(g_gparam)); // (the scratch copy's other 4 bytes were 0)
+            else if (scratch)
             {
                 std::memcpy(&gparam_val, scratch + 0x100, sizeof(gparam_val));
             }

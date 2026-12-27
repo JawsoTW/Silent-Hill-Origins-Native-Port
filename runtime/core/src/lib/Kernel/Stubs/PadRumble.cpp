@@ -30,6 +30,7 @@
 
 std::string ps2xUserDir();                                                         // ps2_runtime.cpp (0112)
 std::string ps2xIniGet(const std::filesystem::path &ini, const std::string &key); // ps2x_isopick.cpp (0134)
+void ps2xPadRumbleSdl11200(unsigned small, unsigned large);                       // ps2x_pad_host.cpp (port 11200)
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -374,6 +375,7 @@ namespace
             {
                 const bool firstSend = sent == 0xFFFFFFFFu;
                 sendAll(static_cast<uint8_t>(small), static_cast<uint8_t>(large), rescan || firstSend);
+                ps2xPadRumbleSdl11200(small, large); // port 11200: a Steam Controller read by SDL3 itself
                 if (firstSend && padCount() == 0)
                     std::fprintf(stderr, "[rumble] no controller that can vibrate found yet (XInput pads 0-3, DualShock 4 / "
                                          "DualSense by USB); looking again every 3 s (port 2300)\n");

@@ -25,18 +25,34 @@ void ps2xVol11790SetLevel(int level);
 int ps2xVol11790Parse(const char *text);
 const char *ps2xVol11790IniName(int level);
 const char *ps2xVol11790MenuName(int level);
-/* FOG STYLE (ini fog_style=original|drifting): 0 ORIGINAL, 1 SOFT DRIFTING */
+/* FOG STYLE (ini fog_style=original|drifting): 0 ORIGINAL, 1 SOFT DRIFTING
+   port 14405 (12-25: "can you add a real fog setting to the game as a style? something that more matches a modern
+   game."): + 2 MODERN (fog_style=modern), indoors and out wherever the game has fog: the fog as modern engines draw it,
+   from how much air the view passes through (exponential, not the PS2's straight line) with height (thicker low
+   down, thinner up high, as fog lying on the ground), colours and contrast fading first in the middle distance, no
+   bands. The game's own fog colour and distance per area: all fog by its end, as before. PS2X_14405_OFF=1: two styles */
 int ps2xFogStyle11790Level(void);
 void ps2xFogStyle11790SetLevel(int level);
 int ps2xFogStyle11790Parse(const char *text);
 const char *ps2xFogStyle11790IniName(int level);
 const char *ps2xFogStyle11790MenuName(int level);
+int ps2xFogStyle14405Count(void); /* port 14405: 3 (2 with PS2X_14405_OFF=1) */
 /* DISTANCE FOG QUALITY (ini distance_fog=original|high): 0 ORIGINAL, 1 HIGH */
 int ps2xFogQ11790Level(void);
 void ps2xFogQ11790SetLevel(int level);
 int ps2xFogQ11790Parse(const char *text);
 const char *ps2xFogQ11790IniName(int level);
 const char *ps2xFogQ11790MenuName(int level);
+/* port 12303: how many DISTANCE FOG choices (4: ORIGINAL, HIGH, SMOOTH, DEEP; 2 with PS2X_12303_OFF=1) */
+int ps2xFogQ12303Count(void);
+/* port 15001: FOG EDGE (ini fog_edge=ps2|soft): 0 PS2 (the game's straight fog line), 1 SOFT (levels off into all fog
+   at the end: no edge); ps2xFogEdge15001On() = 0 with PS2X_15001_OFF=1 (no line, level 0) */
+int ps2xFogEdge15001On(void);
+int ps2xFogEdge15001Level(void);
+void ps2xFogEdge15001SetLevel(int level);
+int ps2xFogEdge15001Parse(const char *text);
+const char *ps2xFogEdge15001IniName(int level);
+const char *ps2xFogEdge15001MenuName(int level);
 
 int ps2xVol11790Available(void);
 /* 1 = the fog volume's pass runs this frame (any of the three on) */

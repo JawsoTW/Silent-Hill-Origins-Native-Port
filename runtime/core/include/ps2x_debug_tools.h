@@ -37,6 +37,8 @@ void ps2xDebugToolsLoad();                             // once, early at start (
 void ps2xDebugToolsStart(uint8_t *rdram, uint8_t *gsMemory, std::function<uint64_t()> vsync); // the game is about to run
 void ps2xDebugToolsFrame();                            // each window frame (the run loop)
 void ps2xDebugToolsKey(int key);                       // a debug key went down
+void ps2xDebugToolsOverlay();                          // port 12800: the debugger's turn, before the frame is shown
+void ps2xDebugToolsGuestCall(uint32_t target, uint32_t source, const uint32_t args[8], float f12); // port 12800
 void ps2xDebugToolsShutdown();                         // the game closes (main.cpp)
 #else
 constexpr bool ps2xDebugTools() { return false; }
@@ -46,5 +48,7 @@ inline void ps2xDebugToolsLoad() {}
 inline void ps2xDebugToolsStart(uint8_t *, uint8_t *, std::function<uint64_t()>) {}
 inline void ps2xDebugToolsFrame() {}
 inline void ps2xDebugToolsKey(int) {}
+inline void ps2xDebugToolsOverlay() {}
+inline void ps2xDebugToolsGuestCall(uint32_t, uint32_t, const uint32_t *, float) {}
 inline void ps2xDebugToolsShutdown() {}
 #endif

@@ -170,7 +170,8 @@ namespace
 static bool onSdlGpu()
 {
 #if defined(PS2X_GLGPU)
-    return ps2x::glgpu::running() || ps2x::gfxvk::on(); // port 8501: native VULKAN: no OpenGL context either
+    return ps2x::glgpu::running() || ps2x::gfxvk::on() || pxrD3d9On10513(); // port 8501: native VULKAN: no OpenGL context
+                                                                             // either (port 10513: nor DIRECTX 9's own)
 #else
     return false;
 #endif
@@ -181,9 +182,13 @@ void *proc(const char *name)
 #if defined(PS2X_GLGPU)
     if (ps2x::gfxvk::on()) // port 8501: native VULKAN: no OpenGL functions at all
         return pxrOff8503() ? nullptr : pxrGlProc(name); // port 8503: librw's OpenGL answered by the shared renderer base
+    if (pxrGlBaseOn10510()) // port 10511: DIRECTX 9 / SDL_GPU through the shared base (test switch)
+        return pxrGlProc(name);
     if (onSdlGpu())
         return ps2x::glgpu::getProc(name);
 #endif
+    if (pxrGlBaseOn10510()) // port 10510: OPENGL through the shared renderer base: its OpenGL front end answers
+        return pxrGlProc(name);
     if (void *w = ps2xGl9602Proc(name)) // port 9602: a state function whose value is kept: the wrapper
         return w;
     return reinterpret_cast<void *>(SDL_GL_GetProcAddress(name));
@@ -214,6 +219,8 @@ bool makeCurrent(Context c)
 Context createHidden(int major, int minor, bool share, const char *title)
 {
     if (onSdlGpu())
+        return nullptr;
+    if (pxrGlBaseOn10510()) // port 10510: the base's OpenGL is the window thread's alone (helpers build there, as on VULKAN)
         return nullptr;
     Context was = current();
     // port 13900: a helper sharing the window's things asks for at least the window's own version (4.6 when it has it),

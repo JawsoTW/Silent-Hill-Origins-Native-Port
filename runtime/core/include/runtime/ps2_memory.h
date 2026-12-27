@@ -24,6 +24,16 @@
 class GS;
 
 #include "runtime/ps2_memory_constants.h"
+
+// port 12400 (log only): who still uses the scratchpad (native/ps2x_hwuse_12400.c; declared here so every user of this
+// header can count without the native folder on its include path)
+extern "C" uint64_t g_ps2xSpr12400[6][16];
+extern "C" int g_ps2xUse12400Off;
+inline void ps2xSprCount12400(int way, uint32_t offset)
+{
+    if (!g_ps2xUse12400Off)
+        __atomic_fetch_add(&g_ps2xSpr12400[way][(offset >> 10) & 15u], 1u, __ATOMIC_RELAXED);
+}
 static_assert(PS2_RAM_MASK == (PS2_RAM_SIZE - 1u), "PS2_RAM_MASK must match PS2_RAM_SIZE");
 
 inline std::atomic<uint8_t *> &ps2ScratchpadHostPtrStorage()
@@ -40,6 +50,19 @@ inline void ps2SetScratchpadHostPtr(uint8_t *ptr)
 inline uint8_t *ps2GetScratchpadHostPtr()
 {
     return ps2ScratchpadHostPtrStorage().load(std::memory_order_relaxed);
+}
+
+// port 12415 (scratchpad step 1d): the game no longer uses the PS2 scratchpad (12408 packet buffer, 12409/12413
+// collision and world buffers; the movie decoder that used it never runs, 4825). Its 16 KB is no longer made at start;
+// the first thing that still reaches a scratchpad address (0x70000000-0x70003FFF) gets it made then, with one log line
+// "[mem] port 12415: ..." naming the address and the place, so a user we missed still works and shows itself.
+// ps2GetScratchpadHostPtr() above only looks (nullptr = not made); ps2ScratchpadForUse() makes it when needed.
+// PS2X_12415_OFF=1: made at start, as before.
+uint8_t *ps2xScratchpadOnDemand12415(uint32_t addr, const char *who); // ps2_memory.cpp
+inline uint8_t *ps2ScratchpadForUse(uint32_t addr, const char *who)
+{
+    uint8_t *p = ps2GetScratchpadHostPtr();
+    return p ? p : ps2xScratchpadOnDemand12415(addr, who);
 }
 
 inline bool ps2IsScratchpadAddress(uint32_t addr)
@@ -115,7 +138,8 @@ inline uint8_t *getMemPtr(uint8_t *rdram, uint32_t addr)
 
     if (scratch)
     {
-        uint8_t *scratchpad = ps2GetScratchpadHostPtr();
+        ps2xSprCount12400(2, offset); // port 12400: host pointer
+        uint8_t *scratchpad = ps2ScratchpadForUse(addr, "host pointer"); // port 12415
         return scratchpad ? (scratchpad + offset) : nullptr;
     }
     return rdram + offset;
@@ -137,7 +161,8 @@ inline const uint8_t *getConstMemPtr(const uint8_t *rdram, uint32_t addr)
 
     if (scratch)
     {
-        const uint8_t *scratchpad = ps2GetScratchpadHostPtr();
+        ps2xSprCount12400(2, offset); // port 12400: host pointer
+        const uint8_t *scratchpad = ps2ScratchpadForUse(addr, "host pointer"); // port 12415
         return scratchpad ? (scratchpad + offset) : nullptr;
     }
     return rdram + offset;
@@ -230,7 +255,7 @@ public:
 
     // Memory access methods
     uint8_t *getRDRAM() { return m_rdram; }
-    uint8_t *getScratchpad() { return m_scratchpad; }
+    uint8_t *getScratchpad(const char *who = "getScratchpad") { return ps2ScratchpadForUse(PS2_SCRATCHPAD_BASE, who); } // port 12415: made when first needed (12428: callers name themselves in its log line)
     uint8_t *getIOPRAM() { return iop_ram; }
     uint64_t dmaStartCount() const { return m_dmaStartCount.load(std::memory_order_relaxed); }
     uint64_t gifCopyCount() const { return m_gifCopyCount.load(std::memory_order_relaxed); }
@@ -304,6 +329,7 @@ public:
     void processVIF1Data(const uint8_t *data, uint32_t sizeBytes);
     void processPendingTransfers();
     std::vector<uint32_t> consumeCompletedDmacCauses();
+    void takeCompletedDmacCauses(std::vector<uint32_t> &into); // port 12410: into a list the caller keeps (both keep their room)
 
     int pollDmaRegisters();
 
@@ -324,6 +350,7 @@ public:
 
     // Scratchpad memory (16KB)
     uint8_t *m_scratchpad;
+    uint8_t *spr12415(int line); // port 12415: the scratchpad, made here if nothing made it yet
 
     // IOP RAM (2MB)
     uint8_t *iop_ram;

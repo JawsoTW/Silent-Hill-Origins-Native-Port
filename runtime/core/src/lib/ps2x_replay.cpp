@@ -2,6 +2,7 @@
 // port 6402: the replay tool itself is in the debug tools DLL now (src/debug_dll/sho_debug_replay.cpp, built into
 // debug\sho_debug.dll); sho.exe keeps these calls. Without the DLL (or in a release build, PS2X_DEBUG_TOOLS=0)
 // PS2X_REPLAY_RECORD / PS2X_REPLAY_PLAY do nothing but say so once.
+#include "native/ps2x_dbg_12800.h" // port 12800
 #include "ps2x_debug_tools.h"
 
 #include <cstdint>
@@ -31,6 +32,8 @@ void ps2xReplayOnPadRead(uint8_t *rdram, uint8_t *data, int port, int slot)
         return;
     if (const Ps2xDebugTools *t = ps2xDebugTable(); t && t->replayOnPadRead)
         t->replayOnPadRead(rdram, data, port, slot);
+    // port 12800: while the in-game debugger (F1) has the controller and keyboard, the game gets a released controller
+    ps2xDbgPadFilter12800(data);
 }
 
 // the main loop's frame count (for the hash lines)

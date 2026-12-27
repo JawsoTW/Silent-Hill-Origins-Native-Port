@@ -141,7 +141,20 @@ copy /y "%EXE%" build\pc\%GAMEEXE% >nul || (call :fail could not copy %GAMEEXE%:
 rem port 7700: launcher.exe and psp_tool.exe copied from the build folder on every build, as sho.exe is. Their own
 rem post-build copy (CMake) only runs when they are linked again, so a build\pc made fresh (deleted, or a copied or
 rem cloned folder that kept .tools) got sho.exe but no launcher.exe or psp_tool.exe
-if not "%TRACY%"=="1" for %%t in (launcher psp_tool) do for /f "delims=" %%e in ('dir /s /b %OUT%\%%t.exe 2^>nul') do copy /y "%%e" build\pc\%%t.exe >nul || echo   could not copy %%t.exe ^(is it running?^)
+rem port 7920: psp_tool.exe goes to build\pc\tools, with tools\import_psp.bat and tools\psp_check.bat (from the
+rem   runtime's core\src\launcher\tools, written with Windows line endings): Import PSP Files and the launcher's Play
+rem   check use only those, so build\pc works on its own. An old build\pc\psp_tool.exe is moved (not deleted) to
+rem   build\old_tools\<number>, so nothing finds a stale copy
+if not "%TRACY%"=="1" for /f "delims=" %%e in ('dir /s /b %OUT%\launcher.exe 2^>nul') do copy /y "%%e" build\pc\launcher.exe >nul || echo   could not copy launcher.exe ^(is it running?^)
+if not "%TRACY%"=="1" if not exist build\pc\tools mkdir build\pc\tools
+if not "%TRACY%"=="1" for /f "delims=" %%e in ('dir /s /b %OUT%\psp_tool.exe 2^>nul') do copy /y "%%e" build\pc\tools\psp_tool.exe >nul || echo   could not copy tools\psp_tool.exe ^(is it running?^)
+if not "%TRACY%"=="1" for %%b in (import_psp psp_check) do "%PY%" -c "import os, sys; d = open(sys.argv[1], 'rb').read().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n'); o = sys.argv[2]; os.path.isfile(o) and open(o, 'rb').read() == d or open(o, 'wb').write(d)" "%P%\core\src\launcher\tools\%%b.bat" build\pc\tools\%%b.bat || echo   could not copy tools\%%b.bat
+set "OLDTOOLS=build\old_tools\%RANDOM%%RANDOM%"
+if exist build\pc\psp_tool.exe (
+  echo   moving the old build\pc\psp_tool.exe to %OLDTOOLS% ^(psp_tool.exe is in build\pc\tools now^) ...
+  mkdir "%OLDTOOLS%"
+  move /y build\pc\psp_tool.exe "%OLDTOOLS%\" >> "%LOG%" 2>&1
+)
 rem port 6400: a release build (DEBUG_TOOLS=0) leaves no debug tools beside the game: an old build\pc\debug goes to
 rem build\old_debug\<number> (moved, never deleted or written over)
 if "%DEBUG_TOOLS%"=="0" if exist build\pc\debug\* (
@@ -173,16 +186,19 @@ if not "%MSVC%"=="1" (
   )
   echo === DLL check ^(tools\check_exe_dlls.py^)>> "%LOG%"
   rem port 6400: the top of build\pc must still have no DLLs; debug\sho_debug.dll may need only Windows' own
-  "%PY%" tools\check_exe_dlls.py --folder build\pc build\pc\%GAMEEXE% build\pc\launcher.exe build\pc\psp_tool.exe build\pc\debug\sho_debug.dll > build\dll_check.txt 2>&1
+  "%PY%" tools\check_exe_dlls.py --folder build\pc build\pc\%GAMEEXE% build\pc\launcher.exe build\pc\tools\psp_tool.exe build\pc\debug\sho_debug.dll > build\dll_check.txt 2>&1
   type build\dll_check.txt
   type build\dll_check.txt>> "%LOG%"
 )
+rem port 7401: the icons imported with the launcher's Import Icons (build\pc\icons\) put back into the freshly built
+rem exes; nothing happens when none were imported (the exes are built without the game's icons)
+if exist build\pc\icons\sho.ico if exist build\pc\tools\psp_tool.exe build\pc\tools\psp_tool.exe --apply-icons >> "%LOG%" 2>&1 || echo   the imported icons could not be put back: see %LOG%
 rem port 2205: sign sho.exe and launcher.exe with this PC's own self-signed code-signing certificate (made once, private
 rem key kept in Windows' certificate store, never in this folder): tools\sign_exes.ps1. Not signing never fails the build.
 rem set SIGN=0 to skip it
-rem port 3500: psp_tool.exe (built next to launcher.exe) is signed too
+rem port 3500: psp_tool.exe (built next to launcher.exe) is signed too (port 7920: build\pc\tools\psp_tool.exe)
 set "PSPTOOL_SIGN="
-if exist build\pc\psp_tool.exe set "PSPTOOL_SIGN=build\pc\psp_tool.exe"
+if exist build\pc\tools\psp_tool.exe set "PSPTOOL_SIGN=build\pc\tools\psp_tool.exe"
 rem port 6400: the debug tools DLL too, when there is one
 set "DEBUGDLL_SIGN="
 if exist build\pc\debug\sho_debug.dll set "DEBUGDLL_SIGN=build\pc\debug\sho_debug.dll"

@@ -2,30 +2,92 @@
 
 Everything that has changed compared to the original PS2 game, and how the port got here. Grouped by area, newest work first inside each group.
 
-This covers the code in this repository: **Beta 0.91** (27 December 2026: bug fixes plus new weather, colour grading, HDR, OpenGL 4.6 and Controls / PC Settings screens), with Beta 0.91, Beta 0.901 and Beta 0.90 in their own sections below. Beta 0.88 (12 December 2026) was everything up to change 8146 plus the launcher updater (8800–8805), the save / load screen work (8609–8611, 9000–9010), FSR updates (8003–8006) and the film grain setting move (8007). Every item has an off switch for testing, and the full technical history of every change, with its number, is in [`docs/PATCH_HISTORY.md`](docs/PATCH_HISTORY.md). The numbers in brackets below point there.
+This covers the code in this repository: **Beta 0.91** (27 December 2026: everything checked since 0.901 except ray traced shadows and Retro Travis), with Beta 0.91, Beta 0.901 and Beta 0.90 in their own sections below. Beta 0.88 (12 December 2026) was everything up to change 8146 plus the launcher updater (8800–8805), the save / load screen work (8609–8611, 9000–9010), FSR updates (8003–8006) and the film grain setting move (8007). Every item has an off switch for testing, and the full technical history of every change, with its number, is in [`docs/PATCH_HISTORY.md`](docs/PATCH_HISTORY.md). The numbers in brackets below point there.
 
 ---
 
-## Beta 0.91 (27 December 2026): bug fixes and new options
+## Beta 0.91 (27 December 2026): the big update
+
+Beta 0.91 brings in everything made since Beta 0.901 that has been checked: hundreds of fixes, speed work, new graphics options, new game modes, mods, a randomizer and rearranged menus. Two things are not in this release yet: ray traced / outdoor sun shadows and the Retro Travis model. Most new options are off by default and can be turned on in PC Settings or the launcher.
+
+### Bug fixes
 
 - **Characters no longer go invisible on DirectX 9:** Travis and others could vanish in some rooms and boss fights. [10544]
 - **Shiny monsters stay solid:** bosses and monsters with shiny skin no longer turn see-through for a moment when the camera passes close. [10547]
-- **Right room after Level Select:** the game now always knows which room it's in, even when a new room takes the old room's place in memory (after Level Select or a new area). Before, it could keep the previous room's name, so anything that goes by the room (logs, room-based effects) used the wrong one. [14000]
-- **Floating objects and pickups set down:** under Bug Fixes, still objects and pickups that the original game leaves hanging in the air (like an ampoule over a barrel, trash cans, newspapers) are set down onto what is under them, or onto the nearest surface at their height; things already resting stay where they are. A moved pickup is moved in the game too, so the PS2 and PSP flashlight shadows and the inventory keep the new place. [15019, 15024, 15027, 15030, 15031, 15040, 15045, 15046]
-- **STATUS after a pickup:** the inventory's STATUS picture no longer shows the item you just picked up. [9200]
-- **Vibration stays off:** saving PC Settings no longer resets other settings, such as vibration set to off. [13800]
-- **Door loading picture:** the picture during a door or area change is never an old room. [14100]
-- **Linux AppImage has the new letters and buttons:** the AppImage now carries the new letters and button pictures, like the tar.xz and the Windows zip. [6508]
-- Version number Beta 0.91 [8811]
+- **Right room after Level Select:** the game always knows which room it's in, even when a new room takes the old room's place in memory, so room-based effects use the right room. [14000]
+- **Floating objects and pickups set down:** under Bug Fixes, objects and pickups the original game leaves hanging in the air (an ampoule over a barrel, trash cans, newspapers, boxes) are set down onto what is under them. Moved pickups move in the game too, so flashlight shadows and the inventory keep the new place. Barbed wire and other things hung over fences stay where they belong, Travis's weapon stays in his hand, and lowered props cast their flashlight shadow from where they really are. [15019, 15020, 15024, 15026, 15027, 15030, 15031, 15038, 15040, 15045, 15046]
+- **No more blinking at camera cuts:** characters no longer blink or jump for a moment at camera cuts in cutscenes and during boss fights. [11500]
+- **STATUS picture:** the inventory's STATUS picture no longer shows the item you just picked up, goes missing, or turns into an item picture after loading with the inventory open. Door fades always start from what was on screen. [9200, 11501, 11503]
+- **Video memory no longer fills up** slowly during long play on Vulkan, OpenGL and DirectX 9. [11502]
+- **Vibration stays off:** saving PC Settings no longer resets other settings. [13800]
+- **Door loading picture** is never an old room. [14100]
+- **No static in the elevator:** the screen no longer turns into flat static during the elevator ride (seen with the PSP Travis model). [11608]
+- **PSP textures stay PSP:** in PSP mode, PSP textures no longer turn back into PS2 ones when another part of the room loads. [11601]
+- **PSP GEOMETRY props:** no floating cabinet piece, props take the level's light instead of being too bright, the hallway newspaper and elevator panel are drawn whole and no longer show through walls. [9800, 9801, 9802, 9803]
+- **Rubble yard:** the black patch and see-through crack by the fence in the town are filled in. [14700]
+- **Room 205 door handle** no longer turns very white in the flashlight. [9611]
+- **Staff lounge note** catches the flashlight (original game bug, under Bug Fixes). [10802]
+- **Sounds finish properly:** the sound timer runs as on a PS2, so sounds waiting for a free channel still finish or loop, and looping room sounds (like the air conditioner hum) come back. [9505, 9508]
+- **Monsters no longer pop in** out of the fog in the town. [12000]
+- **Dark Streets in PSP mode:** starting it from Level Select no longer freezes on a black screen; the game is no longer held to the PS2's memory size. [11401, 11405, 12100]
+- **Anti-aliasing on 3D only:** FXAA and SMAA no longer blur menus, text and the HUD. [12308]
+- **DirectX 9:** fixed crashes going to the pause or main menu, missing indoor shadows, Travis missing with very dark textures, hangs and very slow first start. [10516, 10517, 10519, 10520, 10521, 10522, 10524, 10526, 10527, 10530, 10534, 10542]
+- **OpenGL:** fixed a graphics card hang as the 3D comes up and the "low quality that doesn't change" picture. [10515, 10533]
+- **Window shape:** the picture always takes the window's own shape, even odd ones like 116:57. [10700, 10701]
+- **Models are no longer converted again at every start.** [9320, 13500]
+- **Linux AppImage:** carries the new letters and buttons, uses only this build's files, and is much smaller (no cache files). [6508, 6510, 11101]
+- **Linux launcher:** Import PSP Files works, and Play always starts the Linux game. [11100, 11102]
+- **Linux sound** goes through PulseAudio / PipeWire (no more choppy sound). [6509]
 
-### New options and screens in 0.91
+### New graphics options
 
-- **Weather: falling ash and blood rain:** PC SETTINGS > Graphics has a new WEATHER setting (OFF / ON, off by default) that adds falling ash and rain to the outdoor streets, with splashes and the PSP-style rain look. The rain starts grey and turns blood red as your kill count goes up. The weather runs on a new shared scene-effects pass and is made cheaper to draw. [11700, 11710, 11790, 11791, 11796, 11797, 12311, 12312, 12314, 12315, 13402, 13404, 13405, 13407, 13408, 13409, 14001, 14200]
-- **Colour grading:** new COLOR GRADING setting (OFF / ENHANCED, off by default) in PC Settings and the launcher. [11730, 14404]
-- **HDR output:** new HDR OUTPUT setting (OFF / ON / VIVID, off by default) for HDR screens, Vulkan renderer only. [11792]
-- **OpenGL 4.6:** the OpenGL renderer now asks for an OpenGL 4.6 context (with its own 4.6 function loader) [13900, 13901]
-- **Options, Controls and PC Settings screens rearranged:** Options now starts with the music and effects volume sliders, followed by Controls, Accolades and Extra Options. SUBTITLES and MAP ZOOM moved to PC Settings > Game, and VIBRATION moved to the Controls page. The Controls pages are laid out again (controller picture, then a keyboard and mouse page), the PC Settings screen is cleaner, and leaving these screens fades out properly. [14500, 14501, 14502, 14503, 14507, 14510, 14511, 14512, 14513]
-- **Windows build on Linux:** `build_windows.sh` builds the Windows game (sho.exe, launcher.exe, psp_tool.exe) on a Linux PC with the same compiler build.bat uses, and makes the release zip. No Wine needed.
+- **Weather:** falling ash and rain on the outdoor streets, with splashes; every drop makes its own splash and ash melts where it lands. The rain turns blood red as your kill count goes up (RAIN COLOUR BUTCHER after beating the game). [11700, 11710, 11790, 11791, 11796, 11797, 12311, 12312, 12314, 12315, 13402, 13404, 13405, 13407, 13408, 13409, 13410, 14001, 14200, 14600, 14601, 14602]
+- **Colour grading** (OFF / ENHANCED). [11730, 14404]
+- **HDR output** for HDR screens (Vulkan). [11792]
+- **Fog:** new distance fog looks (Smooth, Deep, Modern), ground fog, soft glows around lights, a soft fog edge outdoors, and a Fog Amount setting for weaker PCs. [12303, 12304, 12309, 12316, 14405, 15001]
+- **Ambient occlusion** (GTAO Half / Full), stronger and easier to see. [12300, 12302]
+- **Reflections** on shiny floors, metal, windows and cars. [11720, 11798, 11799]
+- **Texture filtering, surface detail and model rounding** (smoother character edges). [11740, 11770, 11780]
+- **Clarity** slider: brings out detail on the 3D world only. [11750, 12306, 12307, 13412, 13413]
+- **Cutscene depth of field** that keeps the characters in focus, and a **field of view** setting. [11793, 11794, 12313]
+- **Sharper map:** no lines between map pieces, map words in a sharp font, HD FONTS back as one switch. [11900, 11901, 11902]
+- **Presets and overlay:** one PRESET setting (PS2, PSP, HANDHELD, BALANCED, HIGH) and an optional frame rate counter with a frame time graph. [12503, 14403]
+- **Render distance removed:** the game always uses its own view distance outdoors. [15000]
+- **ADD PSP GEOMETRY** is now an ON / OFF switch. [15002]
+
+### New game modes and extras
+
+- **New Game difficulty:** NORMAL, HARD and EXTREME 1 to 10, each tougher than the last, with fewer healing items on HARD and EXTREME. [13101, 13113, 13114, 13115, 13117, 13118, 14504, 14505]
+- **New Game Plus:** start again from a cleared save with your weapons, ammo, health items and outfits. [13100]
+- **Boss Rush** (all six bosses in a row, timed) and **Survival** (hold out on the streets as more monsters come). [13102, 13103, 13106, 13107, 13110]
+- **Music player** and **model viewer** on the Extras page. [13104, 13116]
+- **Unlockables** kept in one system save shared by all your saves; Extras and Accolades unlock after you finish the game. [13105, 13111, 13112, 13119]
+- **Randomizer** tab in the launcher: shuffle items, weapons, monsters, keys and even where doors lead, with a shareable seed code. [13700, 13701, 13702, 13703, 13704]
+- **Mods:** drop a mod's folder into the mods folder; mods can replace whole disc files or single models, textures, sounds and text, and the launcher has a Mods tab. [13300, 13301, 13302, 13303, 13304]
+- **Save backups:** keeps the last 3, 5 or 10 copies of each save. [12500]
+
+### Sound, menus and controls
+
+- **Sound page:** separate music, effects and cutscene volume sliders (0 to 100%), and an option to mute when the game isn't in focus. [12501, 14300, 14400, 14402, 14506, 14508]
+- **Subtitles:** bigger subtitles, a dark box behind them, and colour-blind friendly colours. [12502]
+- **Options, Controls and PC Settings rearranged:** volume sliders first on Options, SUBTITLES and MAP ZOOM on PC Settings > Game, VIBRATION on Controls, new Controls pages, Game and Extras in one tab, the PSP tab's options moved onto the other pages, help text for the highlighted choice, and holding left or right keeps changing a setting. [11795, 12505, 13108, 13109, 13400, 13401, 14401, 14500, 14501, 14502, 14503, 14507, 14509, 14510, 14511, 14512, 14513, 14599, 11300]
+- **PSP settings switch while playing**, without a restart. [12700]
+- **New Steam Controller works without Steam** (SDL 3.4). [11200]
+- **Separate switches** for PSP monster and character animations. [11607]
+- **Save screen button prompts** can be placed with sho_pc.ini. [13000]
+
+### Speed
+
+- **Faster start-up:** the game keeps waiting for its start-up shaders instead of giving up, and shaders and the flashlight code build much faster. [9309, 9310, 9322, 9323, 9324, 9325, 12404, 12407]
+- **Lighter to run:** the sound thread no longer uses most of a CPU core, the burning house and mirror rooms cost less, more draws are joined, Vulkan no longer waits each picture, and the intro road fog uses fewer layers. [10103, 10104, 10105, 10106, 10107, 10108, 10109, 10110, 10111, 10112, 10508, 10529, 10535, 10803, 10807, 12202]
+- **Less memory work:** the game asks the PC for far less memory while it runs, the last PS2-only memory pieces are gone and the collision maths is plain C, with the same results. [8706, 12402-12434, 12436]
+- **Shared renderer base:** OpenGL, DirectX 9 and Vulkan now all draw through the same base, so a fix in one place fixes every renderer. OpenGL uses OpenGL 4.6 with its faster 4.5 upload calls. [10510, 10512, 10513, 10514, 13900, 13901, 13902]
+
+### Tools
+
+- **Windows build on Linux:** `build_windows.sh` builds sho.exe, launcher.exe and psp_tool.exe on Linux with the same compiler build.bat uses, and makes the release zip. No Wine needed.
+- Test and log tools (autotest, PSP file check, in-game debugger, profiler) are in the source and off in normal play. [11000-11030, 11600-11606, 12600-12612, 12800-12808, 12900-12905]
+- Version number Beta 0.91. [8811]
 
 ## Beta 0.901 (20 December 2026)
 

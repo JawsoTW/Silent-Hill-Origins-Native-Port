@@ -1,0 +1,31 @@
+# port 12601 (12-24: "Do them all": a check for every confirmed fix): sho_autotest fixcheck reads this after
+# every automatic run and writes fixcheck.txt (PASS / FAIL / NOT RUN). A FAIL = a fix that worked looks broken again.
+#   <port> <spots> <rule> <text or pictures> | <what was wrong before the fix>
+#   spots: * (every spot), an id, ids joined by commas, or an id start ending in *
+#   rules: ANY <text> (at least one spot logged it), ALL <text> (every spot), NONE <text> (no spot), MAX <n> <text>,
+#          SAME <a> <b> <percent> / DIFFER <a> <b> <percent> (two pictures of a spot, "-" = the spot's own picture)
+# The rest of the confirmed fixes come from "sho_autotest fixseed" on a real run (confirmed_fixes.txt -> fix_seed.txt):
+# lines copied from there go at the end.
+
+# --- shaders (9300s) ---
+9318 * ANY port 9318: the game waits on its loading screen | shaders didn't build on the red first loading screen (confirmed 12-20)
+9320 * NONE didn't read back the same: clump | models were converted again every run (the model cache read frames back in the wrong order)
+9311 * NONE port 9311: a listed | a listed program was built during play (a freeze the first time something is seen)
+
+# --- DirectX 9: invisible Travis / missing models (12-24, run 058; port 10540 logs u_world when PS2X_10540_ON=1) ---
+bug-dx9-models * NONE u_world = 0 0 0 0 | a character drawn with an all-zero world matrix (invisible Travis on DX9 in the hospital boss fight)
+
+# --- the elevator test itself (11017-11020) ---
+11020 puzzle_elevator ANY port 11020 | the test never picked a floor on the elevator panel
+
+# --- 12-24 on the Linux build: cause not proven yet (thread "Fix the Linux .sh launcher"), so these watch the
+# symptom, not one port. They turn into the fixing port's own check once its cause is proven. ---
+# port 12605: the two bug-loading lines are OFF (made false FAILs in run 049): in puzzle_elevator, port 7621 logs
+# "no room load seen; loading screen not seen" for the New Game wipe into ho_1_elevator and for the lift ride, which are
+# not door loads (the ride did reach ho_2_elevatorhallway). They come back on a real door spot once the cause is proven.
+#bug-loading puzzle_elevator NONE loading screen not seen | loading screens showing earlier areas (old bug back): the room change's loading screen wasn't drawn
+#bug-loading puzzle_elevator NONE no room load seen | loading screens showing earlier areas: no room load was seen at the room change
+bug-status hospital SAME status_start status_pause 3 | the STATUS box disappears: the inventory after the pause menu doesn't look like the one before it
+bug-status hospital SAME status_start status_walk 3 | the STATUS box disappears: the inventory after walking doesn't look like the one at the start
+bug-status puzzle_elevator SAME status_door status_door2 3 | the STATUS box disappears: the inventory opened again after a room change looks different
+bug-status puzzle_elevator SAME status_door status_door3 3 | the STATUS box disappears: the inventory opened a third time after a room change looks different

@@ -4,6 +4,7 @@
 // negative, its negation taken off). Helpers: 0x1F7BF0 compare with 0, 0x1F76C8 __muldf3, 0x1F7D90 to unsigned int,
 // 0x1F7608 __adddf3, 0x1F7660 __subdf3 (all values as 64-bit registers).
 #include "ps2x_decomp.h"
+#include "ps2x_br64_10804.h" // port 10804
 
 PS2X_DECOMP(0x1F69B0, FixunsSfDi, ps2x_decomp::Calls)
 {
@@ -28,9 +29,9 @@ PS2X_DECOMP(0x1F69B0, FixunsSfDi, ps2x_decomp::Calls)
     const uint64_t scaled = callWith(0x1F76C8u, a, k2PowMinus32, true);
     uint64_t v = callWith(0x1F7D90u, scaled, 0, false) << 32;
     uint64_t asDouble;
-    // PS2RECOMP-QUIRK: the game's bltz on the 64-bit v; PS2Recomp tests only its low 32 bits (always 0 here), so the
+    // (was PS2RECOMP-QUIRK, now port 10804: br64 tests all 64 bits as the EE does) the game's bltz on the 64-bit v; PS2Recomp tests only its low 32 bits (always 0 here), so the
     // halving path never runs. The real EE tests all 64 bits: for a >= 2^63 it halves, converts and doubles instead.
-    if (static_cast<int32_t>(static_cast<uint32_t>(v)) >= 0)
+    if (br64(v) >= 0)
         asDouble = callWith(0x1F6AA8u, v, 0, false);
     else
     {

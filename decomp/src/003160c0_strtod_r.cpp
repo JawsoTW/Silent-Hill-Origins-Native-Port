@@ -5,6 +5,7 @@
 // with HUGE_VAL 0x6B2348 or 0), then the Bigint correction loop (s2b, Balloc, d2b, i2b, pow5mult, mult, lshift, diff,
 // cmp, ratio, ulp, Bfree at 0x31FFD8...). *se = the end; returns the double in v0 (negated by 0 - rv)
 #include "decomp_d.h"
+#include "ps2x_br64_10804.h" // port 10804
 
 PS2X_DECOMP(0x3160C0, strtod_r, ps2x_decomp::Calls)
 {
@@ -206,8 +207,8 @@ PS2X_DECOMP(0x3160C0, strtod_r, ps2x_decomp::Calls)
         {
             rv = dcall(kMul, g.ld64(tens + (k - 9) * 8), rv);
             uint64_t zd;
-            // PS2RECOMP-QUIRK: bltz on z (64-bit) tests only its low 32 bits here; the real EE tests all 64 (z < 10^7 anyway)
-            if (static_cast<int32_t>(z) >= 0)
+            // (was PS2RECOMP-QUIRK, now port 10804: br64 tests all 64 bits as the EE does) bltz on z (64-bit) tests only its low 32 bits here; the real EE tests all 64 (z < 10^7 anyway)
+            if (br64(z) >= 0)
                 zd = dcall1(0x1F6AA8u, z);
             else
             {
@@ -315,8 +316,8 @@ PS2X_DECOMP(0x3160C0, strtod_r, ps2x_decomp::Calls)
         bb = jal(rdram, ctx, runtime, 0x320B48u); // d2b(rv, &bbe, &bbbits)
         bs = jal(rdram, ctx, runtime, 0x320258u, {ptr, 1}); // i2b
         int32_t bb2, bb5, bd2, bd5, bs2;
-        // PS2RECOMP-QUIRK: bltz on e (64-bit) tests only its low 32 bits here; the real EE tests all 64 (e fits in 32)
-        if (static_cast<int32_t>(e) >= 0)
+        // (was PS2RECOMP-QUIRK, now port 10804: br64 tests all 64 bits as the EE does) bltz on e (64-bit) tests only its low 32 bits here; the real EE tests all 64 (e fits in 32)
+        if (br64(e) >= 0)
         {
             bb2 = bb5 = 0;
             bd2 = bd5 = static_cast<int32_t>(e);
