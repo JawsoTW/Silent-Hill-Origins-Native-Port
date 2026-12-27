@@ -38,6 +38,7 @@ Beta 0.91 brings in everything made since Beta 0.901 that has been checked: hund
 - **Linux AppImage:** carries the new letters and buttons, uses only this build's files, and is much smaller (no cache files). [6508, 6510, 11101]
 - **Linux launcher:** Import PSP Files works, and Play always starts the Linux game. [11100, 11102]
 - **Linux sound** goes through PulseAudio / PipeWire (no more choppy sound). [6509]
+- **Main menu words:** OPTIONS and EXIT GAME show in every language, put together from the letters of your disc's own menu words. [7701]
 
 ### New graphics options
 

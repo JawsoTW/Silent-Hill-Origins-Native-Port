@@ -582,8 +582,36 @@ namespace
                 t.reset();
         }
         else
-            std::fprintf(stderr, "[hdpic] data/hd_fonts/%s %s: that picture stays original (port 2802)\n", rel.c_str(),
-                         path.empty() ? "not found next to sho.exe" : "didn't load");
+        {
+            // port 7701 (12-27: the 0.91 GitHub release "is missing the main menu text like options and exit game"):
+            // without hd_fonts/main_menu (the GitHub copy has none) a main menu word got no picture at all, and
+            // 3066 writes OPTIONS / EXIT's letters as picture number + u (1.x .. 4.x), which the game's own texture
+            // can't show: the two words were blank in every language. 2810's disc pictures were only put over a
+            // PNG that had loaded. Now a missing main menu word PNG is the disc's own picture at the game's own
+            // size, drawn as the game's textures are (HD FONTS on or off). PS2X_7701_OFF=1: as before
+            static const bool off7701 = [] { const char *e = std::getenv("PS2X_7701_OFF"); return e && *e == '1'; }();
+            int k7701 = 0;
+            while (!off7701 && k7701 < kNumMenuPics && rel != std::string("main_menu/") + kMenuPics[k7701].name + ".png")
+                ++k7701;
+            if (!off7701 && k7701 < kNumMenuPics)
+            {
+                t = std::make_shared<Ps2xUi2DTexture>();
+                t->key = (fnv(kFnv0 ^ 0x7701u, reinterpret_cast<const uint8_t *>(name.data()), name.size()) & ~0xFFull) | keyLow;
+                t->width = kMenuPics[k7701].w;
+                t->height = kMenuPics[k7701].h;
+                t->hdFont = false;
+                if (menuWordFromDiscLocked(rel, *t) && !t->rgba.empty())
+                {
+                    s_hdBox[rel] = {0.0f, 0.0f, static_cast<float>(t->width), static_cast<float>(t->height)};
+                    std::fprintf(stderr, "[hdpic] port 7701: no data/hd_fonts/%s: the disc's own picture drawn in its place\n", rel.c_str());
+                }
+                else
+                    t.reset();
+            }
+            if (!t)
+                std::fprintf(stderr, "[hdpic] data/hd_fonts/%s %s: that picture stays original (port 2802)\n", rel.c_str(),
+                             path.empty() ? "not found next to sho.exe" : "didn't load");
+        }
         if (img.data)
             gfx::UnloadImage(img);
         s_hd.emplace(name, t);
