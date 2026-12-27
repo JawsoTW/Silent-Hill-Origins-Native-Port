@@ -39,6 +39,12 @@ void ps2xWindowsOnUpdate8606(uint8_t *rdram); // port 8606 (ps2x_mouse_menu.cpp)
 #include "runtime/ps2x_ui2d.h" // sho patch 0173
 #include "runtime/ps2x_librw_draw.h" // sho-decomp-clean port 2101
 #include "native/ps2x_lightpic_9990.h" // port 9990: the torch light picture's depth first (plain C)
+#include "native/ps2x_ao_11700.h" // port 11700: AMBIENT OCCLUSION (plain C)
+#include "native/ps2x_scenefx_11710.h" // port 11710: the scene effects base (plain C)
+#include "native/ps2x_volfog_11790.h" // port 11790: VOLUMETRIC FOG, FOG STYLE, DISTANCE FOG QUALITY (plain C)
+#include "native/ps2x_weather_11791.h" // port 11791: FALLING ASH, BLOOD RAIN (plain C)
+#include "native/ps2x_grade_11730.h" // port 11730: COLOR GRADING (plain C)
+#include "native/ps2x_hdr_11792.h" // port 11792: HDR OUTPUT (plain C)
 #include "native/ps2x_lang_10000.h" // port 10000: LANGUAGE to and from Japanese while the game runs (plain C)
 bool ps2xLibrwDrawWarmUp4438(unsigned host, const char *fs); // port 4438 (ps2x_librw_draw.cpp)
 struct Ps2xVram5302 // port 5302 (ps2x_vram.cpp): the FPS counter's video memory line
@@ -297,6 +303,7 @@ static inline void ps2xSetShaderValueTexture(gfx::Shader s, int loc, gfx::Textur
 #include <condition_variable> // port 8121
 #include "native/ps2x_clock.h" // port 8121
 #include "native/ps2x_introfog_10300.h" // port 10300: the intro road's fog sheets
+#include "native/ps2x_help_12311.h" // port 12311: one short help line per choice (plain C, header only)
 #include "ps2x_version_8800.h"    // port 8802: the game's version and the launcher's update note
 #include <unordered_map>
 #include <unordered_set> // sho patch 0184
@@ -3148,6 +3155,56 @@ namespace
                 g_pcGrain8007 = val.find("off") != std::string::npos || val.find("OFF") != std::string::npos || val == "0" ? 0 : 1;
                 continue;
             }
+            if (k == "ambient_occlusion") // port 11700: off / low / high
+            {
+                ps2xAo11700SetLevel(ps2xAo11700Parse(val.c_str()));
+                continue;
+            }
+            if (k == "volumetric_fog") // port 11790
+            {
+                ps2xVol11790SetLevel(ps2xVol11790Parse(val.c_str()));
+                continue;
+            }
+            if (k == "fog_style") // port 11790
+            {
+                ps2xFogStyle11790SetLevel(ps2xFogStyle11790Parse(val.c_str()));
+                continue;
+            }
+            if (k == "distance_fog") // port 11790
+            {
+                ps2xFogQ11790SetLevel(ps2xFogQ11790Parse(val.c_str()));
+                continue;
+            }
+            if (k == "falling_ash") // port 11791
+            {
+                ps2xAsh11791SetLevel(ps2xAsh11791Parse(val.c_str()));
+                continue;
+            }
+            if (k == "blood_rain") // port 11791
+            {
+                ps2xRain11791SetLevel(ps2xRain11791Parse(val.c_str()));
+                continue;
+            }
+            if (k == "hdr_output") // port 11792
+            {
+                ps2xHdr11792SetLevel(ps2xHdr11792Parse(val.c_str()));
+                continue;
+            }
+            if (k == "rain_colour") // port 13409
+            {
+                ps2xRainColour13409SetLevel(ps2xRainColour13409Parse(val.c_str()));
+                continue;
+            }
+            if (k == "rain_style") // port 13402
+            {
+                ps2xRainStyle13402SetLevel(ps2xRainStyle13402Parse(val.c_str()));
+                continue;
+            }
+            if (k == "color_grading") // port 11730
+            {
+                ps2xGrade11730SetLevel(ps2xGrade11730Parse(val.c_str()));
+                continue;
+            }
             if (k == "fsr_sharpness") // port 8002: off / low / medium / high / max
             {
                 std::string t;
@@ -3586,6 +3643,139 @@ namespace
         const std::string vkNative8501 = ps2xIniGet(ps2xPcIniPath(), "vulkan_native"); // port 8501: the test switch, kept
         const std::string vkPic10518 = ps2xIniGet(ps2xPcIniPath(), "vulkanpicturetest"); // port 10518: the picture test switch, kept
         const std::string pspIso = ps2xIniGet(ps2xPcIniPath(), "psp_iso"); // sho patch 0153: the PSP copy the launcher imported, kept
+        // port 13800 (12-25, requested: "Keep game vibration off"; the Ally kept starting with the pads at 100%): this
+        // save rewrote sho_pc.ini from its own list and kept only iso / vulkan_native / psp_iso, so every other line
+        // was dropped at the first start (vibration_strength=0, vibration_test, and the other hand-set lines that
+        // other code reads with ps2xIniGet). Now the old file is read first, and once the new one is written, each
+        // old line whose key the new file doesn't have is added back at its end, as it was. Plain C.
+        // PS2X_13800_OFF=1: dropped as before.
+        struct KeepOtherLines13800
+        {
+            char path[4096];
+            char *old; // the old file (NUL-ended), or 0
+            explicit KeepOtherLines13800(const std::string &p) : old(0)
+            {
+                std::snprintf(path, sizeof path, "%s", p.c_str());
+                const char *off = ps2xDebugEnv("PS2X_13800_OFF");
+                if (off && off[0] == '1')
+                    return;
+                old = readAll(path);
+            }
+            static char *readAll(const char *p)
+            {
+                FILE *f = std::fopen(p, "rb");
+                if (!f)
+                    return 0;
+                size_t cap = 16384, len = 0;
+                char *b = static_cast<char *>(std::malloc(cap + 1));
+                size_t n;
+                while (b && (n = std::fread(b + len, 1, cap - len, f)) > 0)
+                {
+                    len += n;
+                    if (len == cap)
+                    {
+                        char *nb = static_cast<char *>(std::realloc(b, cap * 2 + 1));
+                        if (!nb)
+                            break;
+                        b = nb;
+                        cap *= 2;
+                    }
+                }
+                std::fclose(f);
+                if (b)
+                    b[len] = '\0';
+                return b;
+            }
+            // the key of one line (start .. end, no newline): trimmed name before '=', or 0 for comments / no '='
+            static int keyOf(const char *s, const char *end, const char **ks, size_t *kn)
+            {
+                while (s < end && (*s == ' ' || *s == '\t'))
+                    ++s;
+                if (s >= end || *s == '#')
+                    return 0;
+                const char *eq = static_cast<const char *>(std::memchr(s, '=', static_cast<size_t>(end - s)));
+                if (!eq)
+                    return 0;
+                const char *e = eq;
+                while (e > s && (e[-1] == ' ' || e[-1] == '\t'))
+                    --e;
+                if (e == s)
+                    return 0;
+                *ks = s;
+                *kn = static_cast<size_t>(e - s);
+                return 1;
+            }
+            static const char *lineEnd(const char *s)
+            {
+                while (*s && *s != '\n')
+                    ++s;
+                return s;
+            }
+            static int hasKey(const char *text, const char *k, size_t kn)
+            {
+                for (const char *s = text; *s;)
+                {
+                    const char *e = lineEnd(s), *ks;
+                    size_t n;
+                    const char *le = e > s && e[-1] == '\r' ? e - 1 : e;
+                    if (keyOf(s, le, &ks, &n) && n == kn && std::memcmp(ks, k, kn) == 0)
+                        return 1;
+                    s = *e ? e + 1 : e;
+                }
+                return 0;
+            }
+            ~KeepOtherLines13800() // after 'out' (declared later) has closed the new file
+            {
+                if (!old)
+                    return;
+                char *now = readAll(path);
+                FILE *f = now ? std::fopen(path, "a") : 0; // text mode: the same line ends as the rest of the file
+                int kept = 0;
+                char names[256] = {0};
+                for (const char *s = old; f && *s;)
+                {
+                    const char *e = lineEnd(s), *ks;
+                    size_t n;
+                    const char *le = e > s && e[-1] == '\r' ? e - 1 : e;
+                    // earlier copies of the same key: only the last one counts (ps2xIniGet reads the last), keep that
+                    if (keyOf(s, le, &ks, &n) && !hasKey(now, ks, n))
+                    {
+                        int later = 0;
+                        for (const char *t = *e ? e + 1 : e; *t && !later;)
+                        {
+                            const char *te = lineEnd(t), *tk;
+                            size_t tn;
+                            const char *tle = te > t && te[-1] == '\r' ? te - 1 : te;
+                            later = keyOf(t, tle, &tk, &tn) && tn == n && std::memcmp(tk, ks, n) == 0;
+                            t = *te ? te + 1 : te;
+                        }
+                        if (!later)
+                        {
+                            std::fwrite(s, 1, static_cast<size_t>(le - s), f);
+                            std::fputc('\n', f);
+                            if (std::strlen(names) + n + 3 < sizeof names)
+                            {
+                                if (kept)
+                                    std::strcat(names, ", ");
+                                std::strncat(names, ks, n);
+                            }
+                            ++kept;
+                        }
+                    }
+                    s = *e ? e + 1 : e;
+                }
+                if (f)
+                    std::fclose(f);
+                static int logged = 0;
+                if (kept && !logged)
+                {
+                    logged = 1;
+                    std::fprintf(stderr, "[pc] port 13800: sho_pc.ini saved with %d line(s) PC SETTINGS doesn't write kept: %s\n", kept, names);
+                }
+                std::free(now);
+                std::free(old);
+            }
+        } keepOtherLines13800(ps2xPcIniPath()); // (before 'out', so it reads the old file first and finishes last)
         std::ofstream out(ps2xPcIniPath());
         out << "# Silent Hill: Origins (recompiled) -- PC settings, changed from Options > PC SETTINGS\n"
             << "aspect_ratio=" << kPcAspects[g_pcAspect.load()].name
@@ -3640,6 +3830,16 @@ namespace
             << "fsr_sharpness=" << [] { static const char *const k[] = {"off", "low", "medium", "high", "max"}; return k[std::clamp(g_pcFsrSharp8002.load(), 0, 4)]; }()
             << "  # port 8002: how much FSR sharpens after upscaling: off, low, medium, high (the default), max\n"
             << "film_grain=" << (g_pcGrain8007.load() ? "on" : "off") << "  # port 8007: the game's film grain (Extra Options' switch): on, off\n"
+            << "ambient_occlusion=" << ps2xAo11700IniName(ps2xAo11700Level()) << "  # port 11700: soft shading where surfaces meet: off, low, high\n"
+            << "volumetric_fog=" << ps2xVol11790IniName(ps2xVol11790Level()) << "  # port 11790: the flashlight's beam lights the fog it passes through: off, low, high\n"
+            << "fog_style=" << ps2xFogStyle11790IniName(ps2xFogStyle11790Level()) << "  # port 11790: outdoors the fog drifts and billows around the game's own: original, drifting\n"
+            << "distance_fog=" << ps2xFogQ11790IniName(ps2xFogQ11790Level()) << "  # port 11790: the game's fog worked out per pixel, no bands, thicker low down: original, high\n"
+            << "falling_ash=" << ps2xAsh11791IniName(ps2xAsh11791Level()) << "  # port 11791: grey ash falls in the fog town's streets: off, low, high\n"
+            << "blood_rain=" << ps2xRain11791IniName(ps2xRain11791Level()) << "  # port 11791: dark red rain falls in the Otherworld town: off, low, high\n"
+            << "hdr_output=" << ps2xHdr11792IniName(ps2xHdr11792Level()) << "  # port 11792: the picture sent to an HDR screen as HDR10 (VULKAN, Windows HDR on): off, on, vivid\n"
+            << "rain_colour=" << ps2xRainColour13409IniName(ps2xRainColour13409Level()) << "  # port 13409: blood (the default), normal (grey), kills (grey turning to blood by 100 kills)\n"
+            << "rain_style=" << ps2xRainStyle13402IniName(ps2xRainStyle13402Level()) << "  # port 13402: psp (the game's own unused rain, grey streaks), enhanced (ours)\n"
+            << "color_grading=" << ps2xGrade11730IniName(ps2xGrade11730Level()) << "  # port 11730: a colour look over the 3D: off, ps2tv, film, cold, warm (port 14404: off, enhanced)\n"
             << "upscaling=" << [] { const int r = std::clamp(g_pcUpscale8000.load(), 0, 4); return r == 1 ? "fsr_quality" : r == 2 ? "fsr_balanced" : r == 3 ? "fsr_performance" : r == 4 ? "fsr_ultra_quality" : "off"; }() // (port 8005: ultra)
             << "  # port 8000: off, fsr_quality / fsr_balanced / fsr_performance (the 3D drawn at 1/1.5, 1/1.7, 1/2 of the screen's height and brought up with AMD FSR 1)\n"
             << "render_distance=" << [] { const int r = std::clamp(g_pcRenderDist.load(), 0, 3); return r == 1 ? "x2" : r == 2 ? "x3" : r == 3 ? "zone" : "normal"; }()
@@ -3883,9 +4083,14 @@ namespace
         kOptPickup3d, // port 4900: PICKUPS IN 3D
         kOptFsrSharp8002, // port 8002: FSR SHARPNESS (here, away from the lines 8100 and 7931 add to)
         kOptGrain8007, // port 8007: FILM GRAIN
+        kOptGrade11730, // port 11730: COLOR GRADING
+        kOptAsh11791, // port 11791: FALLING ASH (port 12312: shown as WEATHER, ash and rain together; copy: the one weather line)
+        kOptHdr11792, // port 11792: HDR OUTPUT
         kOptApi, // port 6600: RENDERER (graphics_api)
         kOptGpu, // port 6600: GPU
         kOptJpConfirm, // port 7931: JAPANESE CONFIRM/CANCEL BUTTON
+        kOptSubtitles14503, // port 14503: SUBTITLES (the game's own, moved from Options)
+        kOptMapZoom14503, // port 14503: MAP ZOOM (the game's own, moved from Options)
     };
     constexpr int kPcRows = 8; // option lines on the screen
     struct PcPage
@@ -4082,6 +4287,11 @@ namespace
             fill(video.cols[0], "Display", {kOptAspect, kOptSize, kOptFull, kOptVsync, kOptFps, kOptFramePacing, kOptBright});
             fill(video.cols[1], "Rendering", {kOptApi, kOptGpu, kOptScale, kOptAa8000, kOptUpscale8000, kOptFsrSharp8002}); // port 9101: no kOptFogRes8905 (a tree without 8905 has no such line)
             fill(gfx.cols[0], "How It Looks", {kOptGfxMode, kOptFlash, kOptRoomLight, kOptGrain8007, kOptRenderDist});
+            // copy (Beta 0.91): COLOR GRADING (11730 / 14404), WEATHER (11791 / 12312) and HDR OUTPUT (11792) at the end of
+            // How It Looks, with the other picture lines (this tree has no page of them for 11730's own placing)
+            for (PcOption o : {kOptGrade11730, kOptAsh11791, kOptHdr11792})
+                if (gfx.cols[0].count < kPcBookItems)
+                    gfx.cols[0].items[gfx.cols[0].count++] = PcItem{nullptr, o};
             fill(gfx.cols[1], "Shadows", {kOptShadowRes, kOptShadowEdges, kOptShadowDist});
             for (int k = 0; k < n; ++k) // a line in neither list: kept, at the end of the column it was in
                 if (!used[k])
@@ -4099,6 +4309,96 @@ namespace
 #define kPcBook kPcBook9100
     const int kPcBookPages9100 = kPcBook9100.count; // port 9100: 5 pages (4 with PS2X_9100_OFF=1)
 #define kPcBookPages kPcBookPages9100
+    // port 14503 (12-25: "move subtitles list under game in PC settings including the subtitles on/off that got moved
+    // over", "Move map zoom to PC settings as well", "In pc settings make sure to line everything up on the left side
+    // first instead of the right side"), GitHub copy version 14503g: the Game page gets SUBTITLES (ON / OFF) under its
+    // own Subtitles heading and MAP ZOOM (IN / OUT) under Gameplay, the game's own options moved from Options (14502).
+    // The Game page's groups then fill its left column first, the rest the right column (this copy has no Sound page
+    // and no subtitle look lines). PS2X_14503_OFF=1: the pages as before
+    bool ps2xPcGame14503On()
+    {
+        static const bool on = [] { const char *e = std::getenv("PS2X_14503_OFF"); return !(e && e[0] == '1'); }();
+        return on;
+    }
+    const PcBook9100 kPcBook14503 = []
+    {
+        const PcBook9100 &src = kPcBook9100;
+        if (!ps2xPcGame14503On())
+        {
+            std::fprintf(stderr, "[pc] port 14503: off (PS2X_14503_OFF=1): SUBTITLES and MAP ZOOM not on PC SETTINGS\n");
+            return src;
+        }
+        struct Group
+        {
+            const char *heading;
+            std::vector<PcOption> opts;
+        };
+        int gameAt = -1;
+        for (int p = 0; p < src.count; ++p)
+            if (std::string(src.pages[p].name) == "Game")
+                gameAt = p;
+        if (gameAt < 0)
+        {
+            std::fprintf(stderr, "[pc] port 14503: PC SETTINGS has no Game page: the pages as before\n");
+            return src;
+        }
+        std::vector<Group> gs;
+        for (const PcColumn &col : src.pages[gameAt].cols)
+            for (int i = 0; i < col.count; ++i)
+            {
+                if (col.items[i].heading || gs.empty())
+                    gs.push_back(Group{col.items[i].heading, {}});
+                if (!col.items[i].heading)
+                    gs.back().opts.push_back(col.items[i].opt);
+            }
+        std::vector<Group> order;
+        bool gameplay = false;
+        for (Group &g : gs)
+        {
+            const bool isGameplay = g.heading && std::string(g.heading) == "Gameplay";
+            if (isGameplay)
+                g.opts.push_back(kOptMapZoom14503);
+            order.push_back(g);
+            if (isGameplay)
+            {
+                order.push_back(Group{"Subtitles", {kOptSubtitles14503}});
+                gameplay = true;
+            }
+        }
+        if (!gameplay) // (this copy's Game page has no Gameplay group: one first, Subtitles after it)
+        {
+            order.insert(order.begin(), Group{"Subtitles", {kOptSubtitles14503}});
+            order.insert(order.begin(), Group{"Gameplay", {kOptMapZoom14503}});
+        }
+        PcBookPage pg{};
+        pg.name = src.pages[gameAt].name;
+        int c = 0;
+        for (const Group &g : order) // the left column first, then the right
+        {
+            const int need = (g.heading ? 1 : 0) + static_cast<int>(g.opts.size());
+            if (c == 0 && pg.cols[0].count + need > kPcBookItems)
+                c = 1;
+            if (pg.cols[c].count + need > kPcBookItems)
+            {
+                std::fprintf(stderr, "[pc] port 14503: the Game page has no room for every group: the pages as before\n");
+                return src;
+            }
+            if (g.heading)
+                pg.cols[c].items[pg.cols[c].count++] = PcItem{g.heading, kOptAspect};
+            for (PcOption o : g.opts)
+                pg.cols[c].items[pg.cols[c].count++] = PcItem{nullptr, o};
+        }
+        PcBook9100 b = src;
+        b.pages[gameAt] = pg;
+        std::fprintf(stderr, "[pc] port 14503: Game: MAP ZOOM (Gameplay) and SUBTITLES (Subtitles), left column first (%d / %d lines) (PS2X_14503_OFF=1: as before)\n",
+                     pg.cols[0].count, pg.cols[1].count);
+        return b;
+    }();
+#undef kPcBook
+#define kPcBook kPcBook14503
+    const int kPcBookPages14503 = kPcBook14503.count;
+#undef kPcBookPages
+#define kPcBookPages kPcBookPages14503
     // the line chosen: column 0 / 1 and its line in the column (always an option line); kept while the game runs
     std::atomic<int> g_pcSelCol{0}, g_pcSelLine{1};
     // port 2706 (11-23: "you have to select the options with A or X ... so that you can go left and right in the
@@ -4113,6 +4413,44 @@ namespace
         return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
     }
     bool ps2xPcScreenShown() { return ps2xPcSteadyNs() - g_pcScreenSeenNs.load(std::memory_order_relaxed) < 200'000'000ll; }
+    // port 14500 (12-25: "Controls screen items doesn't disappear quickly enough, so it still shows when going back
+    // into the options screen"): the page was drawn while the game had drawn its screen's button in the last 0.2 s, and
+    // the game keeps drawing that button while its screen fades out. Now the moment the game opens another screen
+    // (circle, CONFIRM: the name lookup) the CONTROLS page and PC SETTINGS stop being drawn, until their screen opens
+    // again. PS2X_14500_OFF=1: as before (and the title as 7948 drew it)
+    bool ps2xQuick14500On()
+    {
+        static const bool on = []
+        {
+            const char *e = std::getenv("PS2X_14500_OFF");
+            const bool o = !(e && e[0] == '1');
+            std::fprintf(stderr, "[controls] port 14500: CONTROLS / PC SETTINGS go the moment another screen opens, CONTROLS title bold: %s\n",
+                         o ? "on (PS2X_14500_OFF=1: as before)" : "off (PS2X_14500_OFF=1)");
+            return o;
+        }();
+        return on;
+    }
+    std::atomic<bool> g_pcGone14500{false}; // another screen was opened: the overlay stays off until its screen opens again
+    // port 14512 (12-26, 14511 on the checklist: "it now instead shows a blank screen menu screen"): leaving PC
+    // SETTINGS or CONTROLS, the game fades its own screen out (only its backdrop now, 14511) before the next one comes,
+    // and 14500 had taken the page off at once, so the empty backdrop showed. Now the page stays while the game still
+    // draws that screen's focus button (seen within the last 50 ms), fading out with it (gone in 0.25 s), and goes the
+    // moment the game stops drawing the screen, so it never sits on the next screen. PS2X_14512_OFF=1: as 14500
+    bool ps2xFade14512On()
+    {
+        static const bool on = []
+        {
+            const char *e = std::getenv("PS2X_14512_OFF");
+            const bool o = !(e && e[0] == '1');
+            std::fprintf(stderr, "[pc] port 14512: PC SETTINGS / CONTROLS fade out with their screen when left (no empty menu screen): %s\n",
+                         o ? "on (PS2X_14512_OFF=1: taken off at once, 14500)" : "off (PS2X_14512_OFF=1)");
+            return o;
+        }();
+        return on;
+    }
+    std::atomic<int64_t> g_pcGoneAt14512{0};   // when the other screen was opened (steady ns)
+    std::atomic<int64_t> g_pcFadeSeen14512{0}; // when the game last drew the left screen's focus button (steady ns)
+    float g_pcAlpha14512 = 1.0f;               // the overlay's drawing is this see-through (PcDraw::flush; main thread)
 
     // port 7940 (12-10: the controls screen "more appropriately fit our setup to where we can set things to
     // anything. Closer to how our Launcher is setup"): Options > CONTROLS opens PC SETTINGS' screen (the same game
@@ -4146,9 +4484,121 @@ namespace
     // keeps it, circle puts it back). The buttons that did that before get what this one did (they swap). The
     // keyboard keys for it are under each label: square sets the key, triangle adds one more. L2 / R2 / D-pad down /
     // R3 get a line drawn to their button as the sketch's own. PS2X_7944_OFF=1: 7943's list.
-    bool ps2xCtlPic7944()
+    // port 14507 (12-26: "add a second page on controls that add the pc style one when tapping r1 or l1. the
+    // first page with a controller just allows you to change what that button does on the controller"): the CONTROLS
+    // page opens on the controller drawing, where cross on a label changes what that pad button does and nothing else
+    // (no keyboard keys under the labels, square / triangle do nothing there). L1 / R1 (LB / RB, or the title's
+    // arrows) go on to the PC-style list, 7943's lines with each action's keyboard / mouse keys and controller
+    // buttons, in its two pages ("In the Game", "Moving and Unused Buttons"), and round to the drawing again.
+    // PS2X_14507_OFF=1: the drawing only, with the keys under its labels (7944)
+    bool ps2xCtlPages14507On()
+    {
+        static const bool on = []
+        {
+            const char *e = std::getenv("PS2X_14507_OFF");
+            const bool o = !(e && e[0] == '1');
+            std::fprintf(stderr, "[controls] port 14507: CONTROLS: page 1 the controller (what each button does), L1 / R1 to the PC-style list of keys and buttons: %s\n",
+                         o ? "on (PS2X_14507_OFF=1: one page with the keys under the labels)" : "off (PS2X_14507_OFF=1)");
+            return o;
+        }();
+        return on;
+    }
+    std::atomic<bool> g_ctlPcPage14507{false}; // the PC-style list is showing (its page: g_ctlPage7940)
+    bool ps2xCtlPicOn7944()
     {
         static const bool on = [] { const char *e = std::getenv("PS2X_7944_OFF"); return !(e && e[0] == '1'); }();
+        return on;
+    }
+    // the controller drawing is showing (port 14507: not while the PC-style list is)
+    bool ps2xCtlPic7944() { return ps2xCtlPicOn7944() && !(ps2xCtlPages14507On() && g_ctlPcPage14507.load()); }
+    // port 14507: the controller drawing with only the pad's jobs on it
+    bool ps2xCtlPadOnly14507() { return ps2xCtlPages14507On() && ps2xCtlPic7944(); }
+    // port 14510 (12-26: "Make the text on the control screen tabs look like the first one and first one left and
+    // right arrows next to controls. Also remove default controls from the controls - in the game/moving tab. Remove the
+    // controller buttons from those tabs as well. Next to LB/RB should be page and be in the the same position on all
+    // pages and as black instead of grey text"): the CONTROLS pages (14507) all have the controller page's title, bold
+    // "Controls" with red < > either side (clickable, as L1 / R1); the list pages' words are written as the controller
+    // page's (black, set closer, drawn twice a hair apart) with the page's name over the first line; the lists show
+    // each action's keyboard and mouse keys only (no controller column: that is the controller page's job) and no
+    // DEFAULT CONTROLS line; "L1 / R1  Page" (LB / RB with Xbox buttons) is written in black at the same place, bottom
+    // left, on every page. PS2X_14510_OFF=1: as 14507
+    bool ps2xCtlLook14510On()
+    {
+        static const bool on = []
+        {
+            const char *e = std::getenv("PS2X_14510_OFF");
+            const bool o = !(e && e[0] == '1') && ps2xCtlPages14507On();
+            std::fprintf(stderr, "[controls] port 14510: CONTROLS pages alike (title with < >, black words, keys-only lists, L1 / R1 Page): %s\n",
+                         o ? "on (PS2X_14510_OFF=1: as 14507)" : "off (PS2X_14510_OFF=1 or PS2X_14507_OFF=1)");
+            return o;
+        }();
+        return on;
+    }
+    // port 14510: a list page (keys only, no DEFAULT CONTROLS line)
+    bool ps2xCtlKeysList14510() { return ps2xCtlLook14510On() && !ps2xCtlPic7944(); }
+    // port 14513 (12-26, 14510 on the checklist: "the text marking at the bottom should all be black with the
+    // navigation controls they should also all be on the bottom right next to each other. With the removal of the
+    // controller controls on two of the pages the lines don't highlight only the control icon placements, also since
+    // removing those controls they can all fit on one screen side by side. And remove the unused buttons from the
+    // controls menu unless it's for the first page with the controller map. With that allow controls to use multiple
+    // buttons instead of swapping them out"): CONTROLS has two pages: the controller, and one KEYBOARD AND MOUSE page
+    // with the game's actions in two lists side by side (no L2 / R2 / L3 / R3 / right stick lines: the game doesn't
+    // use them); the chosen line is marked along its whole length (its name too); every page's buttons line is
+    // bottom right, black, with "L1 / R1  Page" in it; on the controller page a button given a job no longer takes
+    // the job's other buttons away (ps2x_controls.cpp: several buttons can do one thing). PS2X_14513_OFF=1: as 14510
+    bool ps2xCtl14513On()
+    {
+        static const bool on = []
+        {
+            const char *e = std::getenv("PS2X_14513_OFF");
+            const bool o = !(e && e[0] == '1') && ps2xCtlLook14510On();
+            std::fprintf(stderr, "[controls] port 14513: CONTROLS: controller page + one KEYBOARD AND MOUSE page (two lists, no unused buttons), black buttons line bottom right, no swapping: %s\n",
+                         o ? "on (PS2X_14513_OFF=1: as 14510)" : "off (PS2X_14513_OFF=1 or PS2X_14510_OFF=1)");
+            return o;
+        }();
+        return on;
+    }
+    bool ps2xCtlKeysPage14513() { return ps2xCtl14513On() && !ps2xCtlPic7944(); }
+    constexpr int kCtlListRows14513 = 8;
+    constexpr int kCtlList14513[2][kCtlListRows14513] = {{4, 6, 5, 9, 8, 7, 15, 14}, {0, 1, 2, 3, 16, 17, 18, 19}};
+    std::atomic<int> g_ctlListCol14513{0}; // the list (0 left, 1 right) the chosen line is in
+    // port 14501: the game's own OPTIONS words, kept here for the menus the PC port draws (the CONTROLS page's
+    // VIBRATION; 14503's SUBTITLES and MAP ZOOM on PC SETTINGS). 0 SUBTITLES (0x338984), 1 VIBRATION (0x338988), 2 MAP
+    // ZOOM (0x33898C, 1 = IN): read, and a change written, as the game draws a menu button (ps2xGameOptSync14501, the
+    // game's thread). A change also goes into the copy the Options screen took when it opened (0x339A0C + 4 x i), so
+    // leaving Options with circle (which puts that copy back) keeps it.
+    std::atomic<int> g_gameOpt14501[3]{{-1}, {-1}, {-1}};
+    std::atomic<int> g_gameOptWant14501[3]{{-1}, {-1}, {-1}};
+    int ps2xGameOpt14501(int i) { const int v = g_gameOpt14501[std::clamp(i, 0, 2)].load(); return v < 0 ? 1 : v; }
+    void ps2xGameOptSet14501(int i, int v)
+    {
+        i = std::clamp(i, 0, 2);
+        g_gameOptWant14501[i] = v ? 1 : 0;
+        g_gameOpt14501[i] = v ? 1 : 0; // (shown at once; written at the next button the game draws)
+    }
+    void ps2xGameOptSync14501(uint8_t *rdram)
+    {
+        for (int i = 0; i < 3; ++i)
+        {
+            const uint32_t word = 0x338984u + 4u * static_cast<uint32_t>(i);
+            const int want = g_gameOptWant14501[i].exchange(-1);
+            if (want >= 0)
+            {
+                wr32(rdram, word, static_cast<uint32_t>(want));
+                wr32(rdram, 0x339A0Cu + 4u * static_cast<uint32_t>(i), static_cast<uint32_t>(want));
+                static const char *const kName[3] = {"SUBTITLES", "VIBRATION", "MAP ZOOM"};
+                std::fprintf(stderr, "[pc] port 14501: the game's %s set to %s\n", kName[i], i == 2 ? (want ? "IN" : "OUT") : (want ? "ON" : "OFF"));
+            }
+            if (g_gameOptWant14501[i].load() < 0)
+                g_gameOpt14501[i] = rd32(rdram, word) != 0u ? 1 : 0;
+        }
+    }
+    // port 14501 (12-25: "move vibration into controls from options"): the CONTROLS page has a VIBRATION line
+    // (ON / OFF, the game's own word), bottom left over DEFAULT CONTROLS; Options no longer has it (14502).
+    // PS2X_14501_OFF=1: no VIBRATION line here
+    bool ps2xVib14501On()
+    {
+        static const bool on = [] { const char *e = std::getenv("PS2X_14501_OFF"); return !(e && e[0] == '1'); }();
         return on;
     }
     struct CtlCallout7944
@@ -4178,6 +4628,7 @@ namespace
         {13, 1, 528.0f, 481.0f, 528.0f, 394.0f, 528.0f, 477.0f}, // R3 (the right stick pressed)
         {17, 0, 150.0f, 112.0f, -1, 0, 0, 0},                     // DEFAULT CONTROLS (top left of the paper)
         {18, 2, 780.0f, 497.0f, -1, 0, 0, 0},                     // 7931's JAPANESE CONFIRM/CANCEL BUTTON (bottom right)
+        {19, 0, 150.0f, 442.0f, -1, 0, 0, 0},                     // port 14501: VIBRATION (bottom left, over DEFAULT CONTROLS)
     };
     constexpr int kCtlCallouts7944N = static_cast<int>(sizeof(kCtlCallouts7944) / sizeof(kCtlCallouts7944[0]));
     // port 7945 (12-10: "Can you find or make an HD picture that can work the same way? ... put the japanese
@@ -4243,6 +4694,12 @@ namespace
             c.x = 150.0f;
             c.top = c.what == 17 ? 462.0f : 482.0f;
         }
+        if (c.what == 19) // port 14501: VIBRATION over them (off: nowhere to be seen or chosen)
+        {
+            c.align = 0;
+            c.x = ps2xVib14501On() ? 150.0f : -10000.0f;
+            c.top = 442.0f;
+        }
         if (g_ctlHdShown7945.load())
         {
             c.lx0 = -1.0f; // the picture has the lines
@@ -4302,7 +4759,7 @@ namespace
         float bestCost = 1e9f;
         for (int i = 0; i < kCtlCallouts7944N; ++i)
         {
-            if (i == at)
+            if (i == at || (kCtlCallouts7944[i].what == 19 && !ps2xVib14501On())) // (port 14501: VIBRATION only when on)
                 continue;
             float x, y;
             ps2xCtlMid7944(i, x, y);
@@ -4370,6 +4827,13 @@ namespace
             ps2xCtlEditEnd7944(true);
             return;
         }
+        if (b == 19) // port 14501: VIBRATION
+        {
+            g_ctlResetAsk7940 = 0;
+            ps2xGameOptSet14501(1, !ps2xGameOpt14501(1));
+            std::fprintf(stderr, "[pad] port 14501: VIBRATION %s chosen on the CONTROLS page\n", ps2xGameOpt14501(1) ? "ON" : "OFF");
+            return;
+        }
         if (b == 18) // 7931's setting
         {
             g_ctlResetAsk7940 = 0;
@@ -4393,7 +4857,8 @@ namespace
         g_ctlResetAsk7940 = 0;
         if (b == 16) // moving: the stick can't change; its keys can
         {
-            ps2xCtlKey7944(false);
+            if (!ps2xCtlPadOnly14507()) // (port 14507: its keys are on the PC-style list)
+                ps2xCtlKey7944(false);
             return;
         }
         g_ctlPick7944 = ps2xCtlPadDoes7944(b);
@@ -4403,13 +4868,15 @@ namespace
     int ps2xCtlAction7940()
     {
         const int r = g_ctlRow7940.load();
+        if (ps2xCtlKeysPage14513()) // port 14513: the two lists
+            return r >= 0 && r < kCtlListRows14513 ? kCtlList14513[std::clamp(g_ctlListCol14513.load(), 0, 1)][r] : -1;
         return r >= 0 && r < kCtlLines7940 ? kCtlRows7940[std::clamp(g_ctlPage7940.load(), 0, kCtlPages7940 - 1)][r] : -1;
     }
     // the chosen side: the keyboard on lines with no controller button (moving, the right stick)
     bool ps2xCtlPadSide7940()
     {
         const int a = ps2xCtlAction7940();
-        return g_ctlCol7940.load() == 1 && a >= 0 && ps2xCtlHasPad7940(a);
+        return !ps2xCtlKeysPage14513() && g_ctlCol7940.load() == 1 && a >= 0 && ps2xCtlHasPad7940(a); // (port 14513: keys only)
     }
     void ps2xCtlMove7940(int dir)
     {
@@ -4422,7 +4889,7 @@ namespace
             return;
         }
         g_ctlResetAsk7940 = 0;
-        const int n = kCtlLines7940 + 1;
+        const int n = ps2xCtlKeysPage14513() ? kCtlListRows14513 : kCtlLines7940 + (ps2xCtlKeysList14510() ? 0 : 1); // (port 14510: no DEFAULT CONTROLS line; 14513: a list's lines)
         g_ctlRow7940 = ((std::clamp(g_ctlRow7940.load(), 0, n - 1) + dir) % n + n) % n;
     }
     void ps2xCtlSide7940(int col)
@@ -4436,10 +4903,35 @@ namespace
             return;
         }
         g_ctlResetAsk7940 = 0;
-        g_ctlCol7940 = col;
+        if (ps2xCtlKeysPage14513()) // port 14513: left / right: the other list
+            g_ctlListCol14513 = col ? 1 : 0;
+        g_ctlCol7940 = ps2xCtlKeysList14510() ? 0 : col; // (port 14510: the keys only)
     }
     void ps2xCtlTurn7940(int dir)
     {
+        if (ps2xCtlPicOn7944() && ps2xCtlPages14507On()) // port 14507: the drawing, the list's two pages, round again
+        {
+            bool pad14507;
+            if (ps2xCtlWaiting7940(pad14507) >= 0)
+                return;
+            g_ctlResetAsk7940 = 0;
+            g_ctlEdit7944 = false; // (a pick not kept)
+            g_ctlChain7944 = -1;
+            const bool one14513 = ps2xCtl14513On(); // port 14513: one KEYBOARD AND MOUSE page
+            const int n = 1 + (one14513 ? 1 : kCtlPages7940);
+            const int at = g_ctlPcPage14507.load() ? 1 + (one14513 ? 0 : std::clamp(g_ctlPage7940.load(), 0, kCtlPages7940 - 1)) : 0;
+            const int to = ((at + dir) % n + n) % n;
+            if (to > 0)
+            {
+                g_ctlPage7940 = to - 1;
+                g_ctlRow7940 = 0;
+                g_ctlCol7940 = 0; // (port 14510: the keys side)
+                g_ctlListCol14513 = 0;
+            }
+            g_ctlPcPage14507 = to > 0;
+            std::fprintf(stderr, "[controls] port 14507: CONTROLS: %s\n", to == 0 ? "the controller" : one14513 ? "Keyboard and Mouse" : kCtlPageNames7940[to - 1]);
+            return;
+        }
         if (ps2xCtlPic7944()) // port 7944: one page
             return;
         bool pad;
@@ -4612,8 +5104,19 @@ namespace
             return "FSR SHARPNESS";
         if (o == kOptGrain8007) // port 8007
             return "FILM GRAIN";
+        if (o == kOptGrade11730) // port 11730
+            return "COLOR GRADING";
+        if (o == kOptAsh11791) // port 11791 (port 12312: ash and rain together)
+            return "WEATHER";
+        if (o == kOptHdr11792) // port 11792
+            return "HDR OUTPUT";
+        if (o == kOptSubtitles14503) // port 14503
+            return "SUBTITLES";
+        if (o == kOptMapZoom14503) // port 14503
+            return "MAP ZOOM";
         switch (o)
         {
+        case kOptSubtitles14503: case kOptMapZoom14503: break; // port 14503: above (no -Wswitch)
         case kOptShadowEdges: return "SHADOW EDGES"; // port 2173
         case kOptRoomLight: return "ROOM LIGHTING"; // port 2168
         case kOptLightSmooth: return "LIGHT SMOOTHING"; // port 2158
@@ -4856,6 +5359,11 @@ namespace
         case kOptRandom: return g_pcRandomFast.load() ? "FAST" : "ACCURATE"; // sho patch 0117
         case kOptPs2Soften: return g_pcPs2Soften.load() ? "ON" : "OFF"; // port 2139
         case kOptGrain8007: return g_pcGrain8007.load() ? "ON" : "OFF"; // port 8007
+        case kOptGrade11730: return ps2xGrade11730Available() ? ps2xGrade11730MenuName(ps2xGrade11730Level()) : "OFF"; // port 11730
+        case kOptAsh11791: return ps2xWeather11791Available() && (ps2xAsh11791Level() > 0 || ps2xRain11791Level() > 0) ? "ON" : "OFF"; // port 11791 (port 12312: WEATHER ON / OFF)
+        case kOptHdr11792: return ps2xHdr11792Available() ? ps2xHdr11792MenuName(ps2xHdr11792Level()) : "OFF"; // port 11792
+        case kOptSubtitles14503: return ps2xGameOpt14501(0) ? "ON" : "OFF"; // port 14503 (the game's word, 14501)
+        case kOptMapZoom14503: return ps2xGameOpt14501(2) ? "IN" : "OUT"; // port 14503 (the game's word, 14501)
         case kOptFsrSharp8002: // port 8002
         {
             static const char *const kModes[] = {"OFF", "LOW", "MEDIUM", "HIGH", "MAX"};
@@ -5283,6 +5791,131 @@ namespace
         " renderhighlight=\"false\" fadefocus=\"false\" default_active=\"true\"/>"
         "\n</SCREEN>\n";
     std::atomic<bool> g_ctlScreenLoaded7942{false};
+    // port 14511 (12-26: "There is old menu work code still I can see it when I leave the pc settings back to
+    // options. It says graphics page 2 of 4 remove that so it doesn't happen again keep only the code necessary for other
+    // menus"): PC SETTINGS' game screen kept 2700's words for when the overlay couldn't be drawn: a title TEXTBOX with
+    // the page's name ("GRAPHICS (2 OF 4)"), the chosen line as its focus button's word. The
+    // overlay goes the moment another screen opens (14500) while the game fades its screen out, so those words showed
+    // on the way back to Options. Every page is the overlay's now: the screen is only
+    // the backdrop and an unseen focus button that takes the pad's events, as the CONTROLS page's (7942).
+    // PS2X_14511_OFF=1: the screen as before
+    const char kPcSettingsScreen14511[] =
+        "\n<SCREEN id=\"pc_settings_screen\" oncancel=\"game_options_screen\">"
+        "\n<IMAGE id=\"pc_settings_backdrop\" noscale=\"true\" xpos=\"0.00\" ypos=\"0.00\" width=\"512.00\" height=\"512.00\""
+        " colour=\"0xFFFFFFFF\" bgtexture=\"sho_opt_bd_**.jpg\" textureu=\"0.0\" texturev=\"0.0\" texturew=\"1.0\" textureh=\"1.0\"/>"
+        "\n<BUTTON id=\"pc_settings_focus\" xpos=\"220\" ypos=\"233\" width=\"470\" height=\"30\" colour=\"0x00000000\""
+        " onup=\"pc_settings_focus\" ondown=\"pc_settings_focus\" string=\"ps2x_txt_title\" textsize=\"12.0\" textoffx=\"0\" textoffy=\"20\" renderbuttonbox=\"false\""
+        " renderhighlight=\"false\" fadefocus=\"false\" default_active=\"true\"/>"
+        "\n</SCREEN>\n";
+    bool ps2xPcScreenBare14511()
+    {
+        static const bool on = []
+        {
+            const char *e = std::getenv("PS2X_14511_OFF");
+            const bool o = !(e && e[0] == '1');
+            std::fprintf(stderr, "[pc] port 14511: PC SETTINGS' game screen without 2700's fallback words (no \"GRAPHICS (2 OF 4)\" while it fades out): %s\n",
+                         o ? "on (PS2X_14511_OFF=1: as before)" : "off (PS2X_14511_OFF=1)");
+            return o;
+        }();
+        return on;
+    }
+
+    // port 14502 (12-25: "move subtitles to PC settings from options", "move vibration into controls from options",
+    // "Move map zoom to PC settings as well"), GitHub copy version 14502g: gameoptions.xml's SUBTITLES / VIBRATION /
+    // MAP ZOOM toggles are taken out (VIBRATION is on the CONTROLS page, 14501; SUBTITLES and MAP ZOOM on PC SETTINGS >
+    // Game, 14503). The game's own MUSIC VOLUME and EFFECTS VOLUME sliders (track and knob) move to the top, then
+    // CONTROLS, ACCOLADES and EXTRA OPTIONS one line apart (PC SETTINGS and CONFIRM follow, below).
+    // PS2X_14502_OFF=1: the screen as before
+    bool ps2xOpt14502On()
+    {
+        static const bool on = []
+        {
+            const char *e = std::getenv("PS2X_14502_OFF");
+            const bool o = !(e && e[0] == '1');
+            if (!o)
+                std::fprintf(stderr, "[pc] port 14502: off (PS2X_14502_OFF=1): the Options screen as before\n");
+            return o;
+        }();
+        return on;
+    }
+    // the attribute `name` taken off the element [start, end) (if there); returns the new end
+    size_t ps2xXmlDropAttr14502(std::string &text, size_t start, size_t end, const char *name)
+    {
+        const std::string key = std::string(name) + "=\"";
+        size_t k = start;
+        while ((k = text.find(key, k)) != std::string::npos && k < end)
+        {
+            if (k > 0 && std::isspace(static_cast<unsigned char>(text[k - 1])))
+            {
+                const size_t q = text.find('"', k + key.size());
+                if (q == std::string::npos || q >= end)
+                    return end;
+                const size_t from = k - 1, to = q + 1;
+                text.erase(from, to - from);
+                return end - (to - from);
+            }
+            ++k;
+        }
+        return end;
+    }
+    std::atomic<bool> g_optXml14502{false}; // gameoptions.xml was changed
+    bool ps2xOptEditXml14502(std::string &xml)
+    {
+        if (!ps2xOpt14502On())
+            return false;
+        size_t s, e;
+        static const char *const kGone[] = {"subtitles_toggle_text", "vibration_toggle_text", "map_zoom_toggle_text",
+                                            "game_options_subtitles", "game_options_vibration", "game_options_map_zoom"};
+        static const char *const kKeep[] = {"game_options_music_vol", "game_options_music_vol_sldr", "music_vol_image",
+                                            "game_options_sfx_vol", "game_options_sfx_vol_sldr", "sfx_vol_image",
+                                            "game_options_controls", "game_options_accolades", "game_options_extra_options"};
+        for (const char *id : kGone)
+            if (!ps2xXmlElement(xml, id, s, e))
+            {
+                std::fprintf(stderr, "[pc] port 14502: gameoptions.xml has no %s: the Options screen left as it is\n", id);
+                return false;
+            }
+        for (const char *id : kKeep)
+            if (!ps2xXmlElement(xml, id, s, e))
+            {
+                std::fprintf(stderr, "[pc] port 14502: gameoptions.xml has no %s: the Options screen left as it is\n", id);
+                return false;
+            }
+        bool hadDefault = false; // the first line (SUBTITLES) has the focus when Options opens: MUSIC VOLUME gets it
+        for (const char *id : kGone)
+            if (ps2xXmlElement(xml, id, s, e))
+            {
+                hadDefault = hadDefault || xml.substr(s, e - s).find("default_active=\"true\"") != std::string::npos;
+                xml.erase(s, e - s);
+            }
+        constexpr float kTop = 125.0f, kStep = 27.0f;
+        const auto set = [&](const char *id, float y, const char *up, const char *down)
+        {
+            if (!ps2xXmlElement(xml, id, s, e))
+                return;
+            e = ps2xXmlSetAttr(xml, s, e, "ypos", ps2xFmt(y));
+            if (up && *up)
+                e = ps2xXmlSetAttr(xml, s, e, "onup", up);
+            else if (up)
+                e = ps2xXmlDropAttr14502(xml, s, e, "onup");
+            if (down)
+                e = ps2xXmlSetAttr(xml, s, e, "ondown", down);
+        };
+        set("game_options_music_vol", kTop, "", "game_options_sfx_vol"); // (the top line: no up)
+        set("game_options_music_vol_sldr", kTop + 14.0f, nullptr, nullptr);
+        set("music_vol_image", kTop + 8.0f, nullptr, nullptr); // (its xpos the game moves)
+        set("game_options_sfx_vol", kTop + kStep, "game_options_music_vol", "game_options_controls");
+        set("game_options_sfx_vol_sldr", kTop + kStep + 14.0f, nullptr, nullptr);
+        set("sfx_vol_image", kTop + kStep + 8.0f, nullptr, nullptr);
+        set("game_options_controls", kTop + 2.0f * kStep, "game_options_sfx_vol", nullptr);
+        set("game_options_accolades", kTop + 3.0f * kStep, nullptr, nullptr);
+        set("game_options_extra_options", kTop + 4.0f * kStep, nullptr, nullptr);
+        if (hadDefault && ps2xXmlElement(xml, "game_options_music_vol", s, e))
+            ps2xXmlSetAttr(xml, s, e, "default_active", "true");
+        g_optXml14502 = true;
+        std::fprintf(stderr, "[pc] port 14502: Options: MUSIC / EFFECTS VOLUME (the game's sliders), then CONTROLS (PS2X_14502_OFF=1: as before)\n");
+        return true;
+    }
 
     // gameoptions.xml: add the PC SETTINGS button and screen; false if it doesn't look as expected
     bool ps2xPcEditOptionsXml(std::string &xml)
@@ -5290,6 +5923,7 @@ namespace
         const size_t screen = xml.find("<SCREEN id=\"game_options_screen\"");
         if (screen == std::string::npos || xml.find("pc_settings_screen") != std::string::npos)
             return false;
+        ps2xOptEditXml14502(xml); // port 14502: first, so the lines below go under its five
         size_t es, ee, cs, ce;
         if (!ps2xXmlElement(xml, "game_options_extra_options", es, ee) || !ps2xXmlElement(xml, "game_options_confirm", cs, ce))
             return false;
@@ -5408,9 +6042,10 @@ void ps2xPcSettingsOnPadRead(const uint8_t *data)
         if (r1 && !s_r1)
             ps2xCtlTurn7940(1);
         // (the game's own ACCEPT / CANCEL may be square or triangle in some languages: then they keep that job)
-        if (sq && !s_sq7940 && g_ctlAccept7940.load() != 2 && g_ctlCancel7940.load() != 2)
+        const bool keys14507 = !ps2xCtlPadOnly14507(); // port 14507: no keyboard keys on the controller page
+        if (keys14507 && sq && !s_sq7940 && g_ctlAccept7940.load() != 2 && g_ctlCancel7940.load() != 2)
             ps2xCtlAccept7940(true);
-        if (tri && !s_tri7940 && g_ctlAccept7940.load() != 1 && g_ctlCancel7940.load() != 1)
+        if (keys14507 && tri && !s_tri7940 && g_ctlAccept7940.load() != 1 && g_ctlCancel7940.load() != 1)
             ps2xCtlClearChosen7940();
         s_sq7940 = sq;
         s_tri7940 = tri;
@@ -6924,6 +7559,128 @@ static void ps2xAccolades6302Install(PS2Runtime &runtime)
 // already resting on something (a table, a shelf in the collision) stays. Each move is logged ("[fixes] port 4405").
 // PS2X_4405_OFF=1: as before
 static PS2Runtime::GameFunction g_ps2xSetupItem4405 = nullptr;
+// port 15024: where each pickup lying in the world ended up (after 4405 / 7000), for 15019's drawing (window thread)
+static std::mutex g_items15024Mu;
+struct Item15030
+{
+    uint32_t frame; // port 15030: the item's frame (its place in the game)
+    float p[3];
+};
+static std::vector<Item15030> g_items15024;
+static void ps2xItemPlaced15024(uint32_t frame, float x, float y, float z)
+{
+    std::lock_guard<std::mutex> lk(g_items15024Mu);
+    if (g_items15024.size() > 4096u)
+        g_items15024.erase(g_items15024.begin(), g_items15024.begin() + 2048);
+    g_items15024.push_back({frame, {x, y, z}});
+}
+uint32_t ps2xItemFrameAt15030(float x, float y, float z) // 0: no pickup there
+{
+    std::lock_guard<std::mutex> lk(g_items15024Mu);
+    for (auto it = g_items15024.rbegin(); it != g_items15024.rend(); ++it)
+        if (std::fabs(it->p[0] - x) < 0.02f && std::fabs(it->p[1] - y) < 0.02f && std::fabs(it->p[2] - z) < 0.02f)
+            return it->frame ? it->frame : 1u;
+    return 0u;
+}
+bool ps2xIsItemAt15024(float x, float y, float z) { return ps2xItemFrameAt15030(x, y, z) != 0u; }
+static void ps2xItemMovesApply15030(PS2Runtime *rt, uint8_t *rdram, R5900Context *ctx);
+// port 15030 (12-26 1:20 AM CT: "It takes a while for the pickupable items to drop and the flashlight shadows ...
+// matches the old position. And when going to inventory it goes back to it's old position"): 15019 / 15024 moved
+// only where a pickup is drawn, so the game's own place (its flashlight shadow model, the pick-up point) stayed. Now
+// when the window decides a pickup's new place, the move is handed to the game thread, which writes it into the
+// item's frame at the start of the next RenderAll_179C80 (as 4405 does at set-up: the frame's position row, then
+// ClearFlags20003 + LinkIntoList731084), if the frame is still at the place measured (the item not taken meanwhile).
+// Everything of the item follows from then on. PS2X_15030_OFF=1: drawn only, as 15024
+struct ItemMove15030
+{
+    uint32_t frame;
+    float from[3], to[3];
+};
+static std::vector<ItemMove15030> g_itemMoves15030; // (g_items15024Mu)
+void ps2xItemMove15030(uint32_t frame, const float from[3], const float to[3])
+{
+    if (frame <= 1u)
+        return;
+    std::lock_guard<std::mutex> lk(g_items15024Mu);
+    // port 15040 (12-26 on build 857: "the ps2 and psp flashlight still show the wrong placement of the shadow for
+    // the ampule. The enhanced flashlight displays it correctly."; its log: 15039 "handed to the game 1..3", never a
+    // 15030 "moved in the game" line): the move was handed over with the DRAWN model's place as "from", and the game
+    // thread only moves the frame if its own place is within 2 mm of that; the model's place and the frame's (as
+    // noted at set-up, matched within 2 cm) are not the same numbers, so every move was dropped. Now "from" is the
+    // frame's own noted place and "to" that place plus the same move. PS2X_15040_OFF=1: as 15030
+    static const bool on15040 = !(std::getenv("PS2X_15040_OFF") && *std::getenv("PS2X_15040_OFF") == '1');
+    float f[3] = {from[0], from[1], from[2]}, t[3] = {to[0], to[1], to[2]};
+    if (on15040)
+        for (auto it = g_items15024.rbegin(); it != g_items15024.rend(); ++it)
+            if (it->frame == frame)
+            {
+                for (int k = 0; k < 3; ++k)
+                {
+                    t[k] = it->p[k] + (to[k] - from[k]);
+                    f[k] = it->p[k];
+                }
+                break;
+            }
+    if (g_itemMoves15030.size() < 256u)
+        g_itemMoves15030.push_back({frame, {f[0], f[1], f[2]}, {t[0], t[1], t[2]}});
+}
+void ps2xItemMovesApply15030Ext(PS2Runtime *rt, uint8_t *rdram, R5900Context *ctx) { ps2xItemMovesApply15030(rt, rdram, ctx); }
+static void ps2xItemMovesApply15030(PS2Runtime *rt, uint8_t *rdram, R5900Context *ctx)
+{
+    std::vector<ItemMove15030> moves;
+    {
+        std::lock_guard<std::mutex> lk(g_items15024Mu);
+        if (g_itemMoves15030.empty())
+            return;
+        moves.swap(g_itemMoves15030);
+    }
+    {
+        static int said = 0; // port 15040: the game thread took moves (first 5)
+        if (said < 5)
+        {
+            ++said;
+            std::fprintf(stderr, "[fixes] port 15040: the game thread took %zu pickup move(s)\n", moves.size());
+        }
+    }
+    auto ldf = [&](uint32_t a) { float v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
+    auto stf = [&](uint32_t a, float v) { std::memcpy(rdram + (ps2xRamOff9711(a)), &v, 4); };
+    const uint32_t back = getRegU32(ctx, 31);
+    for (const ItemMove15030 &mv : moves)
+    {
+        if (mv.frame >= g_ps2xRamBytes9711 - 0x80u)
+            continue;
+        const uint32_t pos = mv.frame + 0x40u;
+        if (std::fabs(ldf(pos) - mv.from[0]) > 0.002f || std::fabs(ldf(pos + 4u) - mv.from[1]) > 0.002f || std::fabs(ldf(pos + 8u) - mv.from[2]) > 0.002f)
+        {
+            static int said15040 = 0; // port 15040: why it wasn't moved (first 20)
+            if (said15040 < 20)
+            {
+                ++said15040;
+                std::fprintf(stderr, "[fixes] port 15040: pickup frame 0x%X is at %.3f %.3f %.3f, not at %.3f %.3f %.3f as measured: not moved\n",
+                             mv.frame, ldf(pos), ldf(pos + 4u), ldf(pos + 8u), mv.from[0], mv.from[1], mv.from[2]);
+            }
+            continue; // (taken, or moved by the game meanwhile)
+        }
+        stf(pos, mv.to[0]);
+        stf(pos + 4u, mv.to[1]);
+        stf(pos + 8u, mv.to[2]);
+        bool ok = false;
+        ps2xLsCall(rt, rdram, ctx, 0x24B650u, back, {mv.frame + 0x10u}, ok); // ClearFlags20003 (the matrix changed)
+        ps2xLsCall(rt, rdram, ctx, 0x2264B8u, back, {mv.frame}, ok);         // LinkIntoList731084 (the frame to update)
+        {
+            std::lock_guard<std::mutex> lk(g_items15024Mu);
+            for (Item15030 &it : g_items15024)
+                if (it.frame == mv.frame)
+                {
+                    it.p[0] = mv.to[0];
+                    it.p[1] = mv.to[1];
+                    it.p[2] = mv.to[2];
+                }
+        }
+        std::fprintf(stderr, "[fixes] port 15030: pickup at %.2f %.2f %.2f moved to %.2f %.2f %.2f in the game (shadow, pick-up point follow)\n",
+                     mv.from[0], mv.from[1], mv.from[2], mv.to[0], mv.to[1], mv.to[2]);
+    }
+}
 static void ps2xSetupItemHook4405(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
 {
     auto setReg = [](R5900Context *c, int n, uint32_t v) { c->r[n] = _mm_set_epi64x(0, static_cast<int64_t>(static_cast<int32_t>(v))); };
@@ -6991,6 +7748,8 @@ static void ps2xSetupItemHook4405(uint8_t *rdram, R5900Context *ctx, PS2Runtime 
     setReg(ctx, 29, savedSp);
     setReg(ctx, 2, savedV0);
     ctx->pc = ra;
+    if (std::isfinite(x) && std::isfinite(y) && std::isfinite(z)) // port 15024: where it lies now
+        ps2xItemPlaced15024(frame, ldf(pos), ldf(pos + 4u), ldf(pos + 8u)); // (port 15030: + its frame)
     if (held7000 && heldY7000 > y + 0.02f) // (logged only when the solid thing is above the item: the sink / car case)
     {
         char name[48] = "?";
@@ -7021,6 +7780,31 @@ static void ps2xSetupItemHook4405(uint8_t *rdram, R5900Context *ctx, PS2Runtime 
         std::fprintf(stderr, "[fixes] port 4405: item %s at %.2f %.2f %.2f put on the ground below (%.2f m down)\n", name, x, y, z, y - hy - 0.01f);
     }
 }
+// port 15031 (12-26: "the shadows aren't corrected for the floating pickups, they're still showing their old
+// position and it still takes a while for it to drop the item"; build 844's log has no 15030 line at all and 15019
+// still moved the ampoule as a plain prop): 15024/15030 learn which models are pickups from 4405's SetupItem hook, but
+// 7002 keeps 4405 off, so that hook was never installed and no pickup was ever known: no game-side move (15030), and
+// pickups waited the 3 s still-time like any prop. Now when 4405 is off, a hook that only notes each pickup's frame
+// and place (the same checks 4405 makes before its note) is installed instead. PS2X_15031_OFF=1: as before
+static PS2Runtime::GameFunction g_ps2xSetupItem15031 = nullptr;
+static void ps2xSetupItemHook15031(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+{
+    const uint32_t item = getRegU32(ctx, 4), ra = getRegU32(ctx, 31);
+    g_ps2xSetupItem15031(rdram, ctx, rt);
+    if (ctx->pc != ra || !ps2xPs2FixesOn() || item == 0u || item >= g_ps2xRamBytes9711 - 0x100u)
+        return;
+    auto ld32 = [&](uint32_t a) { uint32_t v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
+    auto ldf = [&](uint32_t a) { float v = 0; std::memcpy(&v, rdram + (ps2xRamOff9711(a)), 4); return v; };
+    if (ld32(item + 0xECu) != 0u || ld32(item + 0xD8u) == 0u)
+        return;
+    const uint32_t frame = ld32(item + 0x80u);
+    if (frame == 0u || frame >= g_ps2xRamBytes9711 - 0x80u)
+        return;
+    const uint32_t pos = frame + 0x40u;
+    const float x = ldf(pos), y = ldf(pos + 4u), z = ldf(pos + 8u);
+    if (std::isfinite(x) && std::isfinite(y) && std::isfinite(z))
+        ps2xItemPlaced15024(frame, x, y, z);
+}
 static void ps2xFloatingItemsInstall(PS2Runtime &runtime)
 {
     const char *e = std::getenv("PS2X_4405_OFF");
@@ -7034,6 +7818,12 @@ static void ps2xFloatingItemsInstall(PS2Runtime &runtime)
     if (!(on7002 && *on7002 == '1'))
     {
         std::fprintf(stderr, "[fixes] port 7002: items stay where the game puts them (4405's drop off; PS2X_4405_ON=1 for it)\n");
+        const char *off15031 = std::getenv("PS2X_15031_OFF");
+        if (off15031 && *off15031 == '1')
+            return;
+        g_ps2xSetupItem15031 = runtime.lookupFunction(0x191B50u);
+        if (g_ps2xSetupItem15031 && runtime.replaceFunction(0x191B50u, &ps2xSetupItemHook15031))
+            std::fprintf(stderr, "[fixes] port 15031: pickups are noted at set-up, so 15024/15030 can move them in the game (PS2X_15031_OFF=1: off)\n");
         return;
     }
     g_ps2xSetupItem4405 = runtime.lookupFunction(0x191B50u);
@@ -9038,6 +9828,48 @@ struct Snap4833Req
 };
 // port 8131: whether the last picture the window drew had the game's 3D (window thread only)
 static bool g_lastShown3D8131 = true;
+// port 9200 (12-14: "item showing up in status screen came back"): whether the last picture the window drew had
+// the item viewer's 3D in it (the 3D pickup screen, the examine view), and a copy of that picture taken just before the
+// item was drawn over it (window thread only)
+static bool g_lastShownItem9200 = false;
+// port 14100 (12-25, Windows laptop: "There is a stuck frame during loading screen sometimes again"; "it looks like
+// #2, it can be a previous room or another room before that in the image"; "it has been fixed before so this is a
+// regression"). Every door / area wipe keeps its still under one key, 0x2000 + buffer A (always 0x20E0), and
+// 4879's wipe stills are never freed (5908 keeps them), so the last door's still sits under that key until the new
+// one is made. Since 11501 (12-23) a wipe still the game asks for after the window picture's copy point is kept back
+// one picture. In that picture 7622 already covers the game's frame with "the wipe's still" (s_still[0x20E0]) and
+// the wipe's own passes draw it: that is still the LAST door's room. The next picture's 7626 copy is then a copy of
+// that old room, so the new still is the old room again and stays under the static for the whole loading screen,
+// and it can carry on to the door after (the room before that). 12-25 18:38 log: 11501 "stills kept back a
+// picture" right before 7622 covered 1-2 game frames (flip 1725 and others). Now: (1) a door wipe's still is never
+// kept back (only pause / inventory stills are, as 11501 meant): with no picture on screen it is made at once by
+// 7624 from the page pictures from before the door; (2) when a new wipe is asked for, the old wipe still under that
+// key is let go before anything can draw it, so an old room can never show (a still not made yet shows nothing).
+// Log "[ui2d] port 14100: ...". Plain C. PS2X_14100_OFF=1: as before
+static int on14100(void)
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *e = std::getenv("PS2X_14100_OFF");
+        on = (e && e[0] == '1') ? 0 : 1;
+        std::fprintf(stderr, "[ui2d] port 14100: a door wipe's still is never an earlier door's room (not kept back, old one let go)%s\n",
+                     on ? " (PS2X_14100_OFF=1: as before)" : " is OFF");
+    }
+    return on;
+}
+static bool on9200()
+{
+    static const bool o = []
+    {
+        const char *e = std::getenv("PS2X_9200_OFF");
+        const bool on = !(e && *e == '1');
+        std::fprintf(stderr, "[ui2d] port 9200: a pause still taken over the pickup screen uses the picture without the item%s\n",
+                     on ? " (PS2X_9200_OFF=1: as 8131)" : " is OFF");
+        return on;
+    }();
+    return o;
+}
 static bool on8131()
 {
     static const bool v = []
@@ -13355,7 +14187,7 @@ bool ps2xPcSettingsOnCall(uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, 
         }
         if (getRegU32(ctx, 4) != kPcFakeFile)
             return false;
-        const std::string pc = std::string("<UI>") + kPcSettingsScreen + "</UI>\n";
+        const std::string pc = std::string("<UI>") + (ps2xPcScreenBare14511() ? kPcSettingsScreen14511 : kPcSettingsScreen) + "</UI>\n"; // (port 14511)
         std::memcpy(rdram + kPs2xPcScreenXml, pc.c_str(), pc.size() + 1u);
         wr32(rdram, getRegU32(ctx, 5), static_cast<uint32_t>(pc.size()));
         setReturnU32(ctx, kPs2xPcScreenXml);
@@ -13652,6 +14484,32 @@ bool ps2xPcSettingsOnCall(uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, 
         {
             g_pcGrain8007 = g_pcGrain8007.load() ? 0 : 1;
             std::fprintf(stderr, "[pc] FILM GRAIN %s\n", g_pcGrain8007.load() ? "ON" : "OFF");
+        }
+        else if (opt == kOptSubtitles14503 || opt == kOptMapZoom14503) // port 14503: the game's own words (written as it draws the next button)
+        {
+            const int w = opt == kOptSubtitles14503 ? 0 : 2;
+            ps2xGameOptSet14501(w, !ps2xGameOpt14501(w));
+            std::fprintf(stderr, "[pc] %s %s\n", w == 0 ? "SUBTITLES" : "MAP ZOOM", w == 0 ? (ps2xGameOpt14501(0) ? "ON" : "OFF") : (ps2xGameOpt14501(2) ? "IN" : "OUT"));
+        }
+        else if (opt == kOptAsh11791) // port 12312: WEATHER: falling ash and blood rain on or off together (11791's HIGH when on)
+        {
+            const int lv = ps2xWeather11791Available() && ps2xAsh11791Level() <= 0 && ps2xRain11791Level() <= 0 ? 2 : 0;
+            ps2xAsh11791SetLevel(lv);
+            ps2xRain11791SetLevel(lv);
+            std::fprintf(stderr, "[pc] WEATHER %s (port 12312)\n", lv > 0 ? "ON" : "OFF");
+        }
+        else if (opt == kOptGrade11730) // port 11730 (at once: from the next frame; stays OFF where it can't be drawn)
+        {
+            if (ps2xGrade14404On()) // port 14404: OFF / ENHANCED
+                ps2xGrade11730SetLevel(ps2xGrade11730Available() && ps2xGrade11730Level() == kGrade11730Off ? kGrade11730Enhanced : kGrade11730Off);
+            else
+            ps2xGrade11730SetLevel(ps2xGrade11730Available() ? cycle(ps2xGrade11730Level(), 5) : 0);
+            std::fprintf(stderr, "[pc] COLOR GRADING %s\n", ps2xGrade11730MenuName(ps2xGrade11730Level()));
+        }
+        else if (opt == kOptHdr11792) // port 11792 (at once: from the next frame; stays OFF where it can't be drawn)
+        {
+            ps2xHdr11792SetLevel(ps2xHdr11792Available() ? cycle(ps2xHdr11792Level(), 3) : 0);
+            std::fprintf(stderr, "[pc] HDR OUTPUT %s\n", ps2xHdr11792MenuName(ps2xHdr11792Level()));
         }
         else if (opt == kOptFsrSharp8002) // port 8002 (at once)
         {
@@ -14548,6 +15406,26 @@ static bool ps2xLanguageSwitchNow(uint8_t *rdram)
 // so its cancel and CONFIRM go to "inventory_screen" -- while that flag is set they go to "main_menu_screen"
 // instead. The options sub-screens come back to "game_options_screen" and keep the flag.
 // Also: drawing the letters (see above). Returns true when the call was answered here and must be skipped.
+// port 14500: a screen opens by name (UseSlot's lookup, a1 as the menu hooks left it): leaving PC SETTINGS' or the
+// CONTROLS page's screen turns the overlay off at once; opening one of them lets it draw again
+void ps2xScreenOpens14500(uint8_t *rdram, uint32_t name)
+{
+    if (!ps2xQuick14500On() || !ps2xMenuEditEnabled() || name == 0u || ps2xRamOff9711(name) + 0x40u > g_ps2xRamBytes9711)
+        return;
+    if (ps2xGuestStringIs(rdram, name, "pc_settings_screen") || ps2xGuestStringIs(rdram, name, "pc_controls_screen"))
+    {
+        g_pcGone14500 = false;
+        return;
+    }
+    if (!ps2xPcScreenShown() || g_pcGone14500.load())
+        return;
+    g_pcGone14500 = true;
+    g_pcScreenSeenNs = 0;
+    g_pcGoneAt14512 = ps2xPcSteadyNs(); // port 14512
+    g_pcFadeSeen14512 = ps2xPcSteadyNs();
+    std::fprintf(stderr, "[controls] port 14500: %s left: its page is taken off at once\n", g_ctl7940.load() ? "CONTROLS" : "PC SETTINGS");
+}
+
 bool ps2xMenuOnCall(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, uint32_t sourcePc)
 {
     if (!ps2xMenuEditEnabled() || !rdram)
@@ -14565,9 +15443,20 @@ bool ps2xMenuOnCall(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint
             static const uint32_t kFocus = ps2xIdHash("pc_settings_focus");
             static const uint32_t kCtlFocus7942 = ps2xIdHash("pc_controls_focus"); // port 7942: the CONTROLS page's screen
             const uint32_t drawn7942 = rd32(rdram, el + 0x4Cu);
+            ps2xGameOptSync14501(rdram); // port 14501: the game's SUBTITLES / VIBRATION / MAP ZOOM words
             if (drawn7942 == kCtlFocus7942 || drawn7942 == kFocus)
             {
                 g_ctl7940 = drawn7942 == kCtlFocus7942; // port 7942: which page is up
+            }
+            if ((drawn7942 == kCtlFocus7942 || drawn7942 == kFocus) && ps2xQuick14500On() && g_pcGone14500.load()) // port 14500: its screen is fading out
+            {
+                if (ps2xFade14512On()) // port 14512: still drawn: the page fades with it
+                {
+                    const int64_t now14512 = ps2xPcSteadyNs();
+                    if (now14512 - g_pcFadeSeen14512.load() < 50'000'000ll) // (only while it keeps being drawn)
+                        g_pcFadeSeen14512 = now14512;
+                }
+                return false;
             }
             if (drawn7942 == kCtlFocus7942)
             {
@@ -15664,6 +16553,8 @@ float levelDiag6700(const uint8_t *rdram, uint32_t zone)
     }
     return std::sqrt(d2);
 }
+// port 11790: 1 = the zone the camera was last set for is an outdoor one (its kind, +0xC0, is 3), for FOG STYLE
+std::atomic<int> g_outdoor11790{0};
 // sets the main camera for `zone` and the current RENDER DISTANCE; `back` = a return address for the call
 void apply6700(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, uint32_t zone, uint32_t back, const char *why)
 {
@@ -15677,6 +16568,7 @@ void apply6700(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, uint32_t zone,
         return;
     const int mode = off6700() ? 0 : ps2xRenderDistance();
     const bool outdoor = ld32_6700(rdram, zone + 0xC0u) == 3u || allRooms6700();
+    g_outdoor11790.store(ld32_6700(rdram, zone + 0xC0u) == 3u ? 1 : 0); // port 11790 (outdoors as the game says, not 6700's ALL_ROOMS)
     float k = 1.0f;
     float diag = 0.0f;
     if (outdoor && mode == 1)
@@ -15729,6 +16621,7 @@ void clampHook6700(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 }
 void renderAllHook6700(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
+    ::ps2xItemMovesApply15030Ext(runtime, rdram, ctx); // port 15030: pickups' moves from the window
     const uint32_t scene = getRegU32(ctx, 4);
     if (g_zone6700 != 0u && okAddr6700(scene))
     {
@@ -18554,6 +19447,11 @@ uniform int uGoboSmooth; // port 2163: LIGHT SMOOTHING: the TorchLight texture's
 // LIGHT SMOOTHING it is read as the average of a 3 x 3 of bilinear samples a texel and a half apart: the rings blend
 // into a smooth falloff; the shadow's compare stays as each mode has it
 uniform int uLightSmooth; // port 2158: LIGHT SMOOTHING: a half-step dither on the finished pixel
+// port 11700: AMBIENT OCCLUSION on: the alpha of a solid pixel says how much of it is NOT ambient light (the level's baked
+// light and the game's ambient lights, fogged as the pixel is), so the occlusion pass darkens only that share; the
+// light picture's alpha says how much of it is the dark copy's own light (not the torch). 0: alpha 1, as before
+uniform int uAo11700;
+uniform int uFogPix11790; // port 11790: 1 = the fog per pixel (DISTANCE FOG QUALITY HIGH and the fog volume start from it)
 uniform int uTorchSelf;   // the one holding it: not lit by it (sho patch 0210: 2 = the level)
 uniform vec3 uTorchPos;
 uniform vec3 uTorchDir;
@@ -19147,7 +20045,8 @@ void main()
                 // port 2170: the PS2's torch at the PS2 picture's strength (there it is read x 255 / 128, here x 1)
                 lp += torchLight(n) * (uTorchMode == 1 && uTorchPs2InPspPic != 0 ? (255.0 / 128.0) * (127.0 / 128.0) * uTorchPicGain : 1.0);
             }
-            finalColor = vec4(min(lp, vec3(1.0)), 1.0);
+            float share11700 = dot(col.rgb, vec3(0.299, 0.587, 0.114)) / max(dot(lp, vec3(0.299, 0.587, 0.114)), 1e-4); // (port 11700)
+            finalColor = vec4(min(lp, vec3(1.0)), uAo11700 != 0 ? clamp(share11700, 0.0, 1.0) : 1.0);
             return;
         }
         // port 2123: the dark copy's colours go into the PS2's light picture as they are stored (its GS colour is the
@@ -19155,6 +20054,7 @@ void main()
         // corridor floor by the save point: dark copy 78 on the PS2, librw's picture 39 there (the "small shadow in
         // front of the save location"), the same half wherever the torch doesn't reach. PS2X_LIBRW_LIGHT_BASE_OLD=1: half
         float light = uLightPicPart == 2 ? 0.0 : col.g * (uLightBaseOld != 0 ? 128.0 : 255.0);
+        float base11700 = light; // port 11700 (copy: 9611's base, the picture before the torch)
         light *= 1.0 - uLightPicDim9603; // port 9603
         if (uTorchMode == 1 && uLightPicPart != 1)
         {
@@ -19204,7 +20104,7 @@ void main()
             light += torchLight(np).g * 128.0;
         }
         float v = min(light, 255.0) / 255.0;
-        finalColor = vec4(v, v, v, 1.0);
+        finalColor = vec4(v, v, v, uAo11700 != 0 ? clamp(min(base11700, 255.0) / max(light, 1e-3), 0.0, 1.0) : 1.0); // (port 11700: the dark copy's share)
         // port 2127: PS2X_LIBRW_LIGHT_PICTURE_DEBUG=1: the picture holds the torch shadow test instead (r = flags: 1 map on,
         // 2 in front, 4 inside the map, 8 the PS2 kind, 16 level steps on, 32 a level texel tested, 64 cut by it, 128 the
         // torch asked for its shadow; g = the map's 4 x step, b = the receiver's), to see on the GPU what F9's
@@ -19331,6 +20231,17 @@ void main()
 #endif
     if (c.a < (uSeeThrough != 0 ? 1.0 / 255.0 : uAlphaRef >= 0.0 ? uAlphaRef : 0.125)) discard; // (sho patch 0172: a see-through one is blended)
     vec3 rgb = c.rgb;
+    vec3 amb11700 = vec3(0.0); // port 11700: the ambient part of rgb (before the torch, the fog and the light picture)
+    float fog11700 = 1.0;
+    if (uAo11700 != 0 && uSeeThrough == 0)
+    {
+        vec3 la = vec3(0.0);
+        for (int i = 0; i < uNumLights; ++i)
+            if (int(uLType[i].x) == 2 && (int(uLType[i].y) & uMask) != 0)
+                la += uLColor[i];
+        vec3 ab = uLit == 0 || uPrelit == 2 ? base : uPrelit != 0 ? min(col.rgb + la, base) : min(la, vec3(1.0)) * col.rgb;
+        amb11700 = t.rgb * ab;
+    }
     // sho patch 0210: the PS2's torch on the level (capture 26, pass by pass): the game first builds a light picture
     // in the frame -- the level's own (prelit) light, plus the TorchLight texture thrown from the torch, cut by the
     // cone and the characters' shadows -- then draws the level's textures over it multiplied by that picture (128 =
@@ -19357,8 +20268,11 @@ void main()
         float f = clamp((uFog.y - z) / max(uFog.y - uFog.z, 1e-3), 0.0, 1.0);
 #else
         float f = vFogF; // port 4409: per vertex, blended across the triangle as the GS does
+        if (uFogPix11790 != 0) // port 11790: per pixel, by the distance along the camera's at (as 4409's off switch)
+            f = clamp((uFog.y - dot(wpos - uCamPos, uCamAt)) / max(uFog.y - uFog.z, 1e-3), 0.0, 1.0);
 #endif
         rgb = mix(uFogColor, rgb, f);
+        fog11700 = f; // (port 11700)
     }
     if (uLightPic == 2 && uLightPicPsp != 0) // sho patch 0217: the PSP's: its low-resolution buffer, 255 = x1
         rgb *= texture(texture3, gl_FragCoord.xy / max(uLightPicSize, vec2(1.0))).rgb;
@@ -19366,6 +20280,20 @@ void main()
         rgb *= texture(texture3, gl_FragCoord.xy / max(uLightPicSize, vec2(1.0))).g * (255.0 / 128.0);
     else if (uLightPic == 2) // sho patch 0216: the game's full-screen multiply by the light picture (GS 0x89, 128 = x1)
         rgb *= texelFetch(texture3, ivec2(gl_FragCoord.xy), 0).g * (255.0 / 128.0);
+    vec3 pic11700 = vec3(1.0); // port 11700: what the light picture multiplied the ambient part by (its own light's share)
+    if (uAo11700 != 0 && uLightPic == 2)
+    {
+        if (uLightPicPsp != 0)
+        {
+            vec4 q = texture(texture3, gl_FragCoord.xy / max(uLightPicSize, vec2(1.0)));
+            pic11700 = q.rgb * q.a;
+        }
+        else
+        {
+            vec4 q = uLightPicSoft != 0 ? texture(texture3, gl_FragCoord.xy / max(uLightPicSize, vec2(1.0))) : texelFetch(texture3, ivec2(gl_FragCoord.xy), 0);
+            pic11700 = vec3(q.g * (255.0 / 128.0) * q.a);
+        }
+    }
     // (sho patch 0249: ORIGINAL: not on models either: in a torch room the characters and the models after the multiply
     // are drawn as RenderWare lights them, and outside one there's no TorchLight; the cones on the road came out bright
     // orange in the beam where the GS has them dark, capture 01 of 11-08)
@@ -19418,7 +20346,15 @@ void main()
         float hn = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
         rgb += (hn - 0.5) / 255.0;
     }
-    finalColor = vec4(min(rgb, vec3(1.0)), (uSeeThrough != 0 || uCutPart4424 != 0) ? c.a : 1.0); // (4424: its part blended)
+    float keep11700 = 1.0; // port 11700: 1 - the ambient part's share of the finished pixel
+    if (uAo11700 != 0 && uSeeThrough == 0 && uCutPart4424 == 0)
+    {
+        const vec3 kLuma11700 = vec3(0.299, 0.587, 0.114);
+        float lr = dot(min(rgb, vec3(1.0)), kLuma11700);
+        float la = dot(amb11700 * fog11700 * pic11700, kLuma11700);
+        keep11700 = lr > 1e-4 ? 1.0 - clamp(la / lr, 0.0, 1.0) : 1.0;
+    }
+    finalColor = vec4(min(rgb, vec3(1.0)), (uSeeThrough != 0 || uCutPart4424 != 0) ? c.a : 0.5 + 0.5 * keep11700); // (4424: its part blended; port 11710: the scene effects' alpha layout)
 }
 )GLSL";
     // sho patch 0170: the torch's depth map: each model's distance from the point the torch's texture is thrown
@@ -19828,6 +20764,359 @@ void main()
         }();
         return v;
     }
+    // port 15019 (12-25 10:42 PM CT: "make floating objects go to the ground or the nearest object at its same
+    // height. If it's not floating leave it where it is." / "Put it into bug fixes"): with real shadows, a prop drawn a
+    // little above what it stands on shows a gap to its shadow. Under BUG FIXES, each still prop (not a character, not
+    // posed, not a mirror clone, not drawn only into a raster) is measured once where it stands: its lowest corners
+    // (within 2 cm of its bottom, up to 16), and under each, or close beside it (15 cm: 10:43 PM CT "Under or close
+    // to the top of another object not always under"), the highest surface below it (the drawn levels' triangles and
+    // the other props'), 1 m down at most. When a surface is found and the smallest gap is over 2 cm and under 30 cm,
+    // the prop is drawn that much lower (where it's drawn only: the game's own place, collisions and pick-ups are
+    // unchanged); touching, hanging (nothing under or near) or high-up things stay. Logged once per prop.
+    // PS2X_15019_OFF=1: never
+    struct Ground15019
+    {
+        uint64_t key = ~0ull;
+        float cell = 2.0f;
+        std::vector<float> tri; // 9 floats a triangle (world)
+        std::unordered_map<int64_t, std::vector<uint32_t>> grid; // x, z cell -> triangles
+    };
+    int64_t groundCell15019(float x, float z, float cell)
+    {
+        const int64_t ix = static_cast<int64_t>(std::floor(x / cell)), iz = static_cast<int64_t>(std::floor(z / cell));
+        return (ix << 32) ^ (iz & 0xFFFFFFFFll);
+    }
+    // the highest point of triangle t under (x, z) that is at most `top`, or -inf
+    float underTri15019(const float *t, float x, float z, float top)
+    {
+        const float ax = t[0], az = t[2], bx = t[3], bz = t[5], cx = t[6], cz = t[8];
+        const float d = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+        if (std::fabs(d) < 1e-8f)
+            return -INFINITY;
+        const float l0 = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / d;
+        const float l1 = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / d;
+        const float l2 = 1.0f - l0 - l1;
+        if (l0 < -1e-4f || l1 < -1e-4f || l2 < -1e-4f)
+            return -INFINITY;
+        const float y = l0 * t[1] + l1 * t[4] + l2 * t[7];
+        return y <= top ? y : -INFINITY;
+    }
+    void floating15019(std::vector<Ps2xLibrwPreviewModel> &models)
+    {
+        static const bool off = std::getenv("PS2X_15019_OFF") && *std::getenv("PS2X_15019_OFF") == '1';
+        if (off || !g_pcPs2Fixes.load())
+            return;
+        static Ground15019 gr;
+        std::vector<uint32_t> drawn;
+        bool ever = false;
+        ps2xLibrwPreviewDrawnWorlds(drawn, ever);
+        const uint32_t dark = ps2xLibrwPreviewDarkWorld();
+        uint64_t key = ps2xLibrwPreviewSerial() * 1099511628211ull;
+        for (uint32_t w : drawn)
+            key = (key ^ w) * 1099511628211ull;
+        // port 15030: the inventory (and other screens) draw no level: everything kept as it was for when the level is
+        // back (it was all measured again, 3 s later each, with the props drawn at their old places meanwhile); the
+        // key is the levels drawn (and their conversions), not every new conversion (a new model made it a new one)
+        static const bool on15030 = !(std::getenv("PS2X_15030_OFF") && *std::getenv("PS2X_15030_OFF") == '1');
+        if (on15030)
+        {
+            if (drawn.empty())
+                return;
+            std::vector<std::shared_ptr<const Ps2xLibrwPreviewWorld>> all15030;
+            ps2xLibrwPreviewWorlds(all15030);
+            key = 1469598103934665603ull;
+            for (uint32_t w : drawn)
+            {
+                key = (key ^ w) * 1099511628211ull;
+                for (const auto &cw : all15030)
+                    if (cw && cw->guest == w)
+                        key = (key ^ cw->serial) * 1099511628211ull;
+            }
+        }
+        struct Done
+        {
+            float pos[3];
+            const void *mesh;
+            float drop;
+            float dx = 0.0f, dz = 0.0f; // port 15024: a pickup moved over onto the nearest thing
+        };
+        static std::unordered_map<uint32_t, Done> done; // by atomic: what it was measured at, and its drop
+        if (key != gr.key)
+        {
+            gr = Ground15019{};
+            gr.key = key;
+            done.clear();
+            std::vector<std::shared_ptr<const Ps2xLibrwPreviewWorld>> worlds;
+            ps2xLibrwPreviewWorlds(worlds);
+            for (const auto &w : worlds)
+                if (w && w->guest != dark && std::find(drawn.begin(), drawn.end(), w->guest) != drawn.end())
+                    for (const Ps2xLibrwPreviewMesh &m : w->meshes)
+                        if (!m.seeThrough)
+                            gr.tri.insert(gr.tri.end(), m.pos.begin(), m.pos.begin() + static_cast<std::ptrdiff_t>(m.pos.size() / 9u * 9u));
+            for (uint32_t i = 0; i < gr.tri.size() / 9u; ++i)
+            {
+                const float *t = &gr.tri[i * 9u];
+                const float x0 = std::min({t[0], t[3], t[6]}), x1 = std::max({t[0], t[3], t[6]});
+                const float z0 = std::min({t[2], t[5], t[8]}), z1 = std::max({t[2], t[5], t[8]});
+                if (!(x1 - x0 < 400.0f && z1 - z0 < 400.0f))
+                    continue;
+                for (float x = std::floor(x0 / gr.cell) * gr.cell; x <= x1; x += gr.cell)
+                    for (float z = std::floor(z0 / gr.cell) * gr.cell; z <= z1; z += gr.cell)
+                        gr.grid[groundCell15019(x + 0.5f * gr.cell, z + 0.5f * gr.cell, gr.cell)].push_back(i);
+            }
+        }
+        if (gr.tri.empty())
+            return;
+        // the props this frame, in the world (for standing on each other)
+        auto still = [](const Ps2xLibrwPreviewModel &m) {
+            return !m.offscreen && !m.character && m.posed.empty() && !m.liveVerts && !m.mirrored && m.mesh && !m.mesh->meshes.empty() && m.atomic;
+        };
+        auto world = [](const Ps2xLibrwPreviewModel &m, const float *v, float out[3]) {
+            for (int r = 0; r < 3; ++r)
+                out[r] = v[0] * m.m[r] + v[1] * m.m[4 + r] + v[2] * m.m[8 + r] + m.m[12 + r];
+        };
+        static unsigned long logged = 0;
+        // (copy: from 15020/15027, only the still-props wait)
+        // port 15020: a prop is measured only once it has stayed in one place for 3 seconds, and never again after it
+        // has moved (more than 3 mm) since it was first seen: build 830's log had 157 of 15019's 200 lines for the
+        // gauntlet in Travis's hand (its place followed his walk: 12.37 .. 12.43, y 0.62), drawn down out of his hand.
+        // Cleared with the others when the level changes. PS2X_15020_OFF=1: as 15019
+        struct Seen
+        {
+            float pos[3];
+            uint64_t since;
+            bool moves;
+        };
+        static std::unordered_map<uint32_t, Seen> seen;
+        static const bool on15020 = !(std::getenv("PS2X_15020_OFF") && *std::getenv("PS2X_15020_OFF") == '1');
+        // port 15027 (12-26 12:55 AM CT: "pickupable objects like the ampule were floating on a barrel"; build 833's
+        // log has no 15019 or 15024 line at all): 15020 cleared this list whenever nothing had been measured yet, which
+        // is every frame until something is: no prop ever stayed 3 seconds, so none was measured, ever (15019 and 15024
+        // did nothing). Now the list is cleared only when the levels change (with the rest). PS2X_15027_OFF=1: as 15020
+        static const bool on15027 = !(std::getenv("PS2X_15027_OFF") && *std::getenv("PS2X_15027_OFF") == '1');
+        static uint64_t seenKey15027 = ~0ull;
+        if (on15027 ? seenKey15027 != gr.key : done.empty())
+        {
+            seenKey15027 = gr.key;
+            seen.clear();
+        }
+        const uint64_t now15020 = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                            std::chrono::steady_clock::now().time_since_epoch()).count());
+        for (Ps2xLibrwPreviewModel &m : models)
+        {
+            if (!still(m))
+                continue;
+            const uint32_t item15030 = on15030 ? ps2xItemFrameAt15030(m.m[12], m.m[13], m.m[14]) : 0u; // port 15030: a pickup: no wait
+            if (on15020 && !item15030)
+            {
+                auto s = seen.find(m.atomic);
+                if (s == seen.end())
+                {
+                    seen[m.atomic] = Seen{{m.m[12], m.m[13], m.m[14]}, now15020, false};
+                    continue;
+                }
+                if (!s->second.moves && (std::fabs(s->second.pos[0] - m.m[12]) > 0.003f || std::fabs(s->second.pos[1] - m.m[13]) > 0.003f ||
+                                         std::fabs(s->second.pos[2] - m.m[14]) > 0.003f))
+                {
+                    s->second.moves = true;
+                    done.erase(m.atomic);
+                }
+                if (s->second.moves || now15020 - s->second.since < 3000u)
+                    continue;
+            }
+            auto it = done.find(m.atomic);
+            if (it != done.end() && it->second.mesh == m.mesh.get() && std::fabs(it->second.pos[0] - m.m[12]) < 0.005f &&
+                std::fabs(it->second.pos[1] - m.m[13]) < 0.005f && std::fabs(it->second.pos[2] - m.m[14]) < 0.005f)
+            {
+                m.m[13] -= it->second.drop;
+                m.m[12] += it->second.dx; // (port 15024)
+                m.m[14] += it->second.dz;
+                continue;
+            }
+            Done d{{m.m[12], m.m[13], m.m[14]}, m.mesh.get(), 0.0f};
+            // port 15046 (12-27, the ampoule off the barrel; Linux 862 log: 5 game moves of aid_ampoule_2 in a row,
+            // -1.68 0.62 -> 0.45 -> -1.88 -0.63 -> -1.58 -> -1.28 -> -0.98): once the game took a pickup's move, its
+            // frame stood somewhere new, so it no longer matched what was measured and was measured again from there,
+            // and each time 15024 handed another move: it walked. Now a pickup gets one move in the game per area;
+            // after it, where it stands is where it stays (drawn there, not measured again). PS2X_15046_OFF=1: as before
+            static const bool on15046 = !(std::getenv("PS2X_15046_OFF") && *std::getenv("PS2X_15046_OFF") == '1');
+            static std::unordered_set<uint32_t> moved15046;
+            static uint64_t movedKey15046 = 0;
+            if (movedKey15046 != gr.key)
+            {
+                movedKey15046 = gr.key;
+                moved15046.clear();
+            }
+            if (on15046 && item15030 > 1u && moved15046.count(item15030))
+            {
+                done[m.atomic] = d; // (no drop, no move: drawn where the game has it)
+                continue;
+            }
+            // its lowest corners
+            float bottom = INFINITY;
+            std::vector<std::array<float, 3>> pts;
+            for (const Ps2xLibrwPreviewMesh &me : m.mesh->meshes)
+                for (size_t i = 0; i + 2 < me.pos.size(); i += 3)
+                {
+                    float w[3];
+                    world(m, &me.pos[i], w);
+                    bottom = std::min(bottom, w[1]);
+                }
+            if (std::isfinite(bottom))
+                for (const Ps2xLibrwPreviewMesh &me : m.mesh->meshes)
+                    for (size_t i = 0; i + 2 < me.pos.size() && pts.size() < 256; i += 3)
+                    {
+                        std::array<float, 3> w;
+                        world(m, &me.pos[i], w.data());
+                        if (w[1] <= bottom + 0.02f)
+                            pts.push_back(w);
+                    }
+            float gap = INFINITY;
+            const size_t stepPts = std::max<size_t>(1, pts.size() / 16);
+            for (size_t k = 0; k < pts.size(); k += stepPts)
+            {
+                const auto &q0 = pts[k];
+                float best = -INFINITY;
+                for (int nb = 0; nb < 5; ++nb) // under it, then 15 cm to each side
+                {
+                const std::array<float, 3> q = {q0[0] + (nb == 1 ? 0.15f : nb == 2 ? -0.15f : 0.0f), q0[1], q0[2] + (nb == 3 ? 0.15f : nb == 4 ? -0.15f : 0.0f)};
+                auto g = gr.grid.find(groundCell15019(q[0], q[2], gr.cell));
+                if (g != gr.grid.end())
+                    for (uint32_t ti : g->second)
+                        best = std::max(best, underTri15019(&gr.tri[ti * 9u], q[0], q[2], q[1] + 0.005f));
+                for (const Ps2xLibrwPreviewModel &o : models) // the other props
+                {
+                    if (&o == &m || !still(o))
+                        continue;
+                    if (std::fabs(o.m[12] - q[0]) > 20.0f || std::fabs(o.m[14] - q[2]) > 20.0f)
+                        continue;
+                    for (const Ps2xLibrwPreviewMesh &me : o.mesh->meshes)
+                        for (size_t i = 0; i + 8 < me.pos.size(); i += 9)
+                        {
+                            float t[9];
+                            world(o, &me.pos[i], t);
+                            world(o, &me.pos[i + 3], t + 3);
+                            world(o, &me.pos[i + 6], t + 6);
+                            best = std::max(best, underTri15019(t, q[0], q[2], q[1] + 0.005f));
+                        }
+                }
+                }
+                if (best > q0[1] - 1.0f)
+                    gap = std::min(gap, q0[1] - best);
+            }
+            // port 15024 (12-25 11:27 PM CT: "make pickupable items also go down or move to the closest object";
+            // BUG FIXES): a pickup (one SetupItem_191B50 placed: 4405's hook notes where it ended up) that floats more
+            // than 1 cm goes down onto what's under it from up to 1.2 m (4405 only moves the game's own place for gaps of
+            // 15 cm .. 3 m onto the collision's floor, 7000 leaves items with something solid above them); with nothing
+            // under it in reach, it moves over onto the nearest thing within 50 cm (rings of 10, 20, 30, 50 cm), at
+            // least half its lowest corners on it. Drawing only (the pick-up point is the game's; within 50 cm of it).
+            // Logged as 15019's with "pickup". PS2X_15024_OFF=1: pickups as other props
+            static const bool on15024 = !(std::getenv("PS2X_15024_OFF") && *std::getenv("PS2X_15024_OFF") == '1');
+            bool pickup15024 = false;
+            if (on15024 && !pts.empty() && !(gap > 0.02f && gap < 0.30f) && ps2xIsItemAt15024(m.m[12], m.m[13], m.m[14]))
+            {
+                pickup15024 = true;
+                auto support = [&](float x, float z, float top) {
+                    float best = -INFINITY;
+                    auto g = gr.grid.find(groundCell15019(x, z, gr.cell));
+                    if (g != gr.grid.end())
+                        for (uint32_t ti : g->second)
+                            best = std::max(best, underTri15019(&gr.tri[ti * 9u], x, z, top));
+                    for (const Ps2xLibrwPreviewModel &o : models)
+                    {
+                        if (&o == &m || !still(o) || std::fabs(o.m[12] - x) > 20.0f || std::fabs(o.m[14] - z) > 20.0f)
+                            continue;
+                        for (const Ps2xLibrwPreviewMesh &me : o.mesh->meshes)
+                            for (size_t i = 0; i + 8 < me.pos.size(); i += 9)
+                            {
+                                float t[9];
+                                world(o, &me.pos[i], t);
+                                world(o, &me.pos[i + 3], t + 3);
+                                world(o, &me.pos[i + 6], t + 6);
+                                best = std::max(best, underTri15019(t, x, z, top));
+                            }
+                    }
+                    return best;
+                };
+                const size_t step8 = std::max<size_t>(1, pts.size() / 8);
+                static const float rings[5] = {0.0f, 0.1f, 0.2f, 0.3f, 0.5f};
+                bool found = false;
+                for (int ri = 0; ri < 5 && !found; ++ri)
+                    for (int dir = 0; dir < (ri ? 8 : 1) && !found; ++dir)
+                    {
+                        const float a = 0.78539816f * static_cast<float>(dir);
+                        const float ox = rings[ri] * std::cos(a), oz = rings[ri] * std::sin(a);
+                        float g2 = INFINITY;
+                        int n = 0, on = 0;
+                        for (size_t k = 0; k < pts.size(); k += step8)
+                        {
+                            ++n;
+                            const float b = support(pts[k][0] + ox, pts[k][2] + oz, pts[k][1] + 0.005f);
+                            if (b > pts[k][1] - 1.2f)
+                            {
+                                ++on;
+                                g2 = std::min(g2, pts[k][1] - b);
+                            }
+                        }
+                        if (on * 2 >= n && g2 > 0.01f && g2 < 1.2f)
+                        {
+                            found = true;
+                            gap = g2;
+                            d.dx = ox;
+                            d.dz = oz;
+                        }
+                        // port 15045 (12-27: "the ampule now moved off of the barrel"): with something under it
+                        // right where it is (half its lowest corners or more), that place decides: a pickup already
+                        // lying on it (within 1 cm: the ampoule on the barrel) stays. The rings looked 10 cm over
+                        // anyway, found the floor past the barrel's edge and moved it down there; once 15040 let the
+                        // game take 15024's moves, it showed. PS2X_15045_OFF=1: the rings as before
+                        static const bool on15045 = !(std::getenv("PS2X_15045_OFF") && *std::getenv("PS2X_15045_OFF") == '1');
+                        if (on15045 && ri == 0 && !found && on * 2 >= n)
+                        {
+                            static int said15045 = 0;
+                            if (said15045++ < 20)
+                                std::fprintf(stderr, "[librw] port 15045: pickup 0x%X (%s) at (%.2f %.2f %.2f) already lies on something (%.1f cm): left where it is\n",
+                                             m.atomic, m.mesh->meshes[0].texture.c_str(), m.m[12], m.m[13], m.m[14], g2 * 100.0f);
+                            ri = 5; // (no rings)
+                            break;
+                        }
+                    }
+                if (!found)
+                    gap = INFINITY;
+            }
+            if ((gap > 0.02f && gap < 0.30f) || (pickup15024 && gap > 0.01f && gap < 1.2f))
+            {
+                d.drop = gap;
+                if (pickup15024 && logged < 200)
+                    std::fprintf(stderr, "[librw] port 15024: floating pickup 0x%X (%s) at (%.2f %.2f %.2f) drawn %.1f cm lower, %.0f cm over\n",
+                                 m.atomic, m.mesh->meshes[0].texture.c_str(), m.m[12], m.m[13], m.m[14], gap * 100.0f,
+                                 100.0f * std::sqrt(d.dx * d.dx + d.dz * d.dz));
+                if (!pickup15024 && logged < 200)
+                    std::fprintf(stderr, "[librw] port 15019: floating prop 0x%X (%s) at (%.2f %.2f %.2f) drawn %.1f cm lower, onto what's under it\n",
+                                 m.atomic, m.mesh->meshes[0].texture.c_str(), m.m[12], m.m[13], m.m[14], gap * 100.0f);
+            }
+            if (d.drop > 0.0f)
+                ++logged;
+            if (item15030 > 1u && d.drop > 0.0f) // port 15030: the game's own place too
+            {
+                const float from[3] = {m.m[12], m.m[13], m.m[14]};
+                const float to[3] = {m.m[12] + d.dx, m.m[13] - d.drop, m.m[14] + d.dz};
+                ps2xItemMove15030(item15030, from, to);
+                if (on15046) // (port 15046: its one move)
+                {
+                    moved15046.insert(item15030);
+                    static int said15046 = 0;
+                    if (said15046++ < 20)
+                        std::fprintf(stderr, "[librw] port 15046: pickup frame 0x%X given its one move in the game (%.2f %.2f %.2f -> %.2f %.2f %.2f); it stays there\n",
+                                     item15030, from[0], from[1], from[2], to[0], to[1], to[2]);
+                }
+            }
+            done[m.atomic] = d;
+            m.m[13] -= d.drop;
+            m.m[12] += d.dx; // (port 15024)
+            m.m[14] += d.dz;
+        }
+    }
     void librwPreviewSyncModels(LibrwPreviewGpu &g, bool newSerial)
     {
         g.modelFrame++;
@@ -19848,6 +21137,8 @@ void main()
         }
         else
             ps2xLibrwPreviewModels(g.frameModels, g.modelStats);
+        if (!same8114) // port 15019: floating props drawn down onto what's under them (BUG FIXES)
+            floating15019(g.frameModels);
         if (!same8114)
         {
             g.pspDone8114 = false;
@@ -20667,10 +21958,40 @@ void main()
     std::vector<PcHit> g_pcHits; // (main thread only)
 
     // the option's help line on the new screen
+    // port 12311 (12-24: "Make the descriptions fit as well on screen and in the launcher ... explain ... when
+    // highlighted"): the graphics lines explain only the choice now showing, one short line that fits at full size.
+    // English only for now: the other languages keep their whole translated line. (copy: the lines this tree has)
+    int ps2xPcTrLang();
+    const char *ps2xPcOptHelp12311(PcOption o)
+    {
+        if (ps2xPcTrLang() != 0 || ps2xJapaneseNow7930())
+            return nullptr;
+        const char *key = o == kOptGrade11730 ? "color_grading" : o == kOptAsh11791 ? "weather" : o == kOptHdr11792 ? "hdr_output" : nullptr;
+        if (!key)
+            return nullptr;
+        const std::string shown = ps2xPcOptValue(o);
+        return ps2xHelp12311(key, shown.c_str()); // (the table's own strings, so the pointer outlives `shown`)
+    }
+
     const char *ps2xPcOptHelp(PcOption o)
     {
+        if (const char *h12311 = ps2xPcOptHelp12311(o)) // port 12311: the graphics lines, per choice
+            return h12311;
+        if (o == kOptSubtitles14503) // port 14503
+            return ps2xGameOpt14501(0) ? "ON: the words spoken in cutscenes are shown at the bottom of the screen." : "OFF: no words under the cutscenes.";
+        if (o == kOptMapZoom14503) // port 14503
+            return ps2xGameOpt14501(2) ? "IN: the map starts zoomed in, as the game's own MAP ZOOM IN." : "OUT: the map starts zoomed out, as the game's own MAP ZOOM OUT.";
+        if (o == kOptAsh11791) // port 12312: WEATHER
+            return "Falling ash in the fog town and blood rain in the Otherworld town, outdoors. OFF is the game's look.";
+        if (o == kOptGrade11730 && ps2xGrade14404On()) // port 14404: OFF / ENHANCED
+            return ps2xGrade11730Level() == kGrade11730Enhanced ? "ENHANCED: a little more colour and contrast. Grey things stay grey, so the fog and the town keep their look. Menus keep their colours."
+                                                                : "OFF: the game's own colours. ENHANCED gives a little more colour and contrast while keeping the greys.";
         if (o == kOptGrain8007) // port 8007
             return "ON shows the game's film grain over the picture, OFF turns it off. The same switch as Extra Options', always here.";
+        if (o == kOptGrade11730) // port 11730
+            return "A colour look over the 3D. OFF is the game's own colours. PS2 TV: as on a CRT television. FILM: soft film contrast. COLD: less colour, a cold cast. WARM: an old-photo warmth. Menus keep their colours.";
+        if (o == kOptHdr11792) // port 11792
+            return "Sends the picture to an HDR screen as HDR. ON keeps the game's own colours, VIVID also makes lamps and the flashlight brighter. Needs the VULKAN renderer and HDR turned on in Windows' display settings; shows OFF otherwise.";
         if (o == kOptFsrSharp8002) // port 8002 (here, not in the list below, so 8100's lines there still fit)
             return "How much FSR sharpens the picture after bringing it up. OFF leaves it soft, MAX is the crispest. Only with UPSCALING on.";
         if (o == kOptAa8000) // port 8002: + SMAA (8000's line below left as it was)
@@ -20681,6 +22002,7 @@ void main()
             return "ON blurs fire, ash and other effects slightly, as on a PS2, so their thin edges fade the same way.";
         switch (o)
         {
+        case kOptSubtitles14503: case kOptMapZoom14503: break; // port 14503: above (no -Wswitch)
         case kOptAspect: return "Your screen's shape. 4:3, 5:4, 3:2 and 5:3 use the game's 4:3 picture; 16:9 and wider use its widescreen one.";
         case kOptSize: return "The size of the game's window, or of the screen with EXCLUSIVE, from the sizes your monitor supports. BORDERLESS always uses the screen's own size."; // port 6602
         case kOptFull: return "OFF plays in a window the size of RESOLUTION. BORDERLESS fills the screen at its own size. EXCLUSIVE switches the screen itself to RESOLUTION."; // port 6602
@@ -20912,6 +22234,12 @@ void main()
         {"UPSCALING", {"MISE À L'ÉCHELLE", "UPSCALING", "HOCHSKALIERUNG", "REESCALADO"}}, // port 8000
         {"FSR ULTRA QUALITY", {"FSR ULTRA QUALITÉ", "FSR ULTRA QUALITÀ", "FSR ULTRA-QUALITÄT", "FSR ULTRA CALIDAD"}}, // port 8005
         {"FILM GRAIN", {"GRAIN DE FILM", "GRANA PELLICOLA", "FILMKORN", "GRANO DE PELÍCULA"}}, // port 8007
+        {"HDR OUTPUT", {"SORTIE HDR", "USCITA HDR", "HDR-AUSGABE", "SALIDA HDR"}}, // port 11792
+        {"Sends the picture to an HDR screen as HDR. ON keeps the game's own colours, VIVID also makes lamps and the flashlight brighter. Needs the VULKAN renderer and HDR turned on in Windows' display settings; shows OFF otherwise.", {"Envoie l'image à un écran HDR en HDR. OUI garde les couleurs du jeu, VIF rend aussi les lampes et la lampe torche plus lumineuses. Demande le rendu VULKAN et le HDR activé dans les réglages d'affichage de Windows ; sinon NON.", "Invia l'immagine a uno schermo HDR in HDR. SÌ mantiene i colori del gioco, VIVIDO rende anche più luminose le lampade e la torcia. Richiede il renderer VULKAN e l'HDR attivo nelle impostazioni dello schermo di Windows; altrimenti NO.", "Schickt das Bild als HDR an einen HDR-Bildschirm. AN behält die Farben des Spiels, LEBHAFT macht auch Lampen und die Taschenlampe heller. Braucht den VULKAN-Renderer und HDR in den Windows-Anzeigeeinstellungen; sonst AUS.", "Envía la imagen a una pantalla HDR como HDR. SÍ mantiene los colores del juego, VIVO también hace más brillantes las lámparas y la linterna. Necesita el renderizador VULKAN y el HDR activado en la configuración de pantalla de Windows; si no, NO."}}, // port 11792
+        {"COLOR GRADING", {"ÉTALONNAGE", "CORREZIONE COLORE", "FARBGEBUNG", "GRADACIÓN DE COLOR"}}, // port 11730
+        {"WEATHER", {"MÉTÉO", "METEO", "WETTER", "CLIMA"}}, // port 12312
+        {"Falling ash in the fog town and blood rain in the Otherworld town, outdoors. OFF is the game's look.", {"Cendres qui tombent dans la ville du brouillard et pluie de sang dans la ville de l'Autre Monde, en extérieur. NON : l'aspect du jeu.", "Cenere che cade nella città nella nebbia e pioggia di sangue nella città dell'Altro Mondo, all'aperto. NO: l'aspetto del gioco.", "Fallende Asche in der Nebelstadt und Blutregen in der Stadt der Anderswelt, im Freien. AUS: das Aussehen des Spiels.", "Ceniza que cae en el pueblo de la niebla y lluvia de sangre en el pueblo del Otro Mundo, al aire libre. NO: el aspecto del juego."}}, // port 12312
+        {"A colour look over the 3D. OFF is the game's own colours. PS2 TV: as on a CRT television. FILM: soft film contrast. COLD: less colour, a cold cast. WARM: an old-photo warmth. Menus keep their colours.", {"Un rendu des couleurs sur la 3D. NON garde les couleurs du jeu. PS2 TV : comme sur un téléviseur cathodique. FILM : contraste doux de pellicule. COLD : moins de couleur, une teinte froide. WARM : la chaleur d'une vieille photo. Les menus gardent leurs couleurs.", "Un aspetto dei colori sul 3D. NO lascia i colori del gioco. PS2 TV: come su un televisore a tubo. FILM: contrasto morbido da pellicola. COLD: meno colore, una tinta fredda. WARM: il calore di una vecchia foto. I menu tengono i loro colori.", "Ein Farblook über dem 3D-Bild. AUS behält die Farben des Spiels. PS2 TV: wie auf einem Röhrenfernseher. FILM: weicher Filmkontrast. COLD: weniger Farbe, ein kalter Stich. WARM: die Wärme eines alten Fotos. Menüs behalten ihre Farben.", "Un aspecto de color sobre el 3D. NO deja los colores del juego. PS2 TV: como en un televisor de tubo. FILM: contraste suave de película. COLD: menos color, un tono frío. WARM: la calidez de una foto antigua. Los menús conservan sus colores."}}, // port 11730
         {"ON shows the game's film grain over the picture, OFF turns it off. The same switch as Extra Options', always here.", {"ACTIVÉ affiche le grain de film du jeu sur l'image, DÉSACTIVÉ l'enlève. Le même réglage que dans les Options bonus, toujours ici.", "SÌ mostra la grana pellicola del gioco sull'immagine, NO la toglie. Lo stesso interruttore delle Opzioni extra, sempre qui.", "AN zeigt das Filmkorn des Spiels über dem Bild, AUS schaltet es ab. Derselbe Schalter wie in den Extra-Optionen, immer hier.", "SÍ muestra el grano de película del juego sobre la imagen, NO lo quita. El mismo ajuste que en Opciones extra, siempre aquí."}}, // port 8007
         {"FSR QUALITY", {"FSR QUALITÉ", "FSR QUALITÀ", "FSR QUALITÄT", "FSR CALIDAD"}}, // port 8000
         {"FSR BALANCED", {"FSR ÉQUILIBRÉ", "FSR BILANCIATO", "FSR AUSGEWOGEN", "FSR EQUILIBRADO"}}, // port 8000
@@ -21028,6 +22356,9 @@ void main()
         {"DISPLAY", "画面"},
         {"GRAPHICS", "グラフィック"},
         {"VIDEO", "ビデオ"}, // port 9100
+        {"COLOR GRADING", "カラーグレーディング"}, // port 11730
+        {"WEATHER", "天気"}, // port 12312 (the main tree's 11795 word)
+        {"HDR OUTPUT", "HDR出力"}, // port 11792
         {"RENDERING", "描画"}, // port 9100
         {"HOW IT LOOKS", "見た目"},
         {"ROOMS AND MODELS", "部屋とモデル"},
@@ -21331,6 +22662,9 @@ void main()
         {
             if (P.empty())
                 return;
+            if (g_pcAlpha14512 < 1.0f) // port 14512: fading out with the game's screen
+                for (size_t i = 3; i < C.size(); i += 4)
+                    C[i] = static_cast<unsigned char>(static_cast<float>(C[i]) * std::clamp(g_pcAlpha14512, 0.0f, 1.0f));
             unsigned program = 0u;
             const char *vs = nullptr, *fs = nullptr;
             g_tag8165 = "PC settings shapes"; // port 8165
@@ -21759,8 +23093,29 @@ void main()
             g_ctlChain7944 = -1;
         }
         ps2xCtlPoll7940(); // port 7940: a binding takes its key / button (every frame: also waits for it to be let go)
-        if (!ps2xPcScreenShown() || !ps2xfont::Ready() || !ps2xPcFontTexture())
+        // port 14512: the page left, its screen still fading out: drawn see-through, falling to nothing in 0.25 s
+        float fade14512 = 1.0f;
+        if (!ps2xPcScreenShown() && ps2xFade14512On() && ps2xQuick14500On() && g_pcGone14500.load())
+        {
+            const int64_t now = ps2xPcSteadyNs(), since = now - g_pcGoneAt14512.load();
+            fade14512 = now - g_pcFadeSeen14512.load() < 50'000'000ll ? 1.0f - static_cast<float>(since) / 250'000'000.0f : 0.0f;
+            static int64_t s_logged = 0;
+            if (fade14512 <= 0.0f && s_logged != g_pcGoneAt14512.load())
+            {
+                s_logged = g_pcGoneAt14512.load();
+                std::fprintf(stderr, "[pc] port 14512: the left screen was drawn for %lld ms more\n",
+                             static_cast<long long>((g_pcFadeSeen14512.load() - g_pcGoneAt14512.load()) / 1'000'000ll));
+            }
+        }
+        else if (!ps2xPcScreenShown())
+            fade14512 = 0.0f;
+        if (fade14512 <= 0.0f || !ps2xfont::Ready() || !ps2xPcFontTexture())
             return;
+        struct Alpha14512
+        {
+            explicit Alpha14512(float a) { g_pcAlpha14512 = a; }
+            ~Alpha14512() { g_pcAlpha14512 = 1.0f; }
+        } alpha14512(fade14512);
         if (!g_ctl7940.load() && ps2xPcBookSelected() < 0) // port 7804: the chosen line went grey (another setting changed): the page's first option
         {
             g_pcEditing = false;
@@ -22045,14 +23400,39 @@ void main()
             const float pxu = std::max(0.01f, UX(1) - UX(0)), pyu = picH / 512.0f; // window px a menu unit
             auto ruleV = [](float u, int i) { return 150.0f + 27.55f * static_cast<float>(i) + 0.0395f * (u - 70.0f); };
             auto glyph = [&](float textsize) { return textsize / 12.5f * pyu; }; // window px a game font pixel
-            auto widthU = [&](const std::string &t, float textsize) { return ps2xfont::Measure(t, glyph(textsize)) / pxu; };
+            // port 14510: the controller page's letters (7945): 0.88 of their spacing apart, each drawn twice a hair apart
+            const bool tight14510 = ps2xCtlLook14510On() && ps2xCtlHd7945();
+            auto measure14510 = [&](const std::string &t, float sc)
+            {
+                if (!tight14510)
+                    return ps2xfont::Measure(t, sc);
+                quads.clear();
+                ps2xfont::Layout(t, 0.0f, 0.0f, sc, quads);
+                if (quads.empty())
+                    return ps2xfont::Measure(t, sc) * 0.88f;
+                return quads.back().x0 * 0.88f + (quads.back().x1 - quads.back().x0);
+            };
+            auto widthU = [&](const std::string &t, float textsize) { return measure14510(t, glyph(textsize)) / pxu; };
             // words at u (menu units: left, middle or right end by align), their baseline at v; gives their width (units)
             auto wordsU = [&](const std::string &t, float u, float v, float textsize, gfx::Color c, int align)
             {
                 const float sc = glyph(textsize);
-                const float w = ps2xfont::Measure(t, sc);
+                const float w = measure14510(t, sc);
                 const float x = UX(u), px = align == 1 ? x - w * 0.5f : align == 2 ? x - w : x;
                 quads.clear();
+                if (tight14510) // port 14510
+                {
+                    ps2xfont::Layout(t, 0.0f, std::floor(UY(v)), sc, quads);
+                    const gfx::Color c4[4] = {c, c, c, c};
+                    const float bold = std::max(0.5f, 0.06f * sc), x00 = std::floor(px);
+                    for (const auto &q : quads)
+                    {
+                        const float x0 = x00 + q.x0 * 0.88f;
+                        text.quad(x0, q.y0, x0 + (q.x1 - q.x0), q.y1, c4, q.u0, q.v0, q.u1, q.v1);
+                        text.quad(x0 + bold, q.y0, x0 + bold + (q.x1 - q.x0), q.y1, c4, q.u0, q.v0, q.u1, q.v1);
+                    }
+                    return w / pxu;
+                }
                 ps2xfont::Layout(t, std::floor(px), std::floor(UY(v)), sc, quads);
                 const gfx::Color c4[4] = {c, c, c, c};
                 // a hair of the paper's own colour round each letter (1 window pixel, no box): the words stay clear
@@ -22087,9 +23467,10 @@ void main()
             text.clear();
             textGlow.clear();
             iconGlow.clear();
-            const gfx::Color inkC{32, 32, 32, 255};       // the game's label colour (0x2020207f)
-            const gfx::Color chosenC{128, 12, 8, 255};    // the chosen line: red ink
-            const gfx::Color greyC{104, 98, 92, 255};     // nothing to set
+            const bool look14510 = ps2xCtlLook14510On(); // port 14510: the list pages' words as the controller page's
+            const gfx::Color inkC = look14510 ? gfx::Color{0, 0, 0, 255} : gfx::Color{32, 32, 32, 255};       // the game's label colour (0x2020207f)
+            const gfx::Color chosenC = look14510 ? gfx::Color{150, 10, 6, 255} : gfx::Color{128, 12, 8, 255}; // the chosen line: red ink
+            const gfx::Color greyC = look14510 ? gfx::Color{110, 104, 98, 255} : gfx::Color{104, 98, 92, 255}; // nothing to set
             const gfx::Color hoverC{128, 12, 8, 110};     // the mouse's line: a faint red mark
             const gfx::Color overInkC{92, 40, 34, 255};   // words under the mouse
             const bool xboxC = g_pcButtonIcons.load() == 2;
@@ -22182,6 +23563,45 @@ void main()
             for (auto &kv : s_picq)
                 kv.second.clear();
             const gfx::Color w4[4] = {gfx::kWhite, gfx::kWhite, gfx::kWhite, gfx::kWhite};
+            // port 14510: what every CONTROLS page has in the same place (the menus' 910 x 512 units, as the controller
+            // page's): the bold title "Controls" with red < > either side, and "L1 / R1  Page" in black bottom left
+            auto header14510 = [&]()
+            {
+                auto X = [&](float x) { return picX + (wide7942 ? x / 910.0f : (x - 114.0f) / 682.0f) * picW; };
+                auto Y = [&](float v) { return picY + v / 512.0f * picH; };
+                auto wordsX = [&](const std::string &t, float x, float v, float size, gfx::Color c, int align)
+                {
+                    const float sc = glyph(size);
+                    quads.clear();
+                    ps2xfont::Layout(t, 0.0f, 0.0f, sc, quads);
+                    const float w = quads.empty() ? ps2xfont::Measure(t, sc) : quads.back().x0 * 0.88f + (quads.back().x1 - quads.back().x0);
+                    const float px = std::floor(align == 1 ? X(x) - w * 0.5f : align == 2 ? X(x) - w : X(x));
+                    quads.clear();
+                    ps2xfont::Layout(t, 0.0f, std::floor(Y(v)), sc, quads);
+                    const gfx::Color c4[4] = {c, c, c, c};
+                    const float bold = std::max(0.5f, 0.06f * sc);
+                    for (const auto &q : quads)
+                    {
+                        const float x0 = px + q.x0 * 0.88f;
+                        text.quad(x0, q.y0, x0 + (q.x1 - q.x0), q.y1, c4, q.u0, q.v0, q.u1, q.v1);
+                        text.quad(x0 + bold, q.y0, x0 + bold + (q.x1 - q.x0), q.y1, c4, q.u0, q.v0, q.u1, q.v1);
+                    }
+                    return w / pyu;
+                };
+                const std::string title = ps2xPcTr("Controls");
+                const gfx::Color titleC{32, 32, 32, 255}, red{150, 10, 6, 255};
+                float tw = 0.0f;
+                for (int k = 0; k < 3; ++k)
+                    tw = wordsX(title, 454.0f + 0.45f * static_cast<float>(k), 82.0f + (k == 2 ? 0.35f : 0.0f), 13.0f, titleC, 1);
+                const float lx = 454.0f - tw * 0.5f - 16.0f, rx = 454.0f + tw * 0.5f + 16.0f;
+                const bool overL = overC(X(lx - 10), Y(62), X(lx + 10), Y(90)), overR = overC(X(rx - 10), Y(62), X(rx + 10), Y(90));
+                wordsX("<", lx, 82.0f, overL ? 14.0f : 13.0f, red, 1);
+                wordsX(">", rx, 82.0f, overR ? 14.0f : 13.0f, red, 1);
+                g_pcHits.push_back({X(lx - 10), Y(62), X(lx + 10), Y(90), 4, -1, -1, -1});
+                g_pcHits.push_back({X(rx - 10), Y(62), X(rx + 10), Y(90), 5, -1, -1, -1});
+                if (!ps2xCtl14513On()) // (port 14513: in the buttons line, bottom right)
+                    wordsX(ps2xPcTr(xboxC ? "LB / RB  Page" : "L1 / R1  Page"), 400.0f, 506.0f, 8.0f, gfx::Color{0, 0, 0, 255}, 0);
+            };
 
             if (ps2xCtlPic7944()) // port 7944: the game's controller drawing, a label at each button saying what it does
             {
@@ -22270,6 +23690,15 @@ void main()
                 const bool asked = g_ctlResetAsk7940.load() != 0 && ps2xPcSteadyNs() - g_ctlResetAsk7940.load() < 4'000'000'000ll;
                 constexpr float kText = 10.0f, kCapH = 11.0f;
                 // the title on the tape, as the game's ("Controls - Explore": one page now)
+                if (look14510) // port 14510: the title with < >, and L1 / R1 Page (every page alike)
+                    header14510();
+                else if (ps2xQuick14500On()) // port 14500 (requested: "the controls title in the menu isn't bold like the options screen title"): the options title's size (13), drawn three times a hair apart
+                {
+                    const gfx::Color titleC{32, 32, 32, 255}; // (the options title's colour, 0x202020)
+                    for (int k = 0; k < 3; ++k)
+                        wordsX(ps2xPcTr("Controls"), 454.0f + 0.45f * static_cast<float>(k), 82.0f + (k == 2 ? 0.35f : 0.0f), 13.0f, titleC, 1);
+                }
+                else
                 wordsX(ps2xPcTr("Controls"), 454.0f, 82.0f, 12.0f, inkC, 1);
                 for (int i = 0; i < kCtlCallouts7944N; ++i)
                 {
@@ -22297,13 +23726,19 @@ void main()
                         label = ps2xPcTr("Move");
                     else if (c.what == 17)
                         label = chosen && asked ? ps2xPcTr("Press again to put every key and button back") : ps2xPcTr("Default Controls");
+                    else if (c.what == 19) // port 14501
+                    {
+                        if (!ps2xVib14501On())
+                            continue;
+                        label = ps2xPcTr("Vibration") + ": " + ps2xPcTr(ps2xGameOpt14501(1) ? "ON" : "OFF");
+                    }
                     else
                         label = ps2xPcTr("Japanese Confirm/Cancel Button") + ": " + ps2xPcTr(g_pcJpConfirm7931.load() ? "ON" : "OFF");
                     // L3 / R3: their button's picture first (the drawing has no label there)
                     const gfx::Texture2D *icon = (c.what == 12 || c.what == 13) ? padPic(c.what == 12 ? "LS" : "RS") : nullptr;
                     const float iconW = icon ? kCapH * 1.15f * static_cast<float>(icon->width) / static_cast<float>(std::max(1, icon->height)) + 3.0f : 0.0f;
                     float room = c.align == 2 ? c.x - leftEdge : c.align == 0 ? rightEdge - c.x : 2.0f * std::min(c.x - leftEdge, rightEdge - c.x);
-                    if (c.what == 17 || c.what == 18) // port 7946: bottom left, short of L3's label
+                    if (c.what == 17 || c.what == 18 || c.what == 19) // port 7946: bottom left, short of L3's label (port 14501: VIBRATION too)
                         room = std::min(room, 378.0f - c.x);
                     const float size = fit(label, kText, std::max(20.0f, room - iconW - (chosen && edit ? 24.0f : 0.0f)));
                     const float w = widthX(label, size), wAll = w + iconW;
@@ -22325,7 +23760,7 @@ void main()
                         g_pcHits.push_back({X(x0 - 16), Y(c.top - 3), X(x0 - 1), Y(c.top + 13), 12, -1, i, 0});
                         g_pcHits.push_back({X(x0 + wAll + 1), Y(c.top - 3), X(x0 + wAll + 16), Y(c.top + 13), 13, -1, i, 0});
                     }
-                    if (c.what >= 17)
+                    if (c.what >= 17 || ps2xCtlPadOnly14507()) // (port 14507: the keys are on the PC-style list)
                         continue;
                     // under it: its keyboard keys and mouse buttons (moving: forward, back, left, right)
                     std::vector<std::pair<int, std::string>> keys;
@@ -22422,6 +23857,16 @@ void main()
                         btn(ok, "  Keep      ");
                         btn(back, "  Put Back");
                     }
+                    else if (ps2xCtlPadOnly14507()) // port 14507: the pad's jobs only; L1 / R1 to the keyboard list
+                    {
+                        if (!look14510) // (port 14510: "L1 / R1  Page" is written bottom left)
+                            line.push_back({-1, ps2xPcTr(xboxC ? "LB / RB  Keyboard      " : "L1 / R1  Keyboard      ")});
+                        if (b != 16)
+                            btn(ok, b < 16 ? "  Change      " : "  Select      ");
+                        btn(back, "  Back");
+                        if (ps2xCtl14513On()) // port 14513: next to the others
+                            line.push_back({-1, ps2xPcTr(xboxC ? "      LB / RB  Page" : "      L1 / R1  Page")});
+                    }
                     else
                     {
                         btn(ok, b < 16 ? "  Change      " : "  Select      ");
@@ -22439,7 +23884,7 @@ void main()
                     const float size = total > maxW ? kSmall * maxW / total : kSmall;
                     const float k = size / kSmall;
                     float x = rightX;
-                    const gfx::Color navC{60, 52, 46, 255};
+                    const gfx::Color navC = ps2xCtl14513On() ? gfx::Color{0, 0, 0, 255} : gfx::Color{60, 52, 46, 255}; // (port 14513: black)
                     constexpr float v = 506.0f; // port 7945: bottom right (7931's setting is top right now)
                     for (size_t i = line.size(); i-- > 0;)
                     {
@@ -22465,6 +23910,13 @@ void main()
             }
             // the title on the tape, as the game's: "Controls - <page>", red arrows either side turn the page (L1 / R1 too)
             const int pageC = std::clamp(g_ctlPage7940.load(), 0, kCtlPages7940 - 1);
+            if (look14510) // port 14510: the controller page's title with < >, the page's name over the first line
+            {
+                header14510();
+                const std::string name = ps2xPcTr(ps2xCtl14513On() ? "Keyboard and Mouse" : kCtlPageNames7940[pageC]); // (port 14513: one page)
+                wordsU(name, 48.0f, ruleV(48.0f, 0) - 6.0f, fit(name, 10.0f, 300.0f), inkC, 0);
+            }
+            else
             {
                 const std::string title = ps2xPcTr("Controls") + " - " + ps2xPcTr(kCtlPageNames7940[pageC]);
                 const float size = fit(title, 12.0f, 150.0f);
@@ -22483,10 +23935,78 @@ void main()
             constexpr float kText = 10.0f, kIconH = 17.0f;
             bool waitPad = false;
             const int waiting = ps2xCtlWaiting7940(waitPad);
-            const int rowNow = std::clamp(g_ctlRow7940.load(), 0, kCtlDefaults7940);
+            const int rowNow = std::clamp(g_ctlRow7940.load(), 0, look14510 ? kCtlLines7940 - 1 : kCtlDefaults7940); // (port 14510: no DEFAULT CONTROLS line)
             const bool padSide = ps2xCtlPadSide7940();
             const bool blink = (ps2xPcSteadyNs() / 400'000'000ll) % 2 == 0;
-            for (int r = 0; r < kCtlLines7940; ++r)
+            // port 14513: the two lists side by side, each line its action's name and its keyboard / mouse keys; the
+            // chosen line marked along its whole length
+            const bool keys14513 = ps2xCtl14513On();
+            for (int c = 0; keys14513 && c < 2; ++c)
+                for (int r = 0; r < kCtlListRows14513; ++r)
+                {
+                    const int a = kCtlList14513[c][r];
+                    const float u0 = c ? 272.0f : 48.0f, uk = c ? 368.0f : 146.0f, u1 = c ? 486.0f : 262.0f;
+                    const bool chosen = c == std::clamp(g_ctlListCol14513.load(), 0, 1) && r == std::clamp(g_ctlRow7940.load(), 0, kCtlListRows14513 - 1);
+                    auto base = [&](float u) { return ruleV(u, r + 1) - 6.0f; };
+                    const float y0 = UY(ruleV(u0, r) + 2.0f), y1 = UY(ruleV(u1, r + 1));
+                    const bool over = waiting < 0 && overC(UX(u0), y0, UX(u1), y1);
+                    if (chosen)
+                        underline(u0, u1, r + 1, 1.6f, chosenC);
+                    else if (over)
+                        underline(u0, u1, r + 1, 1.0f, hoverC);
+                    g_pcHits.push_back({UX(u0), y0, UX(u1 - 14), y1, 6, c, r, pageC});
+                    g_pcHits.push_back({UX(u1 - 14), y0, UX(u1), y1, 7, c, r, pageC});
+                    const std::string label = ps2xPcTr(ps2xCtlLabel7940(a));
+                    wordsU(label, u0, base(u0), fit(label, kText, uk - u0 - 4), chosen ? chosenC : over ? overInkC : inkC, 0);
+                    wordsU("+", u1 - 6, base(u1 - 6), kText, chosen ? chosenC : greyC, 1);
+                    if (waiting == a && !waitPad)
+                    {
+                        if (blink)
+                        {
+                            const std::string p = ps2xPcTr("Press a key");
+                            wordsU(p, uk, base(uk), fit(p, 9.0f, u1 - uk - 16), chosenC, 0);
+                        }
+                        continue;
+                    }
+                    const std::vector<std::string> names = ps2xCtlNames7940(a, false);
+                    if (names.empty())
+                    {
+                        wordsU("-", uk + 3, base(uk + 3), kText, greyC, 0);
+                        continue;
+                    }
+                    float u = uk;
+                    const float room = u1 - 15;
+                    for (const std::string &n : names)
+                    {
+                        const gfx::Texture2D *t = keyPic(n);
+                        if (t)
+                        {
+                            const float hPx = kIconH * pyu;
+                            const float w = hPx * static_cast<float>(t->width) / static_cast<float>(std::max(1, t->height)) / pxu;
+                            if (u + w > room)
+                            {
+                                wordsU("...", u, base(u), kText, inkC, 0);
+                                break;
+                            }
+                            const float mid = UY(base(u + w * 0.5f) - 3.5f);
+                            s_picq[t->id].quad(UX(u), mid - hPx * 0.5f, UX(u + w), mid + hPx * 0.5f, w4, 0.0f, 0.0f, 1.0f, 1.0f);
+                            u += w + 2.5f;
+                        }
+                        else
+                        {
+                            const std::string word = shortName(n);
+                            const float w = widthU(word, 9.0f);
+                            if (u + w > room)
+                            {
+                                wordsU("...", u, base(u), kText, inkC, 0);
+                                break;
+                            }
+                            wordsU(word, u, base(u), 9.0f, chosenC, 0);
+                            u += w + 6.0f;
+                        }
+                    }
+                }
+            for (int r = 0; !keys14513 && r < kCtlLines7940; ++r)
             {
                 const int a = kCtlRows7940[pageC][r];
                 const bool chosenRow = r == rowNow;
@@ -22495,9 +24015,9 @@ void main()
                     const std::string label = ps2xPcTr(ps2xCtlLabel7940(a));
                     wordsU(label, kLabelU, base(kLabelU), fit(label, kText, kLabelEnd - kLabelU), chosenRow ? chosenC : inkC, 0);
                 }
-                for (int side = 0; side < 2; ++side)
+                for (int side = 0; side < (look14510 ? 1 : 2); ++side) // (port 14510: the keys only, across both columns' room)
                 {
-                    const float u0 = side ? kPadU0 : kKeyU0, u1 = side ? kPadU1 : kKeyU1;
+                    const float u0 = side ? kPadU0 : kKeyU0, u1 = side || look14510 ? kPadU1 : kKeyU1;
                     const bool pad = side == 1;
                     const float y0 = UY(ruleV(u0, r) + 2.0f), y1 = UY(ruleV(u1, r + 1));
                     if (pad && !ps2xCtlHasPad7940(a)) // moving and the right stick: the keyboard only
@@ -22563,7 +24083,8 @@ void main()
                 }
             }
             // under the last line: DEFAULT CONTROLS (pressed twice: the second press within 4 s puts them back) on the
-            // left, 7931's JAPANESE CONFIRM/CANCEL BUTTON on the right (port 7941)
+            // left, 7931's JAPANESE CONFIRM/CANCEL BUTTON on the right (port 7941). Port 14510: not on the list pages
+            if (!look14510)
             {
                 const int r = kCtlDefaults7940;
                 auto base = [&](float u) { return std::min(506.0f, ruleV(u, r) + 19.0f); };
@@ -22635,9 +24156,65 @@ void main()
                         if (ok != 1 && back != 1)
                             btn(1, "  Clear      ");
                     }
-                    btn(back, xboxC ? "  Back      LB / RB  Page" : "  Back      L1 / R1  Page");
+                    if (look14510) // (port 14510: "L1 / R1  Page" is written bottom left)
+                        btn(back, "  Back");
+                    if (ps2xCtl14513On()) // port 14513: next to the others, bottom right
+                        line.push_back({-1, ps2xPcTr(xboxC ? "      LB / RB  Page" : "      L1 / R1  Page")});
+                    else
+                        btn(back, xboxC ? "  Back      LB / RB  Page" : "  Back      L1 / R1  Page");
                 }
                 constexpr float kSmall = 8.0f, kSym = 9.0f;
+                if (ps2xCtl14513On()) // port 14513: bottom right in black, where the controller page has it (910 x 512 units)
+                {
+                    auto X = [&](float x) { return picX + (wide7942 ? x / 910.0f : (x - 114.0f) / 682.0f) * picW; };
+                    auto Y = [&](float v) { return picY + v / 512.0f * picH; };
+                    auto measureX = [&](const std::string &t, float sc)
+                    {
+                        quads.clear();
+                        ps2xfont::Layout(t, 0.0f, 0.0f, sc, quads);
+                        return quads.empty() ? ps2xfont::Measure(t, sc) : quads.back().x0 * 0.88f + (quads.back().x1 - quads.back().x0);
+                    };
+                    auto wordsX = [&](const std::string &t, float x, float v, float size, gfx::Color c)
+                    {
+                        const float sc = glyph(size);
+                        const float w = measureX(t, sc);
+                        const float px = std::floor(X(x) - w);
+                        quads.clear();
+                        ps2xfont::Layout(t, 0.0f, std::floor(Y(v)), sc, quads);
+                        const gfx::Color c4[4] = {c, c, c, c};
+                        const float bold = std::max(0.5f, 0.06f * sc);
+                        for (const auto &q : quads)
+                        {
+                            const float x0 = px + q.x0 * 0.88f;
+                            text.quad(x0, q.y0, x0 + (q.x1 - q.x0), q.y1, c4, q.u0, q.v0, q.u1, q.v1);
+                            text.quad(x0 + bold, q.y0, x0 + bold + (q.x1 - q.x0), q.y1, c4, q.u0, q.v0, q.u1, q.v1);
+                        }
+                        return w / pyu;
+                    };
+                    const float rightX = (wide7942 ? 860.0f : 790.0f) - 10.0f, maxW = rightX - 420.0f;
+                    float total = 0;
+                    for (const Piece &p : line)
+                        total += p.cell < 0 ? measureX(p.word, glyph(kSmall)) / pyu : kSym;
+                    const float size = total > maxW ? kSmall * maxW / total : kSmall;
+                    const float k = size / kSmall;
+                    float x = rightX;
+                    const gfx::Color black{0, 0, 0, 255};
+                    constexpr float v = 506.0f;
+                    for (size_t i = line.size(); i-- > 0;)
+                    {
+                        if (line[i].cell < 0)
+                        {
+                            x -= wordsX(line[i].word, x, v, size, black);
+                            continue;
+                        }
+                        const float sy = kSym * k;
+                        const float t0 = static_cast<float>(line[i].cell) / static_cast<float>(ps2xpaper::kBtnCells), t1 = static_cast<float>(line[i].cell + 1) / static_cast<float>(ps2xpaper::kBtnCells);
+                        const gfx::Color c4[4] = {black, black, black, black};
+                        iconq.quad(X(x - sy), Y(v - 3.0f * k - sy * 0.5f), X(x), Y(v - 3.0f * k + sy * 0.5f), c4, t0, 0.0f, t1, 1.0f);
+                        x -= sy;
+                    }
+                    line.clear(); // (drawn: the old place below draws nothing)
+                }
                 float total = 0; // the whole line's width (units): kept inside the paper
                 for (const Piece &p : line)
                     total += p.cell < 0 ? widthU(p.word, kSmall) : kSym;
@@ -22929,6 +24506,13 @@ void main()
         bool pad;
         if (ps2xCtlWaiting7940(pad) >= 0)
             return;
+        if (ps2xCtlLook14510On() && app::IsMouseButtonPressed(app::MOUSE_BUTTON_LEFT)) // port 14510: the title's < >, every page
+            for (const PcHit &h : g_pcHits)
+                if ((h.kind == 4 || h.kind == 5) && m.x >= h.x0 && m.x <= h.x1 && m.y >= h.y0 && m.y <= h.y1)
+                {
+                    ps2xCtlTurn7940(h.kind == 5 ? 1 : -1);
+                    return;
+                }
         if (ps2xCtlPic7944())
         {
             ps2xCtlMouse7944(rdram, m, moved);
@@ -22944,7 +24528,12 @@ void main()
             if (hit->line != g_ctlRow7940.load() || (hit->kind != 8 && hit->col != g_ctlCol7940.load()))
                 g_ctlResetAsk7940 = 0;
             g_ctlRow7940 = hit->line;
-            if (hit->kind != 8)
+            if (ps2xCtlKeysPage14513() && (hit->kind == 6 || hit->kind == 7)) // port 14513: col = the list
+            {
+                g_ctlListCol14513 = hit->col;
+                g_ctlCol7940 = 0;
+            }
+            else if (hit->kind != 8)
                 g_ctlCol7940 = hit->col;
             else
                 g_ctlCol7940 = 0; // (port 7941: DEFAULT CONTROLS is the line's left side, 7931's setting its right)
@@ -28518,6 +30107,10 @@ void main()
         s_shownValid7626 = false;
         static bool s_shown3D8131 = true; // port 8131: whether that picture had the game's 3D
         s_shown3D8131 = g_lastShown3D8131;
+        static bool s_shownItem9200 = false; // port 9200: whether that picture had the item viewer's item
+        s_shownItem9200 = g_lastShownItem9200;
+        g_lastShownItem9200 = false; // (set again below if this frame draws the item viewer)
+        static gfx::RenderTexture2D s_noItem9200{}; // port 9200: this frame's picture just before the item went on
         if (on7626 && g.target.id && g.targetW == w && g.targetH == h && snap4879PendingFlip7626() != 0u)
         {
             if (!s_shown7626.id || s_shown7626.texture.width != w || s_shown7626.texture.height != h)
@@ -29064,6 +30657,30 @@ void main()
             // stayed empty. The page's picture is now scaled into the still whatever its size (the game samples the
             // whole page, as on the PS2). PS2X_7307_OFF=1: same size only, as before
             static const bool s_off7307 = [] { const char *e = std::getenv("PS2X_7307_OFF"); return e && e[0] == '1'; }();
+            // port 14100: a new door wipe asked for: the last door's still under its key goes first (not one already
+            // made for this ask: the request can be taken in the same picture the ask is first seen in)
+            static uint64_t s_madeWipe14100 = 0; // the ask flip (7620) the wipe key's still was last made for
+            if (on14100() && on7622())
+            {
+                static uint64_t s_ask14100 = 0;
+                static unsigned long long s_dropped14100 = 0ull;
+                const uint64_t ask = g_wipeFlip7622.load(std::memory_order_acquire);
+                if (ask != 0u && ask != s_ask14100)
+                {
+                    s_ask14100 = ask;
+                    const auto it = s_still.find(g_wipeKey7622.load(std::memory_order_relaxed));
+                    if (it != s_still.end() && s_madeWipe14100 < ask)
+                    {
+                        if (it->second.id != 0u)
+                            gfx::UnloadRenderTexture(it->second);
+                        s_still.erase(it);
+                        gfx::rlEnableFramebuffer(g.target.id); // (raylib's unload binds the default buffer: the target back)
+                        if (++s_dropped14100 <= 20ull)
+                            std::fprintf(stderr, "[ui2d] port 14100: door wipe asked at flip %llu: the last door's still let go (%llu so far)\n",
+                                         static_cast<unsigned long long>(ask), s_dropped14100);
+                    }
+                }
+            }
             for (const Snap4833Req &q : snap4833Take())
             {
                 unsigned from = 0;
@@ -29128,6 +30745,22 @@ void main()
                     if (s_logs7626++ < 60)
                         std::fprintf(stderr, "[ui2d] port 7626: wipe still 0x%X asked at flip %llu: the picture on screen (window frame flip %llu)\n", q.key,
                                      static_cast<unsigned long long>(q.flip7620), static_cast<unsigned long long>(ui.frame ? ui.frame->flipNo : 0u));
+                }
+                // port 9200 (12-14: the item showed in STATUS again): the game also opens the inventory straight
+                // from the 3D pickup screen (PICKUPS IN 3D), and the picture on screen (7626) was then the pickup screen
+                // with the item over the room, so the item became the STATUS picture. 8131 only covered menus (no 3D).
+                // When that picture had the item viewer's item, the still is the same picture from just before the item
+                // and its dark panel were drawn: the room. PS2X_9200_OFF=1: as 8131
+                if (use7620 && q.pause8131 && on9200() && s_shownItem9200 && s_noItem9200.id &&
+                    s_noItem9200.texture.width == w && s_noItem9200.texture.height == h)
+                {
+                    from = s_noItem9200.id;
+                    fromW = w;
+                    fromH = h;
+                    static int s_logs9200 = 0;
+                    if (s_logs9200++ < 20)
+                        std::fprintf(stderr, "[ui2d] port 9200: pause still 0x%X asked at flip %llu over the pickup screen: the picture without the item\n",
+                                     q.key, static_cast<unsigned long long>(q.flip7620));
                 }
                 if (use7620 && on7624 && from == 0u && kKeepBuffer && ui.frame)
                 {
@@ -29239,6 +30872,8 @@ void main()
                     rt = s_on5906 ? fxTarget5604(w, h) : gfx::LoadRenderTexture(w, h); // (port 5906: no depth buffer)
                 if (rt.id == 0u)
                     continue;
+                if (q.flip7620 != 0u && !q.pause8131 && q.key == g_wipeKey7622.load(std::memory_order_relaxed))
+                    s_madeWipe14100 = std::max(s_madeWipe14100, q.flip7620); // port 14100
                 if (fromW == w && fromH == h)
                     librwBlitPicture(from, rt.id, w, h);
                 else // port 7307: the page's picture had another size: scaled into the still
@@ -30553,6 +32188,18 @@ void main()
                 const float ref = kAlphaRefOld ? -1.0f : 63.0f / 128.0f;
                 SetShaderValue(g.shader, g.locAlphaRef, &ref, gfx::SHADER_UNIFORM_FLOAT);
             }
+            { // port 11700: AMBIENT OCCLUSION's switch for the lit shader (its ambient share in the alpha), every frame
+                static const int locAo11700 = gfx::GetShaderLocation(g.shader, "uAo11700");
+                const int ao11700 = ps2xAo11700Wanted() ? 1 : 0;
+                if (locAo11700 >= 0)
+                    SetShaderValue(g.shader, locAo11700, &ao11700, gfx::SHADER_UNIFORM_INT);
+            }
+            { // port 11790: the fog per pixel while the fog volume runs, every frame
+                static const int locFogPix11790 = gfx::GetShaderLocation(g.shader, "uFogPix11790");
+                const int fogPix11790 = ps2xVol11790FogPerPixel() ? 1 : 0;
+                if (locFogPix11790 >= 0)
+                    SetShaderValue(g.shader, locFogPix11790, &fogPix11790, gfx::SHADER_UNIFORM_INT);
+            }
             g.levelAlphaRef = -1; // sho patch 0237
             // sho-decomp-clean port 2101: PS2X_LIBRW_DRAW=1: librw draws the levels and models (below, after the models)
             const bool librwDraws = ps2xLibrwDrawOn();
@@ -30609,6 +32256,123 @@ void main()
                 sc.levelSeeFogOn = g.modelStats.lastFogOn;
                 sc.levelSeeFogColourSet = g.modelStats.lastFogColourSet;
                 sc.levelSeeFogColour = g.modelStats.lastFogColour;
+                if (ps2xSfx11710Wanted() && g.target.id != 0 && g.target.depth.id != 0) // port 11700 / 11710: the picture the scene effects shade
+                {
+                    // port 11710: their camera. g.fxProj has the view in it (world -> clip, 0177); the passes work out
+                    // distances and normals in camera space, so they get the projection alone (the same depth, by
+                    // construction) and the world's up (Y, signed so the camera's up has it positive) in camera space
+                    const float vw11710 = cam.viewWindow[0], vh11710 = cam.viewWindow[1];
+                    if (vw11710 > 0.0f && vh11710 > 0.0f && g.fxFar > g.fxNear && g.fxNear > 0.0f)
+                    {
+                        const float n = g.fxNear, f = g.fxFar;
+                        float p[16] = {};
+                        p[0] = (g_librwPreviewMirror.load() ? -1.0f : 1.0f) / vw11710;
+                        p[5] = 1.0f / vh11710;
+                        p[10] = (f + n) / (f - n);
+                        p[11] = 1.0f;
+                        p[14] = -2.0f * f * n / (f - n);
+                        std::memcpy(sc.camProj11710, p, sizeof sc.camProj11710);
+                        const float s11710 = cam.up[1] < 0.0f ? -1.0f : 1.0f;
+                        sc.up11710[0] = s11710 * cam.right[1];
+                        sc.up11710[1] = s11710 * cam.up[1];
+                        sc.up11710[2] = s11710 * cam.at[1];
+                        { // port 11790: the fog volume's camera: world -> camera space, the rows of g.fxProj (world ->
+                          // clip) over this projection's (x / p0, y / p5, and its w row = the camera's z), so the
+                          // volume's world and torch fit the passes' distances exactly (the mirroring too)
+                            const gfx::Matrix &q11790 = g.fxProj;
+                            const float r11790[12] = {q11790.m0 / p[0], q11790.m4 / p[0], q11790.m8 / p[0], q11790.m12 / p[0],
+                                                      q11790.m1 / p[5], q11790.m5 / p[5], q11790.m9 / p[5], q11790.m13 / p[5],
+                                                      q11790.m3, q11790.m7, q11790.m11, q11790.m15};
+                            std::memcpy(sc.view11790, r11790, sizeof sc.view11790);
+                            for (int k = 0; k < 3; ++k)
+                            {
+                                sc.torchPos11790[k] = r11790[4 * k] * cam.torchPos[0] + r11790[4 * k + 1] * cam.torchPos[1] +
+                                                      r11790[4 * k + 2] * cam.torchPos[2] + r11790[4 * k + 3];
+                                sc.torchDir11790[k] = r11790[4 * k] * cam.torchDir[0] + r11790[4 * k + 1] * cam.torchDir[1] +
+                                                      r11790[4 * k + 2] * cam.torchDir[2];
+                            }
+                            sc.torch11790 = cam.torch && g.torchMode != 0 ? 1 : 0;
+                            sc.torchCos11790 = cam.torchCosOuter;
+                            std::memcpy(sc.torchColor11790, cam.torchColor, sizeof sc.torchColor11790);
+                            const uint32_t fc11790 = s_blackCheck.fogColour;
+                            sc.fogColour11790[0] = static_cast<float>(fc11790 & 0xFFu) / 255.0f;
+                            sc.fogColour11790[1] = static_cast<float>((fc11790 >> 8) & 0xFFu) / 255.0f;
+                            sc.fogColour11790[2] = static_cast<float>((fc11790 >> 16) & 0xFFu) / 255.0f;
+                            sc.outdoor11790 = g_outdoor11790.load();
+                            static const auto s_t0_11790 = std::chrono::steady_clock::now();
+                            sc.time11790 = std::chrono::duration<float>(std::chrono::steady_clock::now() - s_t0_11790).count();
+                            // port 11791: the room's weather: the room the main camera last drew (6004) and outdoors as the game says
+                            sc.weather11791 = ps2xWeather11791Wanted() ? ps2xWeather11791ForRoom(ps2xLibrwPreviewZone6004().c_str(), sc.outdoor11790) : 0;
+                            // port 12315: Travis for the weather to land on: the nearest skinned model with the player's
+                            // light group (4), his box in the world (every 8th vertex) and his matrix's axes
+                            if (sc.weather11791 != 0 && ps2xWeather12315TravisWanted())
+                            {
+                                float camW12315[3];
+                                for (int k = 0; k < 3; ++k) // (the camera in the world: the rows' transpose times -t)
+                                    camW12315[k] = -(r11790[k] * r11790[3] + r11790[4 + k] * r11790[7] + r11790[8 + k] * r11790[11]);
+                                const Ps2xLibrwPreviewModel *tr12315 = nullptr;
+                                float best12315 = 1e30f;
+                                for (const Ps2xLibrwPreviewModel &pm : g.frameModels)
+                                {
+                                    if (!pm.character || pm.offscreen || pm.mirrored || !pm.mesh || (pm.lightMask & 4u) == 0u)
+                                        continue;
+                                    const float dx = pm.m[12] - camW12315[0], dy = pm.m[13] - camW12315[1], dz = pm.m[14] - camW12315[2];
+                                    const float d2 = dx * dx + dy * dy + dz * dz;
+                                    if (d2 < best12315)
+                                        best12315 = d2, tr12315 = &pm;
+                                }
+                                float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+                                if (tr12315)
+                                {
+                                    const Ps2xLibrwPreviewModel &pm = *tr12315;
+                                    const auto add = [&](float x, float y, float z)
+                                    {
+                                        const float v[3] = {x, y, z};
+                                        for (int k = 0; k < 3; ++k)
+                                        {
+                                            lo[k] = std::min(lo[k], v[k]);
+                                            hi[k] = std::max(hi[k], v[k]);
+                                        }
+                                    };
+                                    if (!pm.posed.empty()) // (already in the world)
+                                    {
+                                        for (const std::vector<float> &v : pm.posed)
+                                            for (size_t i = 0; i + 2 < v.size(); i += 24)
+                                                add(v[i], v[i + 1], v[i + 2]);
+                                    }
+                                    else
+                                        for (const Ps2xLibrwPreviewMesh &me : pm.mesh->meshes)
+                                            for (size_t i = 0; i + 2 < me.pos.size(); i += 24)
+                                            {
+                                                const float x = me.pos[i], y = me.pos[i + 1], z = me.pos[i + 2];
+                                                add(pm.m[0] * x + pm.m[4] * y + pm.m[8] * z + pm.m[12], pm.m[1] * x + pm.m[5] * y + pm.m[9] * z + pm.m[13],
+                                                    pm.m[2] * x + pm.m[6] * y + pm.m[10] * z + pm.m[14]);
+                                            }
+                                }
+                                const bool on12315 = tr12315 && lo[0] <= hi[0] && hi[0] - lo[0] < 4.0f && hi[1] - lo[1] < 4.0f && hi[2] - lo[2] < 4.0f;
+                                // (his matrix's place when it is in or near his box, so what lands rides with him; else the box's middle)
+                                float pos12315[3] = {0.0f, 0.0f, 0.0f};
+                                if (on12315)
+                                {
+                                    bool near12315 = true;
+                                    for (int k = 0; k < 3; ++k)
+                                        near12315 = near12315 && tr12315->m[12 + k] > lo[k] - 1.0f && tr12315->m[12 + k] < hi[k] + 1.0f;
+                                    for (int k = 0; k < 3; ++k)
+                                        pos12315[k] = near12315 ? tr12315->m[12 + k] : 0.5f * (lo[k] + hi[k]);
+                                }
+                                const float axes12315[9] = {tr12315 ? tr12315->m[0] : 1.0f, tr12315 ? tr12315->m[1] : 0.0f, tr12315 ? tr12315->m[2] : 0.0f,
+                                                            tr12315 ? tr12315->m[8] : 0.0f, tr12315 ? tr12315->m[9] : 0.0f, tr12315 ? tr12315->m[10] : 1.0f,
+                                                            0.0f, 0.0f, 0.0f};
+                                ps2xWeather12315SetTravis(pos12315, axes12315, lo, hi, on12315 ? 1 : 0);
+                            }
+                        }
+                    }
+                    sc.aoFbo11700 = g.target.id;
+                    sc.aoColor11700 = g.target.texture.id;
+                    sc.aoDepth11700 = g.target.depth.id;
+                    sc.aoW11700 = g.target.texture.width;
+                    sc.aoH11700 = g.target.texture.height;
+                }
                 Ps2xLibrwDrawStats st;
                 split4419 = k4419 && std::any_of(g.frameModels.begin(), g.frameModels.end(),
                                                  [](const Ps2xLibrwPreviewModel &pm) { return pm.alphaPass4418; });
@@ -31826,6 +33590,19 @@ void main()
             g.hazeDrawn = 0; // sho patch 0177
             g.fxPrevValid = false;
         }
+        // port 11730: COLOR GRADING (the scene effects base's final pass), over the 3D and the game's own screen effects,
+        // before the item viewer and the 2D (they keep their colours)
+        if (g.drawn && game3D && g.target.id != 0 && ps2xSfx11710FinalWanted())
+        {
+            gfx::rlDrawRenderBatchActive();
+            Ps2xSfx11710Frame f11730{};
+            f11730.fbo = g.target.id;
+            f11730.color = g.target.texture.id;
+            f11730.depth = g.target.depth.id;
+            f11730.w = g.target.texture.width;
+            f11730.h = g.target.texture.height;
+            ps2xSfx11710RunFinal(&f11730, [](const char *name) -> void * { return reinterpret_cast<void *>(ps2x::glw::proc(name)); });
+        }
         librwBlackStep(w, h, 5); // sho patch 0199: the screen effects
         // sho patch 0252: the item viewer's models (the examine view's item), after the 3D and its effects
         if (g.screenOn && game3D && !g.screenModels.empty() && g_librwLayerOn[kLayerItems].load())
@@ -31835,6 +33612,23 @@ void main()
             // +0x253 x the fade) and only then the item (DrawModelView_1B4718, depth-only clear), so on the PS2 the panel
             // is under the item. librw drew every 2D call made after the frame's 3D over the item. Now those made before
             // the item viewer's update are drawn here, under its model.
+            // port 9200: the picture as it is before the pickup screen's panel and item go on (the room behind), kept
+            // for a STATUS still the game asks for while this screen is up (see the 4833 stills below)
+            if (on9200() && g.target.id)
+            {
+                if (!s_noItem9200.id || s_noItem9200.texture.width != w || s_noItem9200.texture.height != h)
+                {
+                    if (s_noItem9200.id)
+                        gfx::UnloadRenderTexture(s_noItem9200);
+                    s_noItem9200 = fxTarget5604(w, h); // (no depth buffer: only copied into and from)
+                }
+                if (s_noItem9200.id)
+                {
+                    librwBlitPicture(g.target.id, s_noItem9200.id, w, h);
+                    gfx::rlEnableFramebuffer(g.target.id); // (the blit leaves the default buffer bound: the target back)
+                    g_lastShownItem9200 = true;
+                }
+            }
             bool under7001 = false;
             if (ui.frame)
                 for (const Ps2xUi2DDraw &d : ui.frame->draws)
@@ -35332,6 +37126,16 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
             ctx->pc = fallthroughPc;
             return true;
         }
+        if (targetPc == 0x1B2650u && sourcePc == 0x1AEAB8u) // port 14500: the screen that opens (as the lookups above left a1)
+        {
+            ps2xScreenOpens14500(rdram, getRegU32(ctx, 5));
+            { // port 14507: CONTROLS opens on the controller page
+                const uint32_t n14507 = getRegU32(ctx, 5);
+                if (ps2xCtlPages14507On() && n14507 != 0u && ps2xRamOff9711(n14507) + 0x40u <= g_ps2xRamBytes9711 &&
+                    ps2xGuestStringIs(rdram, n14507, "pc_controls_screen"))
+                    g_ctlPcPage14507 = false;
+            }
+        }
     }
     // sho patch 0160: FLASHLIGHT = PSP -- the PS2's own torch spot (func_00143430 draws the lit world again with the
     // torch texture, blended dest x (1 + texture)) isn't drawn: the PSP's light (added on, gs_gpu_shaders.inc) is
@@ -35810,6 +37614,14 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
     {
         void ps2xFeedPad7647(uint32_t pad);
         ps2xFeedPad7647(getRegU32(ctx, 4));
+    }
+    if (isCall && (targetPc == 0x1D6B40u || targetPc == 0x1D6A78u)) // port 12315: the game's logic paused / runs (the weather holds)
+        ps2xWeather12315SetPaused(targetPc == 0x1D6B40u ? 1 : 0);
+    if (isCall && targetPc == 0x1D6A78u) // port 13409: the kill counts for RAIN COLOUR KILLS (melee, gun, fist: stats 0..2)
+    {
+        float k13409[3] = {};
+        std::memcpy(k13409, rdram + 0x6BF9A0u, sizeof k13409);
+        ps2xRainColour13409SetKills(k13409[0] + k13409[1] + k13409[2]);
     }
     if (isCall && (targetPc == 0x1F36B8u || targetPc == 0x1F3648u)) // port 7900: the memory card lines say save data
     {

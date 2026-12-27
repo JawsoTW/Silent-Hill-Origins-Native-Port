@@ -56,6 +56,8 @@ namespace ps2x::glgpu { bool running(); const char *driverName(); } // port 8111
 #include "native/ps2x_stall_8153.h"    // port 8153
 #include "native/ps2x_seam_10801.h" // port 10801
 #include "native/ps2x_weld_10808.h" // port 10808
+#include "native/ps2x_ao_11700.h" // port 11700: AMBIENT OCCLUSION (plain C)
+#include "native/ps2x_scenefx_11710.h" // port 11710: the scene effects base (plain C)
 // port 8153: the window's drawing marked for ps2x_stall_8153 (a stretch stuck past 100 ms pauses the game's time)
 struct Draw8153
 {
@@ -1866,6 +1868,28 @@ bool litReady(const Ps2xLibrwDrawScene &scene)
     return g_cur != nullptr;
 }
 
+// port 10544 (12-23/24, DIRECTX 9: Travis invisible in the boss fights and torch rooms, the mother see-through
+// or gone; 10540 / 10543, Ally runs 057 / 058: his draws' u_world all zero on DIRECTX 9, the identity on OpenGL): our
+// copies of values into a lit program (copyAll from the preview's program, 8151's early twin, 8162's light picture
+// twin, and the matrices of 2104's slots) also copy u_world, behind librw's back. librw sends u_world only when its
+// own value changed since it last sent it into that program (gl3::Shader::serialNums), so a copied-in u_world stays
+// until the world changes. The preview's program holds the identity on OpenGL (no harm there), all zero on DIRECTX 9
+// (nothing there sets it), so every mesh with the same world as before the copy (posed characters: the identity) went
+// out with a zero matrix: no pixels. Now after each such copy librw's record for u_world in that program is marked
+// unsent, so the next draw sends librw's own (right) u_world again; every renderer the same. PS2X_10544_OFF=1: as before
+void forgetWorld10544(gl3::Shader *sh)
+{
+    static const bool off = [] {
+        const char *e = std::getenv("PS2X_10544_OFF");
+        const bool v = e && e[0] == '1';
+        std::fprintf(stderr, "[librw draw] port 10544: copied values never leave a lit program's world matrix behind %s\n", v ? "(off: PS2X_10544_OFF=1)" : "(on)");
+        return v;
+    }();
+    static const int uw = gl3::findUniform("u_world");
+    if (!off && sh && uw >= 0 && uw < sh->numUniforms)
+        sh->serialNums[uw] = ~0u;
+}
+
 // every value as the preview's program holds it now (ours is made current)
 void copyAll(LitShader &L, GLuint host)
 {
@@ -1888,6 +1912,7 @@ void copyAll(LitShader &L, GLuint host)
         default: break;
         }
     }
+    forgetWorld10544(L.shader); // port 10544
     for (auto &s : L.slots)
         s.second.dirty = false;
     L.fullCopy = false;
@@ -1918,6 +1943,8 @@ void applySlots(LitShader &L)
         case 100: glUniformMatrix4fv(s.mine, s.count, GL_FALSE, f); break;
         default: break;
         }
+        if (s.type == 100)
+            forgetWorld10544(L.shader); // port 10544
     }
 }
 
@@ -3630,6 +3657,7 @@ void sync8162(LitShader &from, LitShader &to, GLuint host)
         default: break;
         }
     }
+    forgetWorld10544(to.shader); // port 10544
 }
 
 // the early program, with every value the scene's program holds now (once a scene)
@@ -3701,6 +3729,7 @@ LitShader *early8151()
             default: break;
             }
         }
+        forgetWorld10544(E->shader); // port 10544
         g_cur->shader->use();
     }
     return E;
@@ -6393,6 +6422,24 @@ bool ps2xLibrwDrawScene(const Ps2xLibrwDrawScene &scene, Ps2xLibrwDrawStats &sta
                     st.gsFix = 0x80u;
                     st.noDual = depthOnly;
                     st.d = md;
+                    // port 10547 (12-25, the hospital boss see-through for a moment in the cutscene; 10546, Ally runs
+                    // 075 / 076: the game's camera-near fade takes her from 255 to only 251 for ~0.2 s, the same on DIRECTX 9
+                    // and OpenGL): a mesh whose texture alpha is its shine's strength (alphaIsEnvMask, 4413's; drawn solid
+                    // with d.envMask = 1) came on this list without it, so the shader took that shine mask as how see-through
+                    // it is (c.a = t.a x fade). The GS blends a fade by FIX alone (C = FIX), never by the texture's alpha.
+                    // Now its envMask is kept here as in its solid draw: the fade's strength only, 98% solid at 251.
+                    // PS2X_10547_OFF=1: as before
+                    static const bool off10547 = envFlag("PS2X_10547_OFF", false);
+                    if (!off10547 && m.alphaIsEnvMask)
+                    {
+                        st.d.envMask = 1;
+                        static int said10547 = 0;
+                        if (said10547 < 20 && !depthOnly)
+                        {
+                            ++said10547;
+                            std::fprintf(stderr, "[librw draw] port 10547: %s faded by the game: its shine mask not taken as see-through\n", m.texture.c_str());
+                        }
+                    }
                     st.d.prelit = posed ? lightMode(m) : worldPrelit(m);
                     static const bool off7204s = envFlag("PS2X_7204_OFF", false); // port 7204 (below)
                     if (!posed && st.d.prelit == 2 && !off7204s && item7203(scene, pm))
@@ -6639,6 +6686,37 @@ bool ps2xLibrwDrawScene(const Ps2xLibrwDrawScene &scene, Ps2xLibrwDrawStats &sta
                 std::fprintf(stderr, "[fixes] port 7501: model texture '%s' soft edges blended as the GS does (cut %.3f)\n",
                              s.m->texture.c_str(), cut7501);
             }
+    }
+    // port 11700 / 11710: the scene effects (AMBIENT OCCLUSION, REFLECTIONS), once the solid meshes are all in the
+    // picture and its depth, before the see-through ones (smoke, glows, the torch's beam, glass) and everything drawn
+    // after them, which they never touch. Not for the alpha pass's own part (4419: drawn later the same frame). librw
+    // sets its own state again after them
+    if (scene.seePart4419 != 2 && scene.aoFbo11700 != 0u && ps2xSfx11710Wanted())
+    {
+        Ps2xSfx11710Frame f11710{};
+        f11710.fbo = scene.aoFbo11700;
+        f11710.color = scene.aoColor11700;
+        f11710.depth = scene.aoDepth11700;
+        f11710.w = scene.aoW11700;
+        f11710.h = scene.aoH11700;
+        std::memcpy(f11710.proj, scene.camProj11710, sizeof f11710.proj);
+        std::memcpy(f11710.up, scene.up11710, sizeof f11710.up);
+        std::memcpy(f11710.fog, scene.sceneFog, sizeof f11710.fog);
+        std::memcpy(f11710.view, scene.view11790, sizeof f11710.view); // port 11790: the fog volume's
+        f11710.torchOn = scene.torch11790;
+        std::memcpy(f11710.torchPos, scene.torchPos11790, sizeof f11710.torchPos);
+        std::memcpy(f11710.torchDir, scene.torchDir11790, sizeof f11710.torchDir);
+        f11710.torchCos = scene.torchCos11790;
+        std::memcpy(f11710.torchColor, scene.torchColor11790, sizeof f11710.torchColor);
+        std::memcpy(f11710.fogColor, scene.fogColour11790, sizeof f11710.fogColor);
+        f11710.outdoor = scene.outdoor11790;
+        f11710.time = scene.time11790;
+        f11710.weather = scene.weather11791; // port 11791
+        if (ps2xSfx11710Run(&f11710, &ps2x::glw::proc))
+        {
+            gl3::ps2xForgetGlState();
+            glBindVertexArray(vao);
+        }
     }
 
     // the see-through ones, farthest first, blended over what's drawn, not writing depth

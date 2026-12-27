@@ -1,5 +1,6 @@
 // port 8501: RENDERER VULKAN, native: device, swapchain, frames, memory, streams, uploads, pipeline cache (ps2x_vk.h).
 #include "ps2x_vk.h"
+#include "../native/ps2x_hdr_11792.h" // port 11792: HDR OUTPUT
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 #include <algorithm>
@@ -89,6 +90,18 @@ struct State
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     VkFormat format = VK_FORMAT_B8G8R8A8_UNORM;
     VkColorSpaceKHR colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    // port 11792: HDR OUTPUT: the window's HDR10 format (UNDEFINED: the screen offers none); hdr11792 = the swapchain
+    // is HDR10 now: the game draws into hdrPic11792 (the 8-bit window picture, format above) and endFrame turns it
+    // into HDR10 in the window; the pass's objects (made once, the first time HDR is wanted)
+    VkFormat hdrFormat11792 = VK_FORMAT_UNDEFINED;
+    bool hdr11792 = false, hdrFailed11792 = false;
+    Image hdrPic11792;
+    VkSampler hdrSampler11792 = VK_NULL_HANDLE;
+    VkDescriptorSetLayout hdrDsl11792 = VK_NULL_HANDLE;
+    VkDescriptorPool hdrPool11792 = VK_NULL_HANDLE;
+    VkDescriptorSet hdrSet11792 = VK_NULL_HANDLE;
+    VkPipelineLayout hdrLayout11792 = VK_NULL_HANDLE;
+    VkPipeline hdrPipe11792 = VK_NULL_HANDLE;
     VkExtent2D extent{};
     std::vector<VkImage> images;
     std::vector<VkImageView> views;
@@ -343,6 +356,152 @@ void dropSwapchain()
     S.swapchain = VK_NULL_HANDLE;
 }
 
+// port 11792: HDR OUTPUT's pass (once): a full-screen triangle reading the 8-bit window picture (texelFetch) and
+// writing HDR10 (ps2x_hdr_11792.c's shaders). false (and why, once) when it can't be made: the window stays SDR
+bool makeHdrPass11792()
+{
+    if (S.hdrPipe11792)
+        return true;
+    if (S.hdrFailed11792)
+        return false;
+    S.hdrFailed11792 = true; // (until it's all made)
+    VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    sci.magFilter = sci.minFilter = VK_FILTER_NEAREST;
+    sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    VkDescriptorSetLayoutBinding b{};
+    b.binding = 0;
+    b.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    b.descriptorCount = 1;
+    b.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    dl.bindingCount = 1;
+    dl.pBindings = &b;
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
+    VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    dp.maxSets = 1;
+    dp.poolSizeCount = 1;
+    dp.pPoolSizes = &ps;
+    VkPushConstantRange pcr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16};
+    if (!ok(f.vkCreateSampler(S.dev, &sci, nullptr, &S.hdrSampler11792), "port 11792: the HDR pass's sampler") ||
+        !ok(f.vkCreateDescriptorSetLayout(S.dev, &dl, nullptr, &S.hdrDsl11792), "port 11792: the HDR pass's set layout") ||
+        !ok(f.vkCreateDescriptorPool(S.dev, &dp, nullptr, &S.hdrPool11792), "port 11792: the HDR pass's pool"))
+        return false;
+    VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    da.descriptorPool = S.hdrPool11792;
+    da.descriptorSetCount = 1;
+    da.pSetLayouts = &S.hdrDsl11792;
+    VkPipelineLayoutCreateInfo plc{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    plc.setLayoutCount = 1;
+    plc.pSetLayouts = &S.hdrDsl11792;
+    plc.pushConstantRangeCount = 1;
+    plc.pPushConstantRanges = &pcr;
+    if (!ok(f.vkAllocateDescriptorSets(S.dev, &da, &S.hdrSet11792), "port 11792: the HDR pass's set") ||
+        !ok(f.vkCreatePipelineLayout(S.dev, &plc, nullptr, &S.hdrLayout11792), "port 11792: the HDR pass's layout"))
+        return false;
+    VkShaderModule mods[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+    for (int i = 0; i < 2; ++i)
+    {
+        size_t bytes = 0;
+        const unsigned int *code = i == 0 ? ps2xHdr11792Vs(&bytes) : ps2xHdr11792Fs(&bytes);
+        VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        mi.codeSize = bytes;
+        mi.pCode = code;
+        if (!ok(f.vkCreateShaderModule(S.dev, &mi, nullptr, &mods[i]), "port 11792: the HDR pass's shader"))
+        {
+            if (mods[0])
+                f.vkDestroyShaderModule(S.dev, mods[0], nullptr);
+            return false;
+        }
+    }
+    VkPipelineShaderStageCreateInfo st[2]{};
+    for (int i = 0; i < 2; ++i)
+    {
+        st[i] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+        st[i].stage = i == 0 ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT;
+        st[i].module = mods[i];
+        st[i].pName = "main";
+    }
+    VkPipelineVertexInputStateCreateInfo vin{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    vp.viewportCount = 1;
+    vp.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.polygonMode = VK_POLYGON_MODE_FILL;
+    rs.cullMode = VK_CULL_MODE_NONE;
+    rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineColorBlendAttachmentState cba{};
+    cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    cb.attachmentCount = 1;
+    cb.pAttachments = &cba;
+    const VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    ds.dynamicStateCount = 2;
+    ds.pDynamicStates = dyn;
+    VkPipelineRenderingCreateInfo pr{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    pr.colorAttachmentCount = 1;
+    pr.pColorAttachmentFormats = &S.hdrFormat11792;
+    VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    gp.pNext = &pr;
+    gp.stageCount = 2;
+    gp.pStages = st;
+    gp.pVertexInputState = &vin;
+    gp.pInputAssemblyState = &ia;
+    gp.pViewportState = &vp;
+    gp.pRasterizationState = &rs;
+    gp.pMultisampleState = &ms;
+    gp.pColorBlendState = &cb;
+    gp.pDynamicState = &ds;
+    gp.layout = S.hdrLayout11792;
+    const VkResult r = f.vkCreateGraphicsPipelines(S.dev, S.cache, 1, &gp, nullptr, &S.hdrPipe11792);
+    f.vkDestroyShaderModule(S.dev, mods[0], nullptr);
+    f.vkDestroyShaderModule(S.dev, mods[1], nullptr);
+    if (!ok(r, "port 11792: the HDR pass's pipeline"))
+    {
+        S.hdrPipe11792 = VK_NULL_HANDLE;
+        return false;
+    }
+    S.hdrFailed11792 = false;
+    say("port 11792: HDR OUTPUT's pass made");
+    return true;
+}
+// port 11792: the 8-bit window picture (SHADER_READ_ONLY) into this frame's HDR10 window picture (COLOR_ATTACHMENT)
+void hdrPass11792(VkCommandBuffer c)
+{
+    VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    ca.imageView = S.views[S.imageIndex];
+    ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    ca.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    ri.renderArea = {{0, 0}, S.extent};
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &ca;
+    f.vkCmdBeginRendering(c, &ri);
+    const VkViewport v{0.0f, 0.0f, static_cast<float>(S.extent.width), static_cast<float>(S.extent.height), 0.0f, 1.0f};
+    const VkRect2D sc{{0, 0}, S.extent};
+    f.vkCmdSetViewport(c, 0, 1, &v);
+    f.vkCmdSetScissor(c, 0, 1, &sc);
+    f.vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, S.hdrPipe11792);
+    f.vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_GRAPHICS, S.hdrLayout11792, 0, 1, &S.hdrSet11792, 0, nullptr);
+    float k[4];
+    ps2xHdr11792Constants(k);
+    f.vkCmdPushConstants(c, S.hdrLayout11792, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof k, k);
+    f.vkCmdDraw(c, 3, 1, 0, 0);
+    f.vkCmdEndRendering(c);
+}
+// port 11792: 1 = the window should be HDR10 (HDR OUTPUT on, the screen offers it, the pass can be made)
+bool hdrWanted11792()
+{
+    return ps2xHdr11792Wanted() && S.hdrFormat11792 != VK_FORMAT_UNDEFINED && !S.hdrFailed11792;
+}
+
 bool makeSwapchain()
 {
     VkSurfaceCapabilitiesKHR caps{};
@@ -376,8 +535,10 @@ bool makeSwapchain()
     VkSwapchainCreateInfoKHR ci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
     ci.surface = S.surface;
     ci.minImageCount = count;
-    ci.imageFormat = S.format;
-    ci.imageColorSpace = S.colorSpace;
+    // port 11792: HDR OUTPUT: the HDR10 format while wanted, else the plain one (the game's picture format)
+    const bool hdr11792 = hdrWanted11792() && makeHdrPass11792();
+    ci.imageFormat = hdr11792 ? S.hdrFormat11792 : S.format;
+    ci.imageColorSpace = hdr11792 ? VK_COLOR_SPACE_HDR10_ST2084_EXT : S.colorSpace;
     ci.imageExtent = ext;
     ci.imageArrayLayers = 1;
     ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
@@ -403,7 +564,7 @@ bool makeSwapchain()
         VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vi.image = img;
         vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        vi.format = S.format;
+        vi.format = ci.imageFormat; // (port 11792: the swapchain's own)
         vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         VkImageView v = VK_NULL_HANDLE;
         f.vkCreateImageView(S.dev, &vi, nullptr, &v);
@@ -412,6 +573,33 @@ bool makeSwapchain()
         VkSemaphore s = VK_NULL_HANDLE;
         f.vkCreateSemaphore(S.dev, &si, nullptr, &s);
         S.rendered.push_back(s);
+    }
+    // port 11792: while the window is HDR10 the game draws into an 8-bit window picture of its own (endFrame turns it)
+    freeImage(S.hdrPic11792);
+    S.hdr11792 = false;
+    if (hdr11792)
+    {
+        if (makeImage(S.hdrPic11792, S.format, ext.width, ext.height, 1,
+                      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT))
+        {
+            VkDescriptorImageInfo ii{S.hdrSampler11792, S.hdrPic11792.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            VkWriteDescriptorSet wd{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            wd.dstSet = S.hdrSet11792;
+            wd.dstBinding = 0;
+            wd.descriptorCount = 1;
+            wd.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            wd.pImageInfo = &ii;
+            f.vkUpdateDescriptorSets(S.dev, 1, &wd, 0, nullptr);
+            S.hdr11792 = true;
+        }
+        else
+            S.hdrFailed11792 = true; // (the next frame makes the swapchain plain again; see beginFrame)
+    }
+    static int s_said11792 = -1;
+    if (s_said11792 != (S.hdr11792 ? 1 : 0))
+    {
+        s_said11792 = S.hdr11792 ? 1 : 0;
+        say("port 11792: the window is %s", S.hdr11792 ? (ps2xHdr11792Level() == kHdr11792Vivid ? "HDR10 (HDR OUTPUT VIVID)" : "HDR10 (HDR OUTPUT ON)") : "SDR");
     }
     static int told = 0;
     if (told++ < 20)
@@ -657,6 +845,23 @@ bool start(SDL_Window *window, const Options &o)
     Uint32 extCount = 0;
     const char *const *exts = SDL_Vulkan_GetInstanceExtensions(&extCount);
     std::vector<const char *> ext(exts, exts + extCount);
+    { // port 11792: the HDR10 colour space is only offered with VK_EXT_swapchain_colorspace (turned on whenever there)
+        const auto enumExt11792 = reinterpret_cast<PFN_vkEnumerateInstanceExtensionProperties>(
+            f.vkGetInstanceProcAddr(nullptr, "vkEnumerateInstanceExtensionProperties"));
+        uint32_t ne = 0;
+        if (enumExt11792 && enumExt11792(nullptr, &ne, nullptr) == VK_SUCCESS && ne)
+        {
+            std::vector<VkExtensionProperties> props(ne);
+            enumExt11792(nullptr, &ne, props.data());
+            bool have = false, on = false;
+            for (const VkExtensionProperties &p : props)
+                have |= std::strcmp(p.extensionName, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME) == 0;
+            for (const char *e : ext)
+                on |= std::strcmp(e, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME) == 0;
+            if (have && !on)
+                ext.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
+        }
+    }
     std::vector<const char *> layers;
     if (o.validation)
         layers.push_back("VK_LAYER_KHRONOS_validation");
@@ -748,6 +953,14 @@ bool start(SDL_Window *window, const Options &o)
         S.format = fmts[0].format;
         S.colorSpace = fmts[0].colorSpace;
     }
+    // port 11792: the window's HDR10 format, when the screen offers one (Windows: only while its HDR is on)
+    for (VkFormat want : {VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_FORMAT_A2R10G10B10_UNORM_PACK32})
+        for (const auto &sf : fmts)
+            if (S.hdrFormat11792 == VK_FORMAT_UNDEFINED && sf.format == want && sf.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT)
+                S.hdrFormat11792 = sf.format;
+    ps2xHdr11792SetPossible(S.hdrFormat11792 != VK_FORMAT_UNDEFINED ? 1 : 0);
+    say("port 11792: HDR OUTPUT %s", S.hdrFormat11792 != VK_FORMAT_UNDEFINED ? "can be used (the screen offers HDR10)"
+                                                                            : "can't be used here (no HDR10 on this screen: Windows HDR off, or an SDR screen)");
 
     // pipeline cache (from disk when it is this GPU's and this driver's)
     const std::vector<uint8_t> cached = loadCache();
@@ -798,6 +1011,18 @@ void stop()
     {
         f.vkDeviceWaitIdle(S.dev);
         saveCache();
+        freeImage(S.hdrPic11792); // port 11792 (given back with the slots below)
+        if (S.hdrPipe11792)
+            f.vkDestroyPipeline(S.dev, S.hdrPipe11792, nullptr);
+        if (S.hdrLayout11792)
+            f.vkDestroyPipelineLayout(S.dev, S.hdrLayout11792, nullptr);
+        if (S.hdrPool11792)
+            f.vkDestroyDescriptorPool(S.dev, S.hdrPool11792, nullptr);
+        if (S.hdrDsl11792)
+            f.vkDestroyDescriptorSetLayout(S.dev, S.hdrDsl11792, nullptr);
+        if (S.hdrSampler11792)
+            f.vkDestroySampler(S.dev, S.hdrSampler11792, nullptr);
+        ps2xHdr11792SetPossible(0);
         for (Slot &s : S.slots)
         {
             recycleSlot(s);
@@ -840,6 +1065,8 @@ bool beginFrame()
 {
     if (!S.on || S.inFrame)
         return S.inFrame;
+    if (S.swapchain && S.hdr11792 != hdrWanted11792())
+        S.remake = true; // port 11792: HDR OUTPUT changed: the swapchain made again (HDR10 or plain)
     if (S.remake || !S.swapchain)
     {
         f.vkDeviceWaitIdle(S.dev);
@@ -869,15 +1096,16 @@ bool beginFrame()
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     f.vkBeginCommandBuffer(s.cmd, &bi);
-    barrier(s.cmd, S.images[S.imageIndex], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+    barrier(s.cmd, S.hdr11792 ? S.hdrPic11792.image : S.images[S.imageIndex], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT, 1); // (port 11792: HDR: the 8-bit picture)
     S.inFrame = true;
     ++S.frame;
     return true;
 }
 
 VkCommandBuffer cmd() { return S.slots[S.slot].cmd; }
-VkImage windowImage() { return S.images.empty() ? VK_NULL_HANDLE : S.images[S.imageIndex]; }
-VkImageView windowView() { return S.views.empty() ? VK_NULL_HANDLE : S.views[S.imageIndex]; }
+// (port 11792: while the window is HDR10, the 8-bit window picture the game draws into; windowFormat() is its format)
+VkImage windowImage() { return S.hdr11792 ? S.hdrPic11792.image : S.images.empty() ? VK_NULL_HANDLE : S.images[S.imageIndex]; }
+VkImageView windowView() { return S.hdr11792 ? S.hdrPic11792.view : S.views.empty() ? VK_NULL_HANDLE : S.views[S.imageIndex]; }
 VkFormat windowFormat() { return S.format; }
 VkExtent2D windowExtent() { return S.extent; }
 uint64_t frameNumber() { return S.frame; }
@@ -888,6 +1116,12 @@ void endFrame()
     if (!S.inFrame)
         return;
     Slot &s = S.slots[S.slot];
+    if (S.hdr11792) // port 11792: HDR OUTPUT: the 8-bit window picture turned into the HDR10 window
+    {
+        barrier(s.cmd, S.hdrPic11792.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+        barrier(s.cmd, S.images[S.imageIndex], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+        hdrPass11792(s.cmd);
+    }
     barrier(s.cmd, S.images[S.imageIndex], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_ASPECT_COLOR_BIT, 1);
     f.vkEndCommandBuffer(s.cmd);
     VkCommandBufferSubmitInfo cbs[2]{};

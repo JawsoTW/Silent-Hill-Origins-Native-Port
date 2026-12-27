@@ -500,6 +500,7 @@ add_library(ps2_runtime STATIC
     src/lib/ps2x_mouse_menu.cpp
     src/lib/platform/ps2x_gpu_list.cpp # port 6600: the graphics chips found, the GPU choice
     src/lib/platform/ps2x_gl_window.cpp # port 6601: the window's OpenGL bits (SDL3)
+    src/lib/native/ps2x_gl46_13900.c # port 13900: OpenGL 4.6 asked first, older ones after (plain C)
     src/lib/ps2x_disc_files.cpp
     src/lib/ps2x_pc_paper.cpp
     src/lib/ps2x_save_list.cpp
@@ -536,6 +537,10 @@ add_library(ps2_runtime STATIC
     src/lib/native/ps2x_glstate_9602.c # port 9602: OpenGL state kept as it is set (not asked of the driver)
     src/lib/native/ps2x_malloc_9715.c # port 9715: the game's malloc in plain C
     src/lib/native/ps2x_calls_9900.c # port 9900: the game functions the PC watches (9901's fast lane)
+    src/lib/native/ps2x_volfog_11790.c # port 11790: the fog volume: VOLUMETRIC FOG, FOG STYLE, DISTANCE FOG QUALITY (plain C)
+    src/lib/native/ps2x_weather_11791.c # port 11791: FALLING ASH, BLOOD RAIN (plain C)
+    src/lib/native/ps2x_hdr_11792.c # port 11792: HDR OUTPUT (plain C; the window plumbing in gfx/ps2x_vk.cpp)
+    src/lib/native/ps2x_grade_11730.c # port 11730: COLOR GRADING (plain C)
     src/lib/native/sho_libc_9903.c # port 9903: the game's C library and string helpers in plain C
     src/lib/native/ps2x_jobs_9970.c # port 9970: worker threads with their own arenas (the job system)
     src/lib/native/ps2x_cpu_9980.c # port 9980: CPU time by thread and by part (log + Tracy)
@@ -543,6 +548,8 @@ add_library(ps2_runtime STATIC
     src/lib/native/ps2x_readback_10100.c # port 10100: pixel checks read back from the GPU without waiting (plain C)
     src/lib/native/ps2x_rcalls_10500.c # port 10500: the universal drawing calls (no renderer's own functions above the renderers)
     src/lib/native/ps2x_introfog_10300.c # port 10300: the intro road's fog sheets as the town's (plain C)
+    src/lib/native/ps2x_ao_11700.c # port 11700: AMBIENT OCCLUSION (plain C)
+    src/lib/native/ps2x_scenefx_11710.c # port 11710: the scene effects base (plain C)
     src/lib/vu0native/vu0_native.cpp # sho patch 4839: the game's VU0 programs as C++
     src/lib/vu0native/vu0_programs_A.cpp
     src/lib/vu0native/vu0_programs_AR.cpp

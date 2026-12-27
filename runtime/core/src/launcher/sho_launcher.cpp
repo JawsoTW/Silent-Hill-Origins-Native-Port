@@ -15,6 +15,7 @@
 //                           unless WHEN THE APP STARTS (start_choice.txt beside it) says LAUNCHER or PLAY
 //   launcher --launcher     port 3801: straight to the launcher (never asks)
 //   launcher --play         port 3801: the game at once when the disc is found (else the launcher, on its Disc tab)
+#include "../lib/native/ps2x_help_12311.h" // port 12311: one short help line per choice (plain C, header only)
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -521,6 +522,12 @@ namespace
              "PS2 and PSP are those versions' flashlights. ENHANCED lights each pixel and lets every object cast a shadow."},
             {"film_grain", "FILM GRAIN", {{"on", "ON"}, {"off", "OFF"}}, "on", kNeedNone, // port 8007
              "ON shows the game's film grain over the picture, OFF turns it off. The same switch as Extra Options', always here."},
+            {"color_grading", "COLOR GRADING", {{"off", "OFF"}, {"enhanced", "ENHANCED"}}, "off", kNeedNone, // port 11730 (port 14404: OFF / ENHANCED only)
+             "OFF is the game's own colours. ENHANCED gives a little more colour and contrast. Grey things stay grey, so the fog and the town keep their look. Menus keep their colours."},
+            {"hdr_output", "HDR OUTPUT", {{"off", "OFF"}, {"on", "ON"}, {"vivid", "VIVID"}}, "off", kNeedNone, // port 11792
+             "Sends the picture to an HDR screen as HDR. ON keeps the game's own colours, VIVID also makes lamps and the flashlight brighter. Needs the VULKAN renderer and HDR turned on in Windows' display settings; shows OFF otherwise."},
+            {"weather", "WEATHER", {{"off", "OFF"}, {"on", "ON"}}, "off", kNeedNone, // port 12312: FALLING ASH + BLOOD RAIN as one line (saved as those two)
+             "Falling ash in the fog town and blood rain in the Otherworld town, outdoors. OFF is the game's look."},
             {"room_lighting", "ROOM LIGHTING", {{"ps2", "PS2"}, {"psp", "PSP"}}, "ps2", kNeedNone, // port 3075 (2168's option)
              "How the dark rooms themselves are lit: the PS2's darker way, or the PSP's brighter one. The flashlight stays the same."},
             {"shadow_resolution", "SHADOW RESOLUTION", kLowMedHigh, "ps2", kNeedNone, // port 3070; port 3600: every flashlight
@@ -687,6 +694,8 @@ namespace
             fill(video.cols[0], "Display", {"aspect_ratio", "window_width", "fullscreen", "vsync", "fps_limit", "frame_pacing", "brightness"});
             fill(video.cols[1], "Rendering", {"graphics_api", "gpu", "render_scale", "anti_aliasing", "upscaling", "fsr_sharpness", "fog_resolution"});
             fill(gfx.cols[0], "How It Looks", {"gfx_mode", "flashlight", "room_lighting", "film_grain", "render_distance"});
+            for (const char *k : {"color_grading", "weather", "hdr_output"}) // copy (Beta 0.91): as in-game PC SETTINGS, at the end of How It Looks
+                gfx.cols[0].push_back(Line{nullptr, k});
             fill(gfx.cols[1], "Shadows", {"shadow_resolution", "shadow_edges", "shadow_distance"});
             for (size_t i = 0; i < have.size(); ++i) // a line in neither list: kept, at the end of its old column
                 if (!used[i])
@@ -850,6 +859,8 @@ namespace
         for (const Choice &c : o.choices)
             if (t == lower(c.value))
                 return c.value;
+        if (o.key == "color_grading" && !t.empty()) // port 14404: any look is ENHANCED
+            return t == "off" || t == "0" ? "off" : "enhanced";
         if (o.key == "fullscreen" && !t.empty()) // port 6602: on / off / borderless / exclusive written by hand, or an old 1
             return t == "exclusive" ? "2" : (t == "borderless" || t == "on") ? "1" : t == "off" ? "0" : std::to_string(std::clamp(std::atoi(t.c_str()), 0, 2));
         if (o.choices == kOnOff && !t.empty()) // (port 3030: "psp" / "on" too, for the PSP tab's old PS2 / PSP lines)
@@ -1125,6 +1136,15 @@ namespace
                 raw = a.ini.get("psp_models");
             a.value[o.key] = raw ? normalise(o, *raw) : o.def;
         }
+        { // port 12312: WEATHER is on when FALLING ASH or BLOOD RAIN is (the game's own two lines in sho_pc.ini)
+            const auto on12312 = [&](const char *key)
+            {
+                auto raw = a.ini.get(key);
+                const std::string t = raw ? lower(trim(*raw)) : std::string();
+                return !t.empty() && t != "off" && t != "0";
+            };
+            a.value["weather"] = on12312("falling_ash") || on12312("blood_rain") ? "on" : "off";
+        }
         if (auto raw = a.ini.get("shadow_resolution")) // port 3600: as the game: before 2172 only ENHANCED used it (high = HIGH, others MEDIUM)
         {
             const std::string t = lower(trim(*raw));
@@ -1140,6 +1160,13 @@ namespace
     {
         for (const std::string &k : a.changed)
         {
+            if (k == "weather") // port 12312: saved as FALLING ASH and BLOOD RAIN (11791's HIGH when on)
+            {
+                const char *lv = a.value[k] == "on" ? "high" : "off";
+                a.ini.set("falling_ash", lv);
+                a.ini.set("blood_rain", lv);
+                continue;
+            }
             if (k == "window_width")
             {
                 int w = 0, h = 0;
@@ -1535,6 +1562,12 @@ namespace
         {"UPSCALING", {"MISE À L'ÉCHELLE", "UPSCALING", "HOCHSKALIERUNG", "REESCALADO"}}, // port 8000
         {"FSR ULTRA QUALITY", {"FSR ULTRA QUALITÉ", "FSR ULTRA QUALITÀ", "FSR ULTRA-QUALITÄT", "FSR ULTRA CALIDAD"}}, // port 8005
         {"FILM GRAIN", {"GRAIN DE FILM", "GRANA PELLICOLA", "FILMKORN", "GRANO DE PELÍCULA"}}, // port 8007
+        {"HDR OUTPUT", {"SORTIE HDR", "USCITA HDR", "HDR-AUSGABE", "SALIDA HDR"}}, // port 11792
+        {"WEATHER", {"MÉTÉO", "METEO", "WETTER", "CLIMA"}}, // port 12312
+        {"Falling ash in the fog town and blood rain in the Otherworld town, outdoors. OFF is the game's look.", {"Cendres qui tombent dans la ville du brouillard et pluie de sang dans la ville de l'Autre Monde, en extérieur. NON : l'aspect du jeu.", "Cenere che cade nella città nella nebbia e pioggia di sangue nella città dell'Altro Mondo, all'aperto. NO: l'aspetto del gioco.", "Fallende Asche in der Nebelstadt und Blutregen in der Stadt der Anderswelt, im Freien. AUS: das Aussehen des Spiels.", "Ceniza que cae en el pueblo de la niebla y lluvia de sangre en el pueblo del Otro Mundo, al aire libre. NO: el aspecto del juego."}}, // port 12312
+        {"Sends the picture to an HDR screen as HDR. ON keeps the game's own colours, VIVID also makes lamps and the flashlight brighter. Needs the VULKAN renderer and HDR turned on in Windows' display settings; shows OFF otherwise.", {"Envoie l'image à un écran HDR en HDR. OUI garde les couleurs du jeu, VIF rend aussi les lampes et la lampe torche plus lumineuses. Demande le rendu VULKAN et le HDR activé dans les réglages d'affichage de Windows ; sinon NON.", "Invia l'immagine a uno schermo HDR in HDR. SÌ mantiene i colori del gioco, VIVIDO rende anche più luminose le lampade e la torcia. Richiede il renderer VULKAN e l'HDR attivo nelle impostazioni dello schermo di Windows; altrimenti NO.", "Schickt das Bild als HDR an einen HDR-Bildschirm. AN behält die Farben des Spiels, LEBHAFT macht auch Lampen und die Taschenlampe heller. Braucht den VULKAN-Renderer und HDR in den Windows-Anzeigeeinstellungen; sonst AUS.", "Envía la imagen a una pantalla HDR como HDR. SÍ mantiene los colores del juego, VIVO también hace más brillantes las lámparas y la linterna. Necesita el renderizador VULKAN y el HDR activado en la configuración de pantalla de Windows; si no, NO."}}, // port 11792
+        {"COLOR GRADING", {"ÉTALONNAGE", "CORREZIONE COLORE", "FARBGEBUNG", "GRADACIÓN DE COLOR"}}, // port 11730
+        {"A colour look over the 3D. OFF is the game's own colours. PS2 TV: as on a CRT television. FILM: soft film contrast. COLD: less colour, a cold cast. WARM: an old-photo warmth. Menus keep their colours.", {"Un rendu des couleurs sur la 3D. NON garde les couleurs du jeu. PS2 TV : comme sur un téléviseur cathodique. FILM : contraste doux de pellicule. COLD : moins de couleur, une teinte froide. WARM : la chaleur d'une vieille photo. Les menus gardent leurs couleurs.", "Un aspetto dei colori sul 3D. NO lascia i colori del gioco. PS2 TV: come su un televisore a tubo. FILM: contrasto morbido da pellicola. COLD: meno colore, una tinta fredda. WARM: il calore di una vecchia foto. I menu tengono i loro colori.", "Ein Farblook über dem 3D-Bild. AUS behält die Farben des Spiels. PS2 TV: wie auf einem Röhrenfernseher. FILM: weicher Filmkontrast. COLD: weniger Farbe, ein kalter Stich. WARM: die Wärme eines alten Fotos. Menüs behalten ihre Farben.", "Un aspecto de color sobre el 3D. NO deja los colores del juego. PS2 TV: como en un televisor de tubo. FILM: contraste suave de película. COLD: menos color, un tono frío. WARM: la calidez de una foto antigua. Los menús conservan sus colores."}}, // port 11730
         {"ON shows the game's film grain over the picture, OFF turns it off. The same switch as Extra Options', always here.", {"ACTIVÉ affiche le grain de film du jeu sur l'image, DÉSACTIVÉ l'enlève. Le même réglage que dans les Options bonus, toujours ici.", "SÌ mostra la grana pellicola del gioco sull'immagine, NO la toglie. Lo stesso interruttore delle Opzioni extra, sempre qui.", "AN zeigt das Filmkorn des Spiels über dem Bild, AUS schaltet es ab. Derselbe Schalter wie in den Extra-Optionen, immer hier.", "SÍ muestra el grano de película del juego sobre la imagen, NO lo quita. El mismo ajuste que en Opciones extra, siempre aquí."}}, // port 8007
         {"FSR QUALITY", {"FSR QUALITÉ", "FSR QUALITÀ", "FSR QUALITÄT", "FSR CALIDAD"}}, // port 8000
         {"FSR BALANCED", {"FSR ÉQUILIBRÉ", "FSR BILANCIATO", "FSR AUSGEWOGEN", "FSR EQUILIBRADO"}}, // port 8000
@@ -1571,6 +1604,28 @@ namespace
     int langIndex(const std::string &v)
     {
         return v == "french" ? 1 : v == "italian" ? 2 : v == "german" ? 3 : v == "spanish" ? 4 : 0;
+    }
+    // port 12311 (12-24: "Make the descriptions fit ... in the launcher ... explain ... when highlighted"): when
+    // the help line is a graphics line of ports 11700-12309, show only the line for the choice now picked (short, one
+    // line). English only for now: the other languages keep their whole translated line.
+    const char *help12311(const App &a, const char *help)
+    {
+        if (!help || g_lang != 0)
+            return help;
+        for (const Opt &o : a.opts)
+            if (o.help == help)
+            {
+                const auto v = a.value.find(o.key);
+                const std::string &cur = v != a.value.end() ? v->second : o.def;
+                for (const Choice &c : o.choices)
+                    if (c.value == cur)
+                    {
+                        const char *line = ps2xHelp12311(o.key.c_str(), c.shown.c_str());
+                        return line ? line : help;
+                    }
+                return help;
+            }
+        return help;
     }
     const char *tr(const char *en)
     {
@@ -3352,6 +3407,7 @@ int main(int argc, char **argv)
         // (bottomH counts the extra line). PS2X_10601_OFF=1: one shared line, as before.
         ImGui::Separator();
         static const bool off10601 = [] { const char *e = std::getenv("PS2X_10601_OFF"); return e && *e == '1'; }();
+        g_help = help12311(a, g_help); // port 12311: the picked choice's short line
         if (off10601)
             ImGui::TextDisabled("%s", g_help ? g_help : tr("L1 / R1 (LB / RB)  Tab      A / Cross  Select      B / Circle  Back      Start  Play"));
         else

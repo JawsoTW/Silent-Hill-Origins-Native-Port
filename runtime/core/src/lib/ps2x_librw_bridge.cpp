@@ -657,8 +657,49 @@ namespace
 std::mutex g_zone6004Mutex;
 std::string g_zone6004;
 uint32_t g_zone6004Ptr = 0u;
+/* port 14000: the zone's name read again each time, not only when the zone's address changes (12-25: "rain
+   doesn't appear during the otherworld streets"). A new game (Level Select DARK STREETS) put TO_DarkStreet's CZone at
+   the address the staff lounge's had (0x384990 in both, laptop log), so the name stayed ho_1_stafflounge: no rain, and
+   every other user of this room name (weather, autotest, debugger, slow-second lines) had the old room. Plain C below:
+   at most 64 bytes compared a main-camera update; the string is set only when it changes. PS2X_14000_OFF=1: as before */
+static int zoneReread14000(void)
+{
+    static int v = -1;
+    if (v < 0)
+    {
+        const char *e = getenv("PS2X_14000_OFF");
+        v = !(e && *e == '1');
+        fprintf(stderr, "[librw] port 14000: the room's name read again when a new room reuses the old one's place: %s\n",
+                v ? "on (PS2X_14000_OFF=1: as before)" : "off (PS2X_14000_OFF=1)");
+    }
+    return v;
+}
+static char g_zoneName14000[65];
 void noteZone6004(const uint8_t *rdram, uint32_t zone)
 {
+    if (zoneReread14000())
+    {
+        char buf[65];
+        uint32_t n = 0u;
+        const uint32_t np = zone != 0u && (ps2xRamOff9711(zone)) + 0xA0u <= g_ps2xRamBytes9711 ? rd32(rdram, zone + 0x98u) : 0u;
+        for (; np != 0u && n < 64u && (ps2xRamOff9711(np + n)) < g_ps2xRamBytes9711; ++n)
+        {
+            const char c = (char)rdram[ps2xRamOff9711(np + n)];
+            if (c < 0x20 || c > 0x7E)
+                break;
+            buf[n] = (char)tolower((unsigned char)c);
+        }
+        buf[n] = '\0';
+        if (zone == g_zone6004Ptr && strcmp(buf, g_zoneName14000) == 0)
+            return;
+        if (zone == g_zone6004Ptr && zone != 0u)
+            fprintf(stderr, "[librw] port 14000: a new room at the old one's place 0x%x: %s -> %s\n", (unsigned)zone, g_zoneName14000, buf);
+        g_zone6004Ptr = zone;
+        memcpy(g_zoneName14000, buf, (size_t)n + 1u);
+        std::lock_guard<std::mutex> lock(g_zone6004Mutex);
+        g_zone6004 = buf;
+        return;
+    }
     if (zone == g_zone6004Ptr) // (game thread only: read again only when the zone changes)
         return;
     g_zone6004Ptr = zone;

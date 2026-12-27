@@ -17,6 +17,7 @@
 #endif
 #include "../native/ps2x_glstate_9602.h" // port 9602
 #include "../native/ps2x_render.h" // port 8503: the shared renderer base (pxrGlProc)
+#include "../native/ps2x_gl46_13900.h" // port 13900
 
 namespace ps2x::glw
 {
@@ -215,6 +216,10 @@ Context createHidden(int major, int minor, bool share, const char *title)
     if (onSdlGpu())
         return nullptr;
     Context was = current();
+    // port 13900: a helper sharing the window's things asks for at least the window's own version (4.6 when it has it),
+    // never less than its caller asked
+    if (share && was && (ps2xGl13900Major() > major || (ps2xGl13900Major() == major && ps2xGl13900Minor() > minor)))
+        major = ps2xGl13900Major(), minor = ps2xGl13900Minor();
     int oldMajor = 0, oldMinor = 0, oldProfile = 0; // (put back after: raylib's own window asked for 3.3 core)
     SDL_GL_GetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, &oldMajor);
     SDL_GL_GetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, &oldMinor);

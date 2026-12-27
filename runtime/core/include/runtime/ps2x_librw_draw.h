@@ -27,6 +27,23 @@ struct Ps2xLibrwPreviewModel;
 struct Ps2xLibrwDrawScene
 {
     float proj[16] = {};             // camera space -> clip space, column by column (the view is in it: view = identity)
+    // port 11700: AMBIENT OCCLUSION: the picture this scene draws into (its OpenGL target, colour and depth textures,
+    // size); 0: none (no occlusion)
+    unsigned aoFbo11700 = 0, aoColor11700 = 0, aoDepth11700 = 0;
+    int aoW11700 = 0, aoH11700 = 0;
+    // port 11710: the scene effects' camera: camera space (x along the camera's right, y its up, z ahead) -> clip
+    // space, column by column (proj above has the view in it), and the world's up in that camera space
+    float camProj11710[16] = {};
+    float up11710[3] = {};
+    // port 11790: the fog volume: world -> camera space (3 rows: x y z t), the torch in camera space (on, place,
+    // direction, its cone's cos, colour), the fog's colour (0..1), 1 = an outdoor area, seconds since the start
+    float view11790[12] = {};
+    int torch11790 = 0;
+    float torchPos11790[3] = {}, torchDir11790[3] = {0.0f, 0.0f, 1.0f}, torchCos11790 = 0.866f, torchColor11790[3] = {1.0f, 1.0f, 1.0f};
+    float fogColour11790[3] = {};
+    int outdoor11790 = 0;
+    float time11790 = 0.0f;
+    int weather11791 = 0; // port 11791: this room's weather (0 none, 1 FALLING ASH, 2 BLOOD RAIN)
     float camPos[3] = {};            // for the see-through ones' order
     std::vector<uint32_t> worlds;    // the levels to draw (the game's RpWorlds the main camera drew)
     const std::vector<Ps2xLibrwPreviewModel> *models = nullptr; // the frame's models

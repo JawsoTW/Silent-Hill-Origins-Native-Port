@@ -478,7 +478,8 @@ void getGlFormats(int format, unsigned int *internalFormat, unsigned int *glForm
 
 bool ps2x::gfxogl::initCore(void *(*getProc)(const char *), int width, int height)
 {
-    if (!ps2x::gfxvk::on() && !rwgladLoadGLLoader(reinterpret_cast<GLADloadproc>(getProc), 33)) // (port 8501: Vulkan has none)
+    // port 13901: up to OpenGL 4.6 loaded (the loader stops at what the context really is)
+    if (!ps2x::gfxvk::on() && !rwgladLoadGLLoader(reinterpret_cast<GLADloadproc>(getProc), 46)) // (port 8501: Vulkan has none)
     {
         std::fprintf(stderr, "[gfx] port 6611: OpenGL functions could not be loaded\n");
         return false;

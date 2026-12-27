@@ -20,6 +20,9 @@
 #endif
 #include <SDL3/SDL.h>
 #include "../native/ps2x_split_8900.h" // port 8900: where each window frame's time goes (log only)
+#if !defined(PS2X_LAUNCHER_9624)
+#include "../native/ps2x_gl46_13900.h" // port 13900: OpenGL 4.6 asked first
+#endif
 #include <string>
 #include <vector>
 #include <cctype>
@@ -925,8 +928,15 @@ void app::InitWindow(int width, int height, const char *title)
     else
 #endif
     {
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+        // port 13900: the newest OpenGL first (4.6 core), then older ones, each tried on the same window below; the
+        // launcher (ImGui's OpenGL 3 code) stays on 3.3
+        int versions13900[8][2] = {{3, 3}};
+        int nVersions13900 = 1;
+#if !defined(PS2X_LAUNCHER_9624)
+        nVersions13900 = ps2xGl13900Versions(versions13900, 8);
+#endif
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, versions13900[0][0]);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, versions13900[0][1]);
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
         if (C.flags & FLAG_MSAA_4X_HINT)
         {
@@ -941,13 +951,42 @@ void app::InitWindow(int width, int height, const char *title)
             SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 0);
             C.win = SDL_CreateWindow(C.title, width, height, wf);
         }
-        C.gl = C.win ? SDL_GL_CreateContext(C.win) : nullptr;
+        C.gl = nullptr;
+        int got13900 = -1;
+        for (int v = 0; C.win && !C.gl && v < nVersions13900; ++v) // port 13900: newest first
+        {
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, versions13900[v][0]);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, versions13900[v][1]);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+            C.gl = SDL_GL_CreateContext(C.win);
+            if (C.gl)
+                got13900 = v;
+            else if (v + 1 < nVersions13900)
+                std::fprintf(stderr, "[window] port 13900: no OpenGL %d.%d core context here (%s): trying %d.%d\n", versions13900[v][0],
+                             versions13900[v][1], SDL_GetError(), versions13900[v + 1][0], versions13900[v + 1][1]);
+        }
         if (!C.win || !C.gl)
         {
             logf(LOG_WARNING, "PLATFORM: Failed to initialize graphics device (%s)", SDL_GetError());
-            std::fprintf(stderr, "[window] port 6612: the window or its OpenGL 3.3 context could not be made: %s\n", SDL_GetError());
+            std::fprintf(stderr, "[window] port 6612: the window or its OpenGL context (3.3 or newer) could not be made: %s\n", SDL_GetError());
             return;
         }
+#if !defined(PS2X_LAUNCHER_9624)
+        { // port 13900: which one it is (the driver's own words beside it)
+            ps2xGl13900Got(versions13900[got13900][0], versions13900[got13900][1]);
+#if defined(_WIN32) && !defined(_WIN64)
+            typedef const unsigned char *(__stdcall * GetString13900)(unsigned int);
+#else
+            typedef const unsigned char *(*GetString13900)(unsigned int);
+#endif
+            GetString13900 gs = reinterpret_cast<GetString13900>(SDL_GL_GetProcAddress("glGetString"));
+            const unsigned char *ver = gs ? gs(0x1F02 /* GL_VERSION */) : nullptr;
+            std::fprintf(stderr, "[window] port 13900: OpenGL %d.%d core context made (newest asked first); the driver says \"%s\"\n",
+                         versions13900[got13900][0], versions13900[got13900][1], ver ? reinterpret_cast<const char *>(ver) : "?");
+        }
+#else
+        (void)got13900;
+#endif
         C.winId = SDL_GetWindowID(C.win);
         applyImportedIcon7404(C.win); // port 7404
         C.ready = true;

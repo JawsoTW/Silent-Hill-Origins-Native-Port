@@ -61,10 +61,18 @@ file(COPY "${PS2X_LIBRW_DIR}/src" DESTINATION "${PS2X_LIBRW_GL3_DIR}"
     PATTERN "glad.c" EXCLUDE
     PATTERN "glad.h" EXCLUDE)
 
-foreach(f src/gl/glad/glad.c src/gl/glad/glad.h)
-    file(READ "${PS2X_LIBRW_DIR}/${f}" t)
+# port 13901: the OpenGL loader is our own glad for OpenGL 4.6 core (cmake/librw_glad46: glad 0.1.36, the same
+# extensions and librw's own changes made again), not librw's 3.3 one, so every OpenGL 4.6 call can be named; asked
+# for 3.3 it loads exactly what librw's did. PS2X_13901_OFF=ON at cmake: librw's own, as before
+option(PS2X_13901_OFF "port 13901 off: librw's own OpenGL 3.3 loader" OFF)
+foreach(f glad.c glad.h)
+    if(PS2X_13901_OFF)
+        file(READ "${PS2X_LIBRW_DIR}/src/gl/glad/${f}" t)
+    else()
+        file(READ "${CMAKE_CURRENT_LIST_DIR}/librw_glad46/${f}" t)
+    endif()
     ps2x_librw_rename_glad(t)
-    ps2x_librw_write("${PS2X_LIBRW_GL3_DIR}/${f}" "${t}")
+    ps2x_librw_write("${PS2X_LIBRW_GL3_DIR}/src/gl/glad/${f}" "${t}")
 endforeach()
 
 file(READ "${PS2X_LIBRW_DIR}/src/gl/gl3device.cpp" t)

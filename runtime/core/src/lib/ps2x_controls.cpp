@@ -858,8 +858,13 @@ void ps2xCtlPadSet7944(int b, int a)
         return;
     for (int x = 0; x < kButtonActions; ++x) // b leaves whatever it did
         nb.pads[x].erase(std::remove(nb.pads[x].begin(), nb.pads[x].end(), code), nb.pads[x].end());
+    // port 14513 (12-26: "allow controls to use multiple buttons instead of swapping them out"): b joins the
+    // buttons that already do a, and they keep it (nothing swaps). PS2X_14513_OFF=1: as before (the two swap)
+    static const bool keep14513 = [] { const char *e = std::getenv("PS2X_14513_OFF"); return !(e && e[0] == '1'); }();
     std::vector<int> others;
-    if (a >= 0)
+    if (a >= 0 && keep14513)
+        nb.pads[a].push_back(code);
+    else if (a >= 0)
     {
         others = nb.pads[a];
         nb.pads[a].assign(1, code);

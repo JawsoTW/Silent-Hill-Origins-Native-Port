@@ -84,6 +84,15 @@ tar -C build/pc \
   --exclude='./logs' --exclude='./gamedata' --exclude='./mc0' --exclude='./mc1' --exclude='./saves' --exclude='*.sav' \
   --exclude='*.iso' --exclude='*.ISO' --exclude='*.exe' --exclude='*.dll' --exclude='*.bat' --exclude='*.pdb' \
   --exclude='./appimage_build*.txt' -cf - . | tar -C "$PAY" -xf - || fail "could not copy build/pc into $PAY"
+# port 6508 (12-20, on the 0.901 AppImage: "it is using the old button icons"): gamedata/ is left out above (the player's disc, saves
+# and imported PSP files), but since port 2806 the game's own HD pictures live in gamedata/hd_fonts (button icons,
+# new letters, controls pictures, main menu words), which the build puts there. They go in; without them the game
+# drew its original buttons and letters
+if [ -d build/pc/gamedata/hd_fonts ]; then
+  mkdir -p "$PAY/gamedata" && cp -Rf build/pc/gamedata/hd_fonts "$PAY/gamedata/" || fail "could not copy gamedata/hd_fonts"
+else
+  echo "  warning: build/pc/gamedata/hd_fonts is missing: the AppImage gets the game's original buttons and letters"
+fi
 [ -x "$PAY/launcher" ] || cp -f "$LAUNCHER" "$PAY/launcher" || fail "could not copy the launcher"
 # what this AppImage holds: a new one is copied into the player's folder once (AppRun compares this file)
 { echo "made $(date -u '+%Y-%m-%d %H:%M:%S UTC')"; (cd "$PAY" && sha256sum sho launcher 2>/dev/null); } > "$PAY/appimage_build.txt"

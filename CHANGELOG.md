@@ -2,9 +2,30 @@
 
 Everything that has changed compared to the original PS2 game, and how the port got here. Grouped by area, newest work first inside each group.
 
-This covers the code in this repository: **Beta 0.901** (20 December 2026), with Beta 0.901 and Beta 0.90 in their own sections below. Beta 0.88 (12 December 2026) was everything up to change 8146 plus the launcher updater (8800–8805), the save / load screen work (8609–8611, 9000–9010), FSR updates (8003–8006) and the film grain setting move (8007). Every item has an off switch for testing, and the full technical history of every change, with its number, is in [`docs/PATCH_HISTORY.md`](docs/PATCH_HISTORY.md). The numbers in brackets below point there.
+This covers the code in this repository: **Beta 0.91** (27 December 2026: bug fixes plus new weather, colour grading, HDR, OpenGL 4.6 and Controls / PC Settings screens), with Beta 0.91, Beta 0.901 and Beta 0.90 in their own sections below. Beta 0.88 (12 December 2026) was everything up to change 8146 plus the launcher updater (8800–8805), the save / load screen work (8609–8611, 9000–9010), FSR updates (8003–8006) and the film grain setting move (8007). Every item has an off switch for testing, and the full technical history of every change, with its number, is in [`docs/PATCH_HISTORY.md`](docs/PATCH_HISTORY.md). The numbers in brackets below point there.
 
 ---
+
+## Beta 0.91 (27 December 2026): bug fixes and new options
+
+- **Characters no longer go invisible on DirectX 9:** Travis and others could vanish in some rooms and boss fights. [10544]
+- **Shiny monsters stay solid:** bosses and monsters with shiny skin no longer turn see-through for a moment when the camera passes close. [10547]
+- **Right room after Level Select:** the game now always knows which room it's in, even when a new room takes the old room's place in memory (after Level Select or a new area). Before, it could keep the previous room's name, so anything that goes by the room (logs, room-based effects) used the wrong one. [14000]
+- **Floating objects and pickups set down:** under Bug Fixes, still objects and pickups that the original game leaves hanging in the air (like an ampoule over a barrel, trash cans, newspapers) are set down onto what is under them, or onto the nearest surface at their height; things already resting stay where they are. A moved pickup is moved in the game too, so the PS2 and PSP flashlight shadows and the inventory keep the new place. [15019, 15024, 15027, 15030, 15031, 15040, 15045, 15046]
+- **STATUS after a pickup:** the inventory's STATUS picture no longer shows the item you just picked up. [9200]
+- **Vibration stays off:** saving PC Settings no longer resets other settings, such as vibration set to off. [13800]
+- **Door loading picture:** the picture during a door or area change is never an old room. [14100]
+- **Linux AppImage has the new letters and buttons:** the AppImage now carries the new letters and button pictures, like the tar.xz and the Windows zip. [6508]
+- Version number Beta 0.91 [8811]
+
+### New options and screens in 0.91
+
+- **Weather: falling ash and blood rain:** PC SETTINGS > Graphics has a new WEATHER setting (OFF / ON, off by default) that adds falling ash and rain to the outdoor streets, with splashes and the PSP-style rain look. The rain starts grey and turns blood red as your kill count goes up. The weather runs on a new shared scene-effects pass and is made cheaper to draw. [11700, 11710, 11790, 11791, 11796, 11797, 12311, 12312, 12314, 12315, 13402, 13404, 13405, 13407, 13408, 13409, 14001, 14200]
+- **Colour grading:** new COLOR GRADING setting (OFF / ENHANCED, off by default) in PC Settings and the launcher. [11730, 14404]
+- **HDR output:** new HDR OUTPUT setting (OFF / ON / VIVID, off by default) for HDR screens, Vulkan renderer only. [11792]
+- **OpenGL 4.6:** the OpenGL renderer now asks for an OpenGL 4.6 context (with its own 4.6 function loader) [13900, 13901]
+- **Options, Controls and PC Settings screens rearranged:** Options now starts with the music and effects volume sliders, followed by Controls, Accolades and Extra Options. SUBTITLES and MAP ZOOM moved to PC Settings > Game, and VIBRATION moved to the Controls page. The Controls pages are laid out again (controller picture, then a keyboard and mouse page), the PC Settings screen is cleaner, and leaving these screens fades out properly. [14500, 14501, 14502, 14503, 14507, 14510, 14511, 14512, 14513]
+- **Windows build on Linux:** `build_windows.sh` builds the Windows game (sho.exe, launcher.exe, psp_tool.exe) on a Linux PC with the same compiler build.bat uses, and makes the release zip. No Wine needed.
 
 ## Beta 0.901 (20 December 2026)
 
