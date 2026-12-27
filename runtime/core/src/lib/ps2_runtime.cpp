@@ -2078,8 +2078,11 @@ namespace
             dx += 7;
             w[1].parts.push_back({4, 0, 9, dx, 9});
             dx += 9 + 6; // and a space
-            w[1].parts.push_back({3, 52, 114, dx, 62});
-            dx += 62;
+            // port 7701 (12-27: "exit game letters are cutoff in the e of game"): GAME's box ended at column 114 of
+            // NEW GAME's picture, but its E runs to 116 and its shadow to 123 (measured on the disc's picture and
+            // the HD one alike): the box now runs to 124 (the picture's empty end)
+            w[1].parts.push_back({3, 52, 124, dx, 72});
+            dx += 72;
             w[1].width = dx;
             // port 3063 (11-23: the main menu's OPTIONS / EXIT weren't in the same writing as the other words
             // outside English): the same two words cut letter by letter from each language's own word pictures
