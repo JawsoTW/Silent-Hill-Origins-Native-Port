@@ -17,7 +17,7 @@ An unofficial, fan-made native PC port of **Silent Hill: Origins** (PS2, SLUS-21
 - **Smooth frame pacing:** the game keeps its original 30 frames a second while the PC draws smooth in-between frames, up to your monitor's refresh rate. A PSP pacing choice runs the game itself at 60.
 - **Any resolution and aspect ratio:** windowed, borderless or exclusive fullscreen; gameplay fills the whole window, menus keep their shape with plain black around them, and a 4:3 mode follows the game's own 4:3 layout.
 - **Image quality:** anti-aliasing (FXAA, SMAA, SSAA 1.5x / 2x), FSR upscaling with a sharpness setting, render scale, and a Clarity setting for the 3D world.
-- **Presets:** one PRESET setting: PS2, PSP, HANDHELD, BALANCED or HIGH. The flashlight can be PS2, PSP or Enhanced, with shadow resolution and distance settings.
+- **Graphics mode:** one GRAPHICS MODE setting: PS2, PSP or RECOMMENDED (the default, a mix of both). The flashlight can be PS2, PSP or Enhanced, with shadow resolution and distance settings.
 - **New graphics options:** weather (falling ash and blood rain), colour grading, HDR (Vulkan), new fog looks and ground fog, ambient occlusion, reflections, texture filtering, surface detail, model rounding, cutscene depth of field and field of view. Most are off by default.
 - **New ways to play:** New Game difficulty (NORMAL, HARD, EXTREME 1-10), New Game Plus, Boss Rush, Survival, a music player, a model viewer, and a Randomizer tab in the launcher with shareable seeds.
 - **Mods:** drop a mod's folder into the `mods` folder; the launcher's Mods tab turns mods on and off.
@@ -71,7 +71,7 @@ The full list, grouped by area, is in [CHANGELOG.md](CHANGELOG.md). Highlights:
 - Any resolution, windowed, borderless or exclusive fullscreen; gameplay always fills the window.
 - 16:9 widescreen, or a 4:3 mode that uses the game's own 4:3 menu layout; plain black outside the picture.
 - Anti-aliasing (FXAA, SMAA, SSAA), FSR upscaling and sharpness, Clarity.
-- One PRESET setting (PS2, PSP, HANDHELD, BALANCED, HIGH); flashlight PS2, PSP or Enhanced.
+- GRAPHICS MODE PS2, PSP or RECOMMENDED (default); flashlight PS2, PSP or Enhanced.
 - Weather, colour grading, HDR, fog looks, ambient occlusion, reflections, depth of field and field of view.
 - No hitches from loading, shaders or model conversion: models are prepared once and cached, shaders are built at start-up.
 - Much lower memory and graphics memory use than the first versions.

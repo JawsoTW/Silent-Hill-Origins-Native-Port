@@ -2,9 +2,15 @@
 
 Everything that has changed compared to the original PS2 game, and how the port got here. Grouped by area, newest work first inside each group.
 
-This covers the code in this repository: **Beta 0.911** (28 December 2026: OpenGL menu words, window title and Linux icons), with Beta 0.911, Beta 0.91, Beta 0.901 and Beta 0.90 in their own sections below. Beta 0.88 (12 December 2026) was everything up to change 8146 plus the launcher updater (8800–8805), the save / load screen work (8609–8611, 9000–9010), FSR updates (8003–8006) and the film grain setting move (8007). Every item has an off switch for testing, and the full technical history of every change, with its number, is in [`docs/PATCH_HISTORY.md`](docs/PATCH_HISTORY.md). The numbers in brackets below point there.
+This covers the code in this repository: **Beta 0.912** (28 December 2026: graphics presets back to PS2, PSP and RECOMMENDED, which also turn the extra effects off), with Beta 0.912, Beta 0.911, Beta 0.91, Beta 0.901 and Beta 0.90 in their own sections below. Beta 0.88 (12 December 2026) was everything up to change 8146 plus the launcher updater (8800–8805), the save / load screen work (8609–8611, 9000–9010), FSR updates (8003–8006) and the film grain setting move (8007). Every item has an off switch for testing, and the full technical history of every change, with its number, is in [`docs/PATCH_HISTORY.md`](docs/PATCH_HISTORY.md). The numbers in brackets below point there.
 
 ---
+
+## Beta 0.912 (28 December 2026): graphics presets
+
+- **Graphics presets:** the HANDHELD, BALANCED and HIGH presets are gone for now. GRAPHICS MODE is PS2, PSP or RECOMMENDED again, in PC Settings and the launcher. RECOMMENDED is the old mix of PS2 and PSP settings (PSP GEOMETRY stays off) and turns on none of the newer graphics options, and new installs start in RECOMMENDED. [15051]
+- **Graphics mode turns the extras off:** choosing PS2, PSP or RECOMMENDED now also turns the extra graphics effects off (ambient occlusion, reflections, colour grading, texture filtering, clarity, texture quality, surface detail, model rounding, the fog options, weather, cutscene depth of field, field of view), so you get that version's look. The Game tab and the display settings (resolution, anti-aliasing, upscaling, HDR, frame rate limit) are left as they are. [15052]
+- Version number Beta 0.912. [8813]
 
 ## Beta 0.911 (28 December 2026): menu words, window title and Linux icons
 

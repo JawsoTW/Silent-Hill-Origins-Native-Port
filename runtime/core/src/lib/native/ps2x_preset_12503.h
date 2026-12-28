@@ -73,6 +73,7 @@ int ps2xPerf12503Recent(float *out, int max);
    begins in BALANCED. PS2X_14403_OFF=1: the two lines as before */
 enum { kMerge14403Ps2 = 0, kMerge14403Psp = 1, kMerge14403Handheld = 2, kMerge14403Count = 5 };
 int ps2xMerge14403On(void);
+int ps2xPresets15051Gone(void); /* port 15051: the device presets (HANDHELD / BALANCED / HIGH) taken out */
 const char *ps2xMerge14403Name(int choice); /* -1: CUSTOM */
 const char *ps2xMerge14403Help(int choice); /* -1: CUSTOM */
 

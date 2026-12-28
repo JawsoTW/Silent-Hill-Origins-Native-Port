@@ -1140,7 +1140,7 @@ namespace
                     return static_cast<int>(i);
             return -1;
         };
-        if (ps2xMerge14403On()) // port 14403: PRESET is GRAPHICS MODE's line now: its own line goes
+        if (ps2xMerge14403On() || ps2xPresets15051Gone()) // port 14403: PRESET is GRAPHICS MODE's line now: its own line goes (port 15051: the presets gone)
             for (size_t i = 0; i < have.size(); ++i)
                 if (std::string(have[i].first) == "device_preset")
                     used[i] = true;
@@ -1813,6 +1813,18 @@ namespace
         for (size_t i = 0; i < kGfxOtherKeys.size(); ++i) // port 3071
             if (*p.other[i])
                 setValue(a, kGfxOtherKeys[i], p.other[i]);
+        // port 15052: the added graphics options back to their first choice (off / the game's own), as the game's
+        // ps2xGfxExtrasOff15052; display lines and the Game tab left alone. PS2X_15052_OFF=1: left alone
+        static const bool on15052 = !(std::getenv("PS2X_15052_OFF") && *std::getenv("PS2X_15052_OFF") == '1');
+        static const char *const kExtras15052[] = {"ambient_occlusion", "reflections", "color_grading", "texture_filtering", "sharpening",
+                                                   "texture_quality", "surface_detail", "model_rounding", "volumetric_fog", "fog_style",
+                                                   "fog_amount", "distance_fog", "ground_fog", "fog_lights", "fog_edge", "falling_ash",
+                                                   "blood_rain", "weather", "cutscene_dof", "field_of_view", "outdoor_light", "raytraced_shadows"};
+        if (on15052)
+            for (const char *k : kExtras15052)
+                for (const Opt &o : a.opts)
+                    if (o.key == k && !o.choices.empty())
+                        setValue(a, k, o.choices[0].value);
     }
 
     // port 12503: PRESET: the launcher's words for each preset line's values (ps2x_preset_12503.h's fields, in the game's

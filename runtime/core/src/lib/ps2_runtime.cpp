@@ -5161,7 +5161,7 @@ namespace
                     return static_cast<int>(i);
             return -1;
         };
-        if (ps2xMerge14403On()) // port 14403: PRESET is GRAPHICS MODE's line now: its own line goes
+        if (ps2xMerge14403On() || ps2xPresets15051Gone()) // port 14403: PRESET is GRAPHICS MODE's line now: its own line goes (port 15051: the presets gone)
             for (size_t i = 0; i < have.size(); ++i)
                 if (have[i].first == kOptPreset12503)
                     used[i] = true;
@@ -6793,6 +6793,39 @@ namespace
                ((p.pspTravis != 1 && p.pspMonsters != 1 && p.pspCharAnims != 1) || ps2IsoPspGeometryAvailable()); // port 3307
     }
 
+    // port 15052 (12-28: "Make sure recommended, ps2 and psp change off the extra settings as well and keep only
+    // what makes it look like ps2 or psp"; "don't turn anything off in the game tab, those are extra stuff"): picking
+    // GRAPHICS MODE PS2, PSP or RECOMMENDED also puts the added graphics options back to off / the game's own (AO,
+    // reflections, colour grading, texture filtering, clarity, texture quality, surface detail, model rounding, the fog
+    // options, weather, cutscene depth of field, field of view, outdoor light, ray traced shadows, CHARACTER SHADOWS
+    // ENHANCED). The display lines (resolution, anti-aliasing, upscaling, HDR, fps) and the Game tab are left as they
+    // are. PS2X_15052_OFF=1: the extra options left alone, as before
+    void ps2xGfxExtrasOff15052()
+    {
+        static const bool off = std::getenv("PS2X_15052_OFF") && *std::getenv("PS2X_15052_OFF") == '1';
+        if (off)
+            return;
+        ps2xAo11700SetLevel(0);
+        ps2xSsr11720SetLevel(0);
+        ps2xGrade11730SetLevel(0);
+        ps2xAniso11740SetLevel(0);
+        ps2xSharpen11750SetLevel(0);
+        ps2xTexQ11760SetLevel(0);
+        ps2xDetail11770SetLevel(0);
+        ps2xRound11780SetLevel(0);
+        ps2xVol11790SetLevel(0);
+        ps2xFogStyle11790SetLevel(0);
+        ps2xFogQ11790SetLevel(0);
+        ps2xFogAmount12309SetLevel(0);
+        ps2xGroundFog12304SetLevel(0);
+        ps2xFogLights12305SetLevel(0);
+        ps2xFogEdge15001SetLevel(0);
+        ps2xAsh11791SetLevel(0);
+        ps2xRain11791SetLevel(0);
+        ps2xDof11793SetLevel(0);
+        ps2xFov11794SetLevel(0);
+        std::fprintf(stderr, "[pc] port 15052: GRAPHICS MODE: the added graphics options back to off\n");
+    }
     void ps2xGfxModeApply(int m)
     {
         const auto sw = ps2xGfxSwitches();
@@ -6809,6 +6842,7 @@ namespace
             g_pcFlashlight = kGfxPresets[m].flashlight;
             ps2xPcApplyFlashlight();
         }
+        ps2xGfxExtrasOff15052(); // port 15052
     }
 
     // port 12503: PRESET: the lines it sets, as they are now (ps2x_preset_12503.h's fields), which preset that is, and

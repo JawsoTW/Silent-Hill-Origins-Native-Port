@@ -114,6 +114,23 @@ int ps2xPerf12503Recent(float *out, int max)
     return n;
 }
 
+/* port 15051 (12-28: "remove the Handheld Balanced and High preset for now and go back to the old recommended
+   one, with the same settings we used to have, which is just PS2 and PSP settings mixed and none of the new settings
+   ticked"; "Make the recommended the default"): the merged PRESET (14403) is off and the device PRESET line (12503) is
+   hidden, in the game and the launcher; GRAPHICS MODE PS2 / PSP / RECOMMENDED is back (RECOMMENDED: the old PS2 + PSP
+   mix, PSP GEOMETRY off) and a first start begins in RECOMMENDED. PS2X_15051_OFF=1: as 14403 left it */
+int ps2xPresets15051Gone(void)
+{
+    static int s_gone = -1;
+    if (s_gone < 0)
+    {
+        const char *e = getenv("PS2X_15051_OFF");
+        s_gone = (e && e[0] == '1') ? 0 : 1;
+        if (s_gone)
+            fprintf(stderr, "[pc] port 15051: HANDHELD / BALANCED / HIGH presets taken out; GRAPHICS MODE PS2 / PSP / RECOMMENDED (PS2X_15051_OFF=1: back)\n");
+    }
+    return s_gone;
+}
 /* port 14403: PRESET = GRAPHICS MODE + the device presets (see ps2x_preset_12503.h) */
 int ps2xMerge14403On(void)
 {
@@ -121,7 +138,7 @@ int ps2xMerge14403On(void)
     if (s_on < 0)
     {
         const char *e = getenv("PS2X_14403_OFF");
-        s_on = (e && e[0] == '1') || !ps2xPreset12503Available() ? 0 : 1;
+        s_on = (e && e[0] == '1') || !ps2xPreset12503Available() || ps2xPresets15051Gone() ? 0 : 1; /* (port 15051) */
         fprintf(stderr, "[pc] port 14403: %s\n", s_on ? "PRESET is one line: PS2, PSP, HANDHELD, BALANCED, HIGH (PS2X_14403_OFF=1: GRAPHICS MODE and PRESET apart)"
                                                     : "GRAPHICS MODE and PRESET are two lines, as before (PS2X_14403_OFF=1)");
     }
