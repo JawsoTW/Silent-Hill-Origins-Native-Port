@@ -736,6 +736,32 @@ static bool on_9802_add()
 }
 static const double TOUCH_9802 = 0.02, SIDE_9802 = 3.0, ADDSIDE_9802 = 1.0;
 
+// port 15110 (12-28, build 884, to_ho by the post office: "it's a stop-sign missing it's pole", "fix them all in
+// the game that are like this"): ADD PSP GEOMETRY's extra stop sign there is loose pieces: its plates (street_007,
+// picked, kept) and its 2.2 m pole (streetlamp01_eg, no corner picked). 9802's second part joins a never-picked piece
+// to a kept one only when it is at most 1 m across and its box comes within 2 cm, so the pole (2.2 m; its plates
+// bolted on 2 cm off it) stayed out and the plates floated. Now a thin piece (its two smaller sides at most 0.4 m: a
+// pole, a post, a leg, an upright) up to 4 m long joins the same way, counted as touching within 5 cm, and once in
+// it counts as kept for what touches it. Same rules otherwise (touching a kept piece and no left-out one, under 30%
+// covered by the PS2, not in a group the PS2 rebuilt; 9803 still drops groups behind a PS2 wall). Over every zone
+// this adds 41 such pieces: the sign poles in to_ho / to_ca, the shelf uprights in ho_b_closet, posts and legs in
+// ho_b, mo_1 / mo_2, th lobbies, sa_b, to_darkstreet. PSP_TOOL_15110_OFF=1: as 9802
+static const double TOUCH_15110 = 0.05;
+static bool thin_15110(const V3 &lo, const V3 &hi)
+{
+    static int v = -1;
+    if (v < 0)
+    {
+        const char *e = std::getenv("PSP_TOOL_15110_OFF");
+        v = (e && e[0] == '1') ? 0 : 1;
+    }
+    if (v != 1)
+        return false;
+    double d[3] = {hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]};
+    std::sort(d, d + 3);
+    return d[1] <= 0.4 && d[2] <= 4.0;
+}
+
 // port 9803 (12-17 after 9802, F9 01 in ho_1_elevator: "the panel doesn't show through the wall, only the
 // wires"): the PSP's extra elevator panel is a box mounted 0.15 m behind where the PS2's car wall is, so in the PS2
 // room the box (1.5 of its 1.9 square metres) is inside the wall and only its edges and wires poke out. Now kept props
@@ -1019,7 +1045,7 @@ static std::vector<std::vector<char>> whole_objects_9800(const std::vector<std::
         o.side = std::max(std::max(hi[0] - lo[0], hi[1] - lo[1]), hi[2] - lo[2]);
         o.cov = o.reb = 0;
         o.state = NONE_9802;
-        if (!any_old && !(more && o.side <= ADDSIDE_9802))
+        if (!any_old && !(more && (o.side <= ADDSIDE_9802 || thin_15110(lo, hi)))) // (port 15110: or thin)
             continue; // not a prop psp_props picked: left out, as before (9802: unless it joins one below)
         if (any_old && o.side > SIDE_9800)
         {
@@ -1061,9 +1087,9 @@ static std::vector<std::vector<char>> whole_objects_9800(const std::vector<std::
         if (any_old)
             o.state = (o.cov >= SHARE_9800 || o.reb >= REBUILT_9800) ? DROPPED_9802 : KEPT_9802; // dropped: the PS2 has its own version
     }
-    auto touch = [&](const Obj &a, const Obj &b) {
+    auto touch = [&](const Obj &a, const Obj &b, double tol = TOUCH_9802) { // (port 15110: tol)
         for (int j = 0; j < 3; j++)
-            if (!(a.lo[j] <= b.hi[j] + TOUCH_9802 && b.lo[j] <= a.hi[j] + TOUCH_9802))
+            if (!(a.lo[j] <= b.hi[j] + tol && b.lo[j] <= a.hi[j] + tol))
                 return false;
         return true;
     };
@@ -1091,14 +1117,15 @@ static std::vector<std::vector<char>> whole_objects_9800(const std::vector<std::
             for (size_t a = 0; a < objs.size(); a++)
             {
                 Obj &o = objs[a];
-                if (o.state != NONE_9802 || o.any_old || o.covered.empty() || o.side > ADDSIDE_9802 || o.cov >= SHARE_9800 ||
-                    o.reb >= REBUILT_9800)
-                    continue;
+                if (o.state != NONE_9802 || o.any_old || o.covered.empty() || !(o.side <= ADDSIDE_9802 || thin_15110(o.lo, o.hi)) ||
+                    o.cov >= SHARE_9800 || o.reb >= REBUILT_9800)
+                    continue; // (port 15110: or thin)
                 bool kept_next = false, dropped_next = false;
                 for (size_t b = 0; b < objs.size(); b++)
                 {
-                    if (b == a || objs[b].side > SIDE_9802 || !touch(o, objs[b]))
-                        continue;
+                    if (b == a || (objs[b].side > SIDE_9802 && !(objs[b].state == ADDED_9802 && thin_15110(objs[b].lo, objs[b].hi))) ||
+                        !touch(o, objs[b], thin_15110(o.lo, o.hi) ? TOUCH_15110 : TOUCH_9802))
+                        continue; // (port 15110: a joined pole counts as kept; thin pieces touch within 5 cm)
                     if (objs[b].state == KEPT_9802 || objs[b].state == ADDED_9802)
                         kept_next = true;
                     else if (objs[b].state == DROPPED_9802)

@@ -2,9 +2,14 @@
 
 Everything that has changed compared to the original PS2 game, and how the port got here. Grouped by area, newest work first inside each group.
 
-This covers the code in this repository: **Beta 0.912** (28 December 2026: graphics presets back to PS2, PSP and RECOMMENDED, which also turn the extra effects off), with Beta 0.912, Beta 0.911, Beta 0.91, Beta 0.901 and Beta 0.90 in their own sections below. Beta 0.88 (12 December 2026) was everything up to change 8146 plus the launcher updater (8800–8805), the save / load screen work (8609–8611, 9000–9010), FSR updates (8003–8006) and the film grain setting move (8007). Every item has an off switch for testing, and the full technical history of every change, with its number, is in [`docs/PATCH_HISTORY.md`](docs/PATCH_HISTORY.md). The numbers in brackets below point there.
+This covers the code in this repository: **Beta 0.913** (28 December 2026: PSP props keep their poles with ADD PSP GEOMETRY), with Beta 0.913, Beta 0.912, Beta 0.911, Beta 0.91, Beta 0.901 and Beta 0.90 in their own sections below. Beta 0.88 (12 December 2026) was everything up to change 8146 plus the launcher updater (8800–8805), the save / load screen work (8609–8611, 9000–9010), FSR updates (8003–8006) and the film grain setting move (8007). Every item has an off switch for testing, and the full technical history of every change, with its number, is in [`docs/PATCH_HISTORY.md`](docs/PATCH_HISTORY.md). The numbers in brackets below point there.
 
 ---
+
+## Beta 0.913 (28 December 2026): PSP props keep their poles
+
+- **PSP props keep their poles:** with ADD PSP GEOMETRY on, signs, shelves and other extra PSP props no longer miss their poles, posts or legs (for example the floating stop sign by the post office). The PSP data file is rebuilt once by itself the next time you press Play. [15110]
+- Version number Beta 0.913. [8814]
 
 ## Beta 0.912 (28 December 2026): graphics presets
 
