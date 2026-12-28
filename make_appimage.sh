@@ -184,9 +184,18 @@ Exec=silent-hill-origins --play
 EOF
 cp -f "$APPDIR/silent-hill-origins.desktop" "$APPDIR/usr/share/applications/"
 
-# the icon: the game's own (port 3041's sho.ico, the Jocasta artifact, when this build made it), else a plain one
+# the icon: the game's own (port 3041's sho.ico, the Jocasta artifact, when this build made it), else our own
+# placeholder (port 14900), else a plain one
 ICON="$APPDIR/silent-hill-origins.png"
 ICO=$(find build .tools/out-zig-sho .tools/out-sho .tools/out-zig .tools/out -path '*sho_icons/sho.ico' -type f 2>/dev/null | head -1)
+# port 14900 (12-27, requested: "it's just a square"): sho_icons/ is only made with -DPS2X_DISC_ICONS=ON (off since 7401),
+# so every AppImage got the plain square below. Now our own placeholder icon (port 7402's res/sho_placeholder.ico, the
+# red 0: nothing from the game, the same one the Windows sho.exe carries) comes before the square.
+if [ -z "$ICO" ]; then
+  for f in .tools/runtime/core/res/sho_placeholder.ico runtime/core/res/sho_placeholder.ico; do
+    [ -f "$f" ] && { ICO="$f"; break; }
+  done
+fi
 PY=$(ls .tools/python-*/bin/python3 2>/dev/null | head -1); [ -n "$PY" ] || PY=$(command -v python3)
 if [ -n "$ICO" ] && [ -n "$PY" ]; then
   # the largest PNG inside the .ico

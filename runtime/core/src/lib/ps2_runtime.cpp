@@ -32004,8 +32004,23 @@ void main()
             else if (hd) // port 2800: HD FONTS: the letter from the HD atlas, bilinear (mipmapped), its own box
             {
                 id = hdId;
+                // port 7702 (12-27: "do you notice the black text as well? on the main menu", 0.91 release on
+                // OpenGL): 7701's disc picture for a missing main_menu PNG is made at the game's size with no smaller
+                // copies (hdFont false: no GenTextureMipmaps), but this branch always read it through mipmaps. On
+                // OpenGL a texture with only level 0 and a mipmap filter is incomplete and reads (0, 0, 0, 1): the
+                // words were solid black boxes (Vulkan reads level 0). A picture without mipmaps is now read
+                // bilinear without them (the same texels). PS2X_7702_OFF=1: as before
+                static const bool s_off7702 = [] { const char *e = std::getenv("PS2X_7702_OFF"); return e && e[0] == '1'; }();
+                const auto mt7702 = u.textures.find(d.hdKey);
+                const bool noMips7702 = !s_off7702 && mt7702 != u.textures.end() && mt7702->second.tex.mipmaps <= 1;
+                static bool s_said7702 = false;
+                if (noMips7702 && !s_said7702)
+                {
+                    s_said7702 = true;
+                    std::fprintf(stderr, "[hdpic] port 7702: an HD picture without mipmaps (the disc's main menu words) read bilinear without them (PS2X_7702_OFF=1: through mipmaps, black on OpenGL)\n");
+                }
                 gfx::rlTextureParameters(id, gfx::RL_TEXTURE_MAG_FILTER, gfx::RL_TEXTURE_FILTER_LINEAR);
-                gfx::rlTextureParameters(id, gfx::RL_TEXTURE_MIN_FILTER, gfx::RL_TEXTURE_FILTER_MIP_LINEAR);
+                gfx::rlTextureParameters(id, gfx::RL_TEXTURE_MIN_FILTER, noMips7702 ? gfx::RL_TEXTURE_FILTER_LINEAR : gfx::RL_TEXTURE_FILTER_MIP_LINEAR);
                 gfx::rlTextureParameters(id, gfx::RL_TEXTURE_WRAP_S, gfx::RL_TEXTURE_WRAP_CLAMP);
                 gfx::rlTextureParameters(id, gfx::RL_TEXTURE_WRAP_T, gfx::RL_TEXTURE_WRAP_CLAMP);
             }

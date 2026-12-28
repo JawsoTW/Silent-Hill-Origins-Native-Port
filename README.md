@@ -114,7 +114,7 @@ Drop your game ISO on `play.bat` (Linux: `bash play.sh your.iso`), or pick it on
 
 | Folder | What's in it |
 | --- | --- |
-| `decomp/src/` | The game's code (PS2 EE side), decompiled by hand into readable C++, one function per file named by its original address. |
+| `decomp/src/` | The game's code (PS2 EE side), decompiled by hand into readable C++. About 75 functions per file in address order (`fns_<first>-<last>.cpp`), each under a line with its address and name; `decomp/MERGED_FILES.md` lists where each old one-function file went. |
 | `decomp/iop/` | The decompiled IOP modules (sound, pad, memory card, disc streaming). |
 | `decomp/include/`, `decomp/runtime/` | Helpers the decompiled code uses, and the table that hooks every function in. |
 | `decomp/notes/`, `decomp/*.md` | Notes per batch of functions, the full function list (`FUNCTIONS.md`) and known differences from the PS2 (`RECOMP_QUIRKS.md`). |

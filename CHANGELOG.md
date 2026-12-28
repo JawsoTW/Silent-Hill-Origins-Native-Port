@@ -2,9 +2,17 @@
 
 Everything that has changed compared to the original PS2 game, and how the port got here. Grouped by area, newest work first inside each group.
 
-This covers the code in this repository: **Beta 0.91** (27 December 2026: everything checked since 0.901 except ray traced shadows and Retro Travis), with Beta 0.91, Beta 0.901 and Beta 0.90 in their own sections below. Beta 0.88 (12 December 2026) was everything up to change 8146 plus the launcher updater (8800–8805), the save / load screen work (8609–8611, 9000–9010), FSR updates (8003–8006) and the film grain setting move (8007). Every item has an off switch for testing, and the full technical history of every change, with its number, is in [`docs/PATCH_HISTORY.md`](docs/PATCH_HISTORY.md). The numbers in brackets below point there.
+This covers the code in this repository: **Beta 0.911** (28 December 2026: OpenGL menu words, window title and Linux icons), with Beta 0.911, Beta 0.91, Beta 0.901 and Beta 0.90 in their own sections below. Beta 0.88 (12 December 2026) was everything up to change 8146 plus the launcher updater (8800–8805), the save / load screen work (8609–8611, 9000–9010), FSR updates (8003–8006) and the film grain setting move (8007). Every item has an off switch for testing, and the full technical history of every change, with its number, is in [`docs/PATCH_HISTORY.md`](docs/PATCH_HISTORY.md). The numbers in brackets below point there.
 
 ---
+
+## Beta 0.911 (28 December 2026): menu words, window title and Linux icons
+
+- **Main menu words on OpenGL:** the main menu words no longer show up black on the OpenGL renderer. [7702]
+- **Window title:** the game window's title bar now says Silent Hill Origins instead of PS2-Recomp. [14800]
+- **Linux icons:** on Linux the game and launcher windows show the game's icons (taken from your disc the first time the launcher starts) instead of a blank square, also with Vulkan, and the AppImage has a proper icon. [14900]
+- **Fewer source files:** the decompiled code is grouped about 75 functions per file, each under its address and name, so the repository has about 1,600 files instead of almost 12,000. The code itself is the same (`tools/merge_decomp.py`, `decomp/MERGED_FILES.md`).
+- Version number Beta 0.911. [8812]
 
 ## Beta 0.91 (27 December 2026): the big update
 

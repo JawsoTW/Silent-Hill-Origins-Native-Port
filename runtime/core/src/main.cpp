@@ -695,7 +695,13 @@ int main(int argc, char *argv[])
         std::string elfName = pathObj.filename().string();
         std::string normalizedId = normalizeGameId(elfName);
 
-        std::string windowTitle = "PS2-Recomp | ";
+        // port 14800 (12-27: "the title is wrong, it still shows ps2recomp when it should just say Silent Hill
+        // Origins"): the window title was PS2Recomp's own "PS2-Recomp | <game name> | <ELF name>", left from the
+        // recompiler's main(). It is now just the game's name. PS2X_14800_OFF=1: the old title.
+        std::string windowTitle = "Silent Hill Origins";
+        if (const char *off14800 = std::getenv("PS2X_14800_OFF"); off14800 && *off14800 && *off14800 != '0')
+        {
+        windowTitle = "PS2-Recomp | ";
         const char *gameName = getGameName(normalizedId);
 
 #if !defined(PLATFORM_VITA)
@@ -708,6 +714,8 @@ int main(int argc, char *argv[])
         {
             windowTitle += elfName;
         }
+        }
+        std::fprintf(stderr, "[window] port 14800: window title \"%s\"\n", windowTitle.c_str());
 
         ps2xLoadGuestNames(); // sho patch 0128: game function names for the log (after the log is set up)
         ps2xDebugToolsLoad(); // port 6400: debug\sho_debug.dll when it is there (one [debug] line says which)

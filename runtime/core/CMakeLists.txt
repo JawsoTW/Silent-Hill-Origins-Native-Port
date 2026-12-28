@@ -1965,6 +1965,36 @@ if(WIN32 AND NOT PS2X_DISC_ICONS)
     endif()
 endif()
 
+# port 14900 (12-27, the tester on Linux: "the linux build doesn't have the right icons, it's just a square"): elsewhere
+# than Windows an exe can't carry an icon resource, so the same two placeholder icons (our own, nothing from the game)
+# are built into ps2x_app_sdl3.cpp as byte tables; the window uses them when the launcher's Import Icons hasn't saved
+# icons/<exe name>.ico from the player's disc (those still win). PS2X_OWN_ICON_FALLBACK=OFF: not built in.
+option(PS2X_OWN_ICON_FALLBACK "Build the placeholder window icons into sho / launcher where exes have no icon resource (port 14900)" ON)
+if(NOT WIN32 AND PS2X_OWN_ICON_FALLBACK
+   AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/res/sho_placeholder.ico" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/res/launcher_placeholder.ico")
+    set(_ic14900_dir "${CMAKE_CURRENT_BINARY_DIR}/icon_fallback_14900")
+    set(_ic14900_text "// made by CMake (port 14900) from res/sho_placeholder.ico and res/launcher_placeholder.ico\n")
+    foreach(_ic14900 sho launcher)
+        set(_ic14900_ico "${CMAKE_CURRENT_SOURCE_DIR}/res/${_ic14900}_placeholder.ico")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_ic14900_ico}")
+        file(READ "${_ic14900_ico}" _ic14900_hex HEX)
+        string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _ic14900_hex "${_ic14900_hex}")
+        string(REGEX REPLACE "((0x..,){32})" "\\1\n" _ic14900_hex "${_ic14900_hex}")
+        if(_ic14900 STREQUAL "sho")
+            string(APPEND _ic14900_text "static const unsigned char kShoIcon14900[] = {\n${_ic14900_hex}\n};\n")
+        else()
+            string(APPEND _ic14900_text "static const unsigned char kLauncherIcon14900[] = {\n${_ic14900_hex}\n};\n")
+        endif()
+    endforeach()
+    # written only when it changes, so a new configure doesn't rebuild ps2x_app_sdl3.cpp
+    file(WRITE "${_ic14900_dir}/ps2x_icon_fallback_14900.inc.new" "${_ic14900_text}")
+    configure_file("${_ic14900_dir}/ps2x_icon_fallback_14900.inc.new" "${_ic14900_dir}/ps2x_icon_fallback_14900.inc" COPYONLY)
+    set_property(SOURCE src/lib/platform/ps2x_app_sdl3.cpp APPEND PROPERTY COMPILE_DEFINITIONS PS2X_ICON_FALLBACK_14900=1)
+    set_property(SOURCE src/lib/platform/ps2x_app_sdl3.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${_ic14900_dir}")
+    set_property(SOURCE src/lib/platform/ps2x_app_sdl3.cpp APPEND PROPERTY OBJECT_DEPENDS "${_ic14900_dir}/ps2x_icon_fallback_14900.inc")
+    message(STATUS "port 14900: own window icons built in (res/sho_placeholder.ico, res/launcher_placeholder.ico)")
+endif()
+
 # port 3051: version information and a Windows manifest in sho.exe and launcher.exe (11-23: Bitdefender
 # quarantined launcher.exe as Gen:Variant.Lazy, a generic guess for small unsigned programs that carry nothing about
 # themselves). Each exe gets a VERSIONINFO (product, file description, version, original file name) and a manifest

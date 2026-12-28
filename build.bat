@@ -112,8 +112,9 @@ rem (decomp\README_BUILD.md); set DECOMP_PCH=0 or DECOMP_UNITY=0 first to turn o
 rem files that must compile on their own (decomp\UNITY_SKIP.txt, rewritten only when it changes).
 set "DECOMPPCH=ON"
 if "%DECOMP_PCH%"=="0" set "DECOMPPCH=OFF"
-set "DECOMPUNITY=ON"
-if "%DECOMP_UNITY%"=="0" set "DECOMPUNITY=OFF"
+rem GitHub copy: the decomp files are merged (tools\merge_decomp.py), so no unity batches by default
+set "DECOMPUNITY=OFF"
+if "%DECOMP_UNITY%"=="1" set "DECOMPUNITY=ON"
 if defined DECOMPDIR if "%DECOMPUNITY%"=="ON" "%PY%" tools\decomp_unity_scan.py decomp >> "%LOG%" 2>&1
 if defined DECOMPDIR (echo hand-written functions: precompiled header %DECOMPPCH%, unity batches %DECOMPUNITY%& echo hand-written functions: precompiled header %DECOMPPCH%, unity batches %DECOMPUNITY%>> "%LOG%")
 rem port 5564 (12-04): sho.exe is a Windows-subsystem exe (no console at all, so FreeConsole never runs and the

@@ -4820,6 +4820,8 @@ int main(int argc, char **argv)
     const int discTab = controlsTab + 2;
     int tab = a.discOk ? 0 : discTab, wantTab = tab;
     bool firstFrame = true;
+    bool iconLook14900Done = false; // port 14900: the one look for missing icons (Linux)
+    (void)iconLook14900Done;
 
     while (!WindowShouldClose() && !a.quit)
     {
@@ -4843,6 +4845,32 @@ int main(int argc, char **argv)
             if (IsKeyPressed(KEY_PAGE_DOWN))
                 wantTab = (tab + 1) % tabs;
         }
+#if !defined(_WIN32)
+        // port 14900 (12-27, the tester on Linux: "it's just a square"): Linux exes have no icon of their own and nobody
+        // pressed Import Icons there (the AppImage's folder is new), so the game's icons from the disc were never on
+        // Linux windows. Once a disc is chosen and icons/sho.ico is missing, the launcher draws them by itself one
+        // time (psp_tool --import-icons in its shown window, no shortcuts made); icons_auto_14900.txt in the folder
+        // keeps it from trying again. PS2X_14900_OFF=1: only the button, as before.
+        if (iconLook14900Done == false && a.discOk && !a.job && !updateBusy())
+        {
+            iconLook14900Done = true;
+            std::error_code ec14900;
+            const char *off = std::getenv("PS2X_14900_OFF");
+            if (!(off && *off == '1') && !fs::exists(a.dir / "icons" / "sho.ico", ec14900) &&
+                !fs::exists(a.dir / "icons_auto_14900.txt", ec14900) && fs::is_regular_file(a.tools / kPspTool7920, ec14900))
+            {
+                if (std::FILE *f = std::fopen((a.dir / "icons_auto_14900.txt").string().c_str(), "w"))
+                {
+                    std::fputs("port 14900: the launcher drew the window icons from the disc once by itself.\n"
+                               "Delete this file (and icons/) to let it do so again, or use Import Icons on the Disc tab.\n", f);
+                    std::fclose(f);
+                }
+                startIcons(a);
+                if (a.job)
+                    a.jobThen = 4;
+            }
+        }
+#endif
         // port 3010: the import / rebuild ended: the PSP files looked at again (the ini too: it keeps psp_iso=)
         if (a.job)
         {
@@ -4855,6 +4883,9 @@ int main(int argc, char **argv)
                 const bool askPsp = a.jobThen == 1 && rc == 4 && !a.jobPicked;
                 a.status = rc == 0 ? (a.jobThen == 2 ? "PSP files checked." : "PSP files imported.")
                                    : "The PSP files weren't all built: see logs\\psp_import.log or its window.";
+                if (a.jobThen == 4) // port 14900: drawn by itself on Linux, no shortcuts
+                    a.status = rc != 0 ? "The game's icons couldn't be drawn from your disc: see the psp_tool window."
+                                       : "The game's icons were drawn from your disc for the game windows.";
                 if (a.jobThen == 3) // port 7401; port 7404: no exe is changed, the icons go on the windows and shortcuts
                 {
                     std::string why;

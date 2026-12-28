@@ -405,7 +405,7 @@ fi
 # turns one off. The unity scan lists the files that must compile on their own (decomp/UNITY_SKIP.txt, rewritten only
 # when it changes)
 DECOMPPCH=ON; [ "$DECOMP_PCH" = "0" ] && DECOMPPCH=OFF
-DECOMPUNITY=ON; [ "$DECOMP_UNITY" = "0" ] && DECOMPUNITY=OFF
+DECOMPUNITY=OFF; [ "$DECOMP_UNITY" = "1" ] && DECOMPUNITY=ON  # GitHub copy: decomp files are merged (tools/merge_decomp.py), so no unity batches by default
 if [ -n "$DECOMPDIR" ]; then
   [ "$DECOMPUNITY" = "ON" ] && "$PY" tools/decomp_unity_scan.py decomp >> "$LOG" 2>&1
   echo "hand-written functions: precompiled header $DECOMPPCH, unity batches $DECOMPUNITY"

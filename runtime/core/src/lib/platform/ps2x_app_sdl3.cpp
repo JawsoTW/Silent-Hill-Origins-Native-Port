@@ -78,6 +78,61 @@ namespace
 // port 7404 (12-05, requested: the exes are never edited): the icon the launcher's Import Icons saved from the player's own
 // disc (icons\<exe name>.ico next to the exe, or in PS2X_HOME) becomes the window and taskbar icon at start. Without
 // it the exe's own (placeholder, port 7402) icon stays. Only PNG pictures in the .ico are read (psp_tool writes those).
+// port 14900 (12-27, the tester on Linux: "it's just a square"): Linux exes carry no icon of their own (the .ico in the
+// Windows exes is a resource, port 7402), so with no imported icon the window had none at all. CMake builds our own
+// placeholder icons (res/sho_placeholder.ico, res/launcher_placeholder.ico: nothing from the game) into the program on
+// Linux; they are used when icons/<exe name>.ico isn't there. PS2X_14900_OFF=1: as before.
+#if defined(PS2X_ICON_FALLBACK_14900)
+#include "ps2x_icon_fallback_14900.inc" // kShoIcon14900[], kLauncherIcon14900[] (made by CMake from res/*.ico)
+#endif
+[[maybe_unused]] bool off14900()
+{
+    const char *e = std::getenv("PS2X_14900_OFF");
+    return e && *e == '1';
+}
+
+// the biggest PNG picture in an .ico becomes the window's icon (psp_tool and res/*.ico write PNG pictures only)
+bool setIconFromIco7404(SDL_Window *win, const std::vector<unsigned char> &ico, const char *what)
+{
+    auto u16 = [&](size_t o) { return o + 2 <= ico.size() ? unsigned(ico[o] | ico[o + 1] << 8) : 0u; };
+    auto u32 = [&](size_t o) { return o + 4 <= ico.size() ? (u16(o) | u16(o + 2) << 16) : 0u; };
+    if (u16(2) != 1)
+        return false;
+    // the biggest picture (width 0 = 256)
+    size_t best = 0;
+    unsigned bestW = 0;
+    for (unsigned i = 0, count = u16(4); i < count; i++)
+    {
+        const size_t e = 6 + 16 * static_cast<size_t>(i);
+        if (e + 16 > ico.size())
+            break;
+        const unsigned w = ico[e] ? ico[e] : 256;
+        const unsigned size = u32(e + 8), off = u32(e + 12);
+        if (static_cast<unsigned long long>(off) + size > ico.size() || size < 8 || std::memcmp(&ico[off], "\x89PNG", 4) != 0)
+            continue;
+        if (w > bestW)
+            bestW = w, best = e;
+    }
+    if (!bestW)
+        return false;
+    int w = 0, h = 0;
+    unsigned char *rgba = ps2xDecodePngRgba7404(&ico[u32(best + 12)], static_cast<int>(u32(best + 8)), &w, &h);
+    if (!rgba)
+        return false;
+    bool ok = false;
+    if (SDL_Surface *s = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGBA32, rgba, w * 4))
+    {
+        ok = SDL_SetWindowIcon(win, s);
+        if (ok)
+            std::fprintf(stderr, "[window] %s (%dx%d)\n", what, w, h);
+        else
+            std::fprintf(stderr, "[window] %s could not be set: %s\n", what, SDL_GetError());
+        SDL_DestroySurface(s);
+    }
+    std::free(rgba);
+    return ok;
+}
+
 void applyImportedIcon7404(SDL_Window *win)
 {
     if (!win)
@@ -105,46 +160,28 @@ void applyImportedIcon7404(SDL_Window *win)
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (stem != "sho" && stem != "launcher")
         return;
-    std::FILE *f = std::fopen((dir + "icons/" + stem + ".ico").c_str(), "rb");
-    if (!f)
-        return;
     std::vector<unsigned char> ico;
-    unsigned char buf[65536];
-    for (size_t got; (got = std::fread(buf, 1, sizeof buf, f)) > 0 && ico.size() < (16u << 20);)
-        ico.insert(ico.end(), buf, buf + got);
-    std::fclose(f);
-    auto u16 = [&](size_t o) { return o + 2 <= ico.size() ? unsigned(ico[o] | ico[o + 1] << 8) : 0u; };
-    auto u32 = [&](size_t o) { return o + 4 <= ico.size() ? (u16(o) | u16(o + 2) << 16) : 0u; };
-    if (u16(2) != 1)
-        return;
-    // the biggest picture (width 0 = 256)
-    size_t best = 0;
-    unsigned bestW = 0;
-    for (unsigned i = 0, count = u16(4); i < count; i++)
+    if (std::FILE *f = std::fopen((dir + "icons/" + stem + ".ico").c_str(), "rb"))
     {
-        const size_t e = 6 + 16 * static_cast<size_t>(i);
-        if (e + 16 > ico.size())
-            break;
-        const unsigned w = ico[e] ? ico[e] : 256;
-        const unsigned size = u32(e + 8), off = u32(e + 12);
-        if (static_cast<unsigned long long>(off) + size > ico.size() || size < 8 || std::memcmp(&ico[off], "\x89PNG", 4) != 0)
-            continue;
-        if (w > bestW)
-            bestW = w, best = e;
+        unsigned char buf[65536];
+        for (size_t got; (got = std::fread(buf, 1, sizeof buf, f)) > 0 && ico.size() < (16u << 20);)
+            ico.insert(ico.end(), buf, buf + got);
+        std::fclose(f);
     }
-    if (!bestW)
+    const std::string what = "port 7404: imported icon icons/" + stem + ".ico";
+    if (!ico.empty() && setIconFromIco7404(win, ico, what.c_str()))
         return;
-    int w = 0, h = 0;
-    unsigned char *rgba = ps2xDecodePngRgba7404(&ico[u32(best + 12)], static_cast<int>(u32(best + 8)), &w, &h);
-    if (!rgba)
-        return;
-    if (SDL_Surface *s = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGBA32, rgba, w * 4))
+#if defined(PS2X_ICON_FALLBACK_14900)
+    if (!off14900())
     {
-        if (SDL_SetWindowIcon(win, s))
-            std::fprintf(stderr, "[window] port 7404: imported icon icons/%s.ico (%dx%d)\n", stem.c_str(), w, h);
-        SDL_DestroySurface(s);
+        const bool sho = stem == "sho";
+        const unsigned char *p = sho ? kShoIcon14900 : kLauncherIcon14900;
+        const size_t n = sho ? sizeof kShoIcon14900 : sizeof kLauncherIcon14900;
+        const std::vector<unsigned char> own(p, p + n);
+        setIconFromIco7404(win, own, sho ? "port 14900: own icon (no imported icons/sho.ico)"
+                                         : "port 14900: own icon (no imported icons/launcher.ico)");
     }
-    std::free(rgba);
+#endif
 }
 constexpr int kMaxKeys = 512, kMaxMouseButtons = 8, kMaxPads = 4, kMaxPadButtons = 32, kMaxPadAxes = 8, kKeyQueue = 16;
 
@@ -934,6 +971,10 @@ void app::InitWindow(int width, int height, const char *title)
         {
             C.vkNative = true;
             C.winId = SDL_GetWindowID(C.win);
+            // port 14900: the native Vulkan window never got the imported icon (only DIRECTX 9, SDL_GPU and OpenGL
+            // windows called 7404), so Vulkan players saw no icon even after Import Icons
+            if (!off14900())
+                applyImportedIcon7404(C.win);
             C.ready = true;
             // (port 10514: the drawing layer through the shared base's OpenGL front end, as on DIRECTX 9 / OPENGL)
             if (!ps2x::gfxogl::init(ps2x::gfxvk::layerOnBase10514() ? pxrGlProc : nullptr, width, height))
