@@ -128,8 +128,6 @@ The old HD fonts and HD main-menu words were made from the game's own letters, s
 
 ## FAQ
 
-**My antivirus flagged sho.exe or launcher.exe.** New, unsigned game builds sometimes get a false warning. Nothing here runs hidden command windows or PowerShell, and no exe edits itself or another exe. Compare the file's SHA-256 with the one listed for the release (Windows: `certutil -hashfile sho.exe SHA256`; Linux: `sha256sum sho`), and if it matches, add an exception or report the false positive to your antivirus maker.
-
 **Why do the exes have a plain red 0 icon?** The released exes carry no game art. Press Import Icons in the launcher's Disc tab to take the icons from your own disc: the game and launcher windows use them, and Desktop and Start menu shortcuts are made with them.
 
 ## Status
